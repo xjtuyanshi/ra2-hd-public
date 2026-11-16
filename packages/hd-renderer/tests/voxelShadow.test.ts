@@ -1,3 +1,4 @@
+import { contactAOCoverage } from '../src/ra2/voxelContactAO';
 import { describe, expect, it, vi } from 'vitest';
 import {
   BackSide,
@@ -54,6 +55,7 @@ import {
   WATER_REFLECTION_OPACITY,
   applyVoxelShadowParams,
   setShadowContact,
+  registerContactAO,
   setShadowGround,
   setShadowOrigin,
   shadowOriginProjection,
@@ -80,7 +82,7 @@ function graphNodes(root: ShaderNode): Set<ShaderNode> {
 }
 
 /** Evaluate the material's actual alpha graph at a source vertex; shader compilation is covered by vertexBuffers. */
-function sampleWaterAlpha(mesh: VoxelWaterMesh, local: Vector3): number {
+function sampleWaterAlpha(mesh: VoxelWaterMesh | VoxelShadowMesh, local: Vector3): number {
   const frame = new NodeFrame();
   frame.object = mesh;
   const alpha = (mesh.material as MeshBasicNodeMaterial).opacityNode!;
@@ -108,7 +110,8 @@ function sampleWaterAlpha(mesh: VoxelWaterMesh, local: Vector3): number {
       const c = node.cNode ? evaluate(node.cNode) : [];
       if (node.op === '*' && a.length === 16) {
         result = [0, 1, 2, 3].map((row) => b.reduce((sum, v, col) => sum + a[col * 4 + row]! * v, 0));
-      } else if (node.method === 'dot') result = [a.reduce((sum, v, i) => sum + v * b[i]!, 0)];
+      } else if (node.method === 'length') result = [Math.hypot(...a)];
+      else if (node.method === 'dot') result = [a.reduce((sum, v, i) => sum + v * b[i]!, 0)];
       else
         result = Array.from({ length: Math.max(a.length, b.length, c.length) }, (_, i) => {
           const x = a[i % a.length]!,
@@ -123,6 +126,10 @@ function sampleWaterAlpha(mesh: VoxelWaterMesh, local: Vector3): number {
               return x * y;
             case '/':
               return x / y;
+            case 'max':
+              return Math.max(x, y);
+            case 'min':
+              return Math.min(x, y);
             case 'abs':
               return Math.abs(x);
             case 'sin':
@@ -819,6 +826,130 @@ describe('voxel contact shadow of a grounded unit', () => {
     return { nodes, scene, root: placed.root, body, turret };
   }
 
+  it('replaces the contact stack with one soft footprint and restores flight, water and defaults', () => {
+    const geometry = new BoxGeometry(0.8, 0.25, 0.45);
+    const u = unit(() => 0, geometry);
+    const material = u.body[0]!.source.material as MeshStandardNodeMaterial;
+    try {
+      setShadowContact(u.root, true, undefined, true);
+      u.scene.updateMatrixWorld(true);
+      const legacy = u.body[0]!.matrixWorld.clone();
+      registerContactAO(material, { transmission: 0.6, softness: 0.055, offset: 0.4 });
+      u.root.rotation.y = 0.8;
+      u.scene.updateMatrixWorld(true);
+      expect(u.body.filter((t) => t.visible)).toHaveLength(1);
+      expect(u.turret.every((t) => !t.visible)).toBe(true);
+      const twin = u.body[0]!;
+      expect(twin.geometry.getAttribute('position').count).toBe(4);
+      expect(twin.geometry.index!.count).toBe(6);
+      expect(twin.ao?.transmission).toBe(0.6);
+      expect(sampleWaterAlpha(twin, new Vector3())).toBeCloseTo(1 - 0.6 ** 2.2, 12);
+      expect(sampleWaterAlpha(twin, new Vector3(0.4 + 0.055, 0, 0))).toBeCloseTo(0, 12);
+      const halfway = sampleWaterAlpha(twin, new Vector3(0.4 + 0.055 / 2, 0, 0));
+      expect(halfway).toBeCloseTo((1 - 0.6 ** 2.2) / 2, 6);
+      expect(twin.matrixWorld.elements[0]).toBeCloseTo(Math.cos(0.8), 12);
+      expect(twin.matrixWorld.elements[12]).toBeCloseTo(CONTACT_SHADOW_OFFSET * 0.4, 12);
+      expect(twin.planeConstant).toBeCloseTo(SHADOW_LIFT, 12);
+      for (let i = 0; i <= 10; i++) {
+        const d = (i * 0.055) / 10;
+        const alpha = sampleWaterAlpha(twin, new Vector3(0.4 + d, 0, 0));
+        expect(alpha).toBeCloseTo((1 - 0.6 ** 2.2) * contactAOCoverage(0.4 + d, 0, 0.4, 0.225, 0.055), 5);
+      }
+      updateVoxelNativeDepth(u.root, new Vector3(), 0, true);
+      u.scene.updateMatrixWorld(true);
+      expect(twin.ao?.transmission).toBe(0.6);
+      u.root.setOpacity(0.5);
+      u.scene.updateMatrixWorld(true);
+      expect(twin.ao?.transmission).toBe(0.6);
+      u.root.setOpacity(1);
+      updateVoxelNativeDepth(u.root, new Vector3(), 0, false);
+      u.scene.updateMatrixWorld(true);
+      const quad = twin.geometry;
+      const disposed = vi.fn();
+      quad.addEventListener('dispose', disposed);
+      registerContactAO(material);
+      u.root.rotation.y = 0;
+      u.scene.updateMatrixWorld(true);
+      expect(u.body.every((t) => t.visible)).toBe(true);
+      expect(twin.matrixWorld.elements).toEqual(legacy.elements);
+      expect(twin.geometry).toBe(geometry);
+      registerContactAO(material, { transmission: 0.6, softness: 0.055, offset: 0.4 });
+      setShadowOrigin(u.root, new Vector3(0, 1, 0));
+      u.scene.updateMatrixWorld(true);
+      expect(twin.ao).toBeUndefined();
+      expect(twin.contact).toBe(false);
+      setShadowOrigin(u.root);
+      setShadowGround(u.scene, { height: () => 0, waterHeight: () => 0 });
+      u.scene.updateMatrixWorld(true);
+      expect(twin.onWater).toBe(true);
+      expect(twin.ao).toBeUndefined();
+      geometry.dispose();
+      expect(disposed).toHaveBeenCalledOnce();
+    } finally {
+      u.nodes.dispose();
+    }
+  });
+
+  it('enables configured placed-scene units only at ground height, respecting an explicit host opt-out', () => {
+    const u = unit(() => 0, new BoxGeometry(0.8, 0.2, 0.45));
+    try {
+      registerContactAO(u.body[0]!.source.material as MeshStandardNodeMaterial, {
+        transmission: 0.6,
+        softness: 0.055,
+        offset: 0.4,
+      });
+      u.scene.updateMatrixWorld(true);
+      expect(u.body[0]!.ao?.transmission).toBe(0.6);
+      u.root.position.y = 1;
+      u.scene.updateMatrixWorld(true);
+      expect(u.body[0]!.ao).toBeUndefined();
+      expect(u.body[0]!.airborne).toBe(true);
+      u.root.position.y = 0;
+      setShadowContact(u.root, false);
+      u.scene.updateMatrixWorld(true);
+      expect(u.body[0]!.ao).toBeUndefined();
+      setShadowContact(u.root, true);
+      u.scene.updateMatrixWorld(true);
+      expect(u.body[0]!.ao?.transmission).toBe(0.6);
+    } finally {
+      u.nodes.dispose();
+    }
+  });
+
+  it.each([
+    { softness: 0.055, offset: 0.4 },
+    { softness: 0.075, offset: 0.75 },
+  ])('retains the bridge and tilted-ground depth plane for a soft footprint %j', ({ softness, offset }) => {
+    const u = unit(
+      { height: (x) => x * 0.12, normal: (_x, _z, out) => out.set(-0.12, 1, 0).normalize() },
+      new BoxGeometry(0.8, 0.2, 0.45),
+    );
+    try {
+      registerContactAO(u.body[0]!.source.material as MeshStandardNodeMaterial, {
+        transmission: 0.6,
+        softness,
+        offset,
+      });
+      setShadowContact(u.root, true);
+      u.scene.updateMatrixWorld(true);
+      expect(u.body[0]!.planeNormal.x).toBeLessThan(0);
+      expect(sampleWaterAlpha(u.body[0]!, new Vector3())).toBeCloseTo(1 - 0.6 ** 2.2, 12);
+      expect(sampleWaterAlpha(u.body[0]!, new Vector3(0.4 + softness, 0, 0))).toBeCloseTo(0, 12);
+      const displacement = new Vector3().applyMatrix4(u.body[0]!.matrixWorld).sub(u.root.position);
+      expect(displacement.dot(RIGHT) * PIXELS_PER_CELL_EDGE).toBeCloseTo(CONTACT_SHADOW_OFFSET_PX * offset, 10);
+      expect(u.body[0]!.planeConstant).toBeGreaterThan(SHADOW_LIFT);
+      u.root.position.y = 2;
+      u.scene.updateMatrixWorld(true);
+      expect(u.body[0]!.planeNormal.toArray()).toEqual([0, 1, 0]);
+      const softPlane = u.body[0]!.planeConstant;
+      registerContactAO(u.body[0]!.source.material as MeshStandardNodeMaterial);
+      u.scene.updateMatrixWorld(true);
+      expect(softPlane).toBeCloseTo(u.body[0]!.planeConstant, 12);
+    } finally {
+      u.nodes.dispose();
+    }
+  });
+
   it('draws the body footprint through the unit origin, three engine pixels to the right, without shear', () => {
     const g = 0.4;
     const u = unit(() => g);
@@ -1022,10 +1153,7 @@ describe('voxel contact shadow of a grounded unit', () => {
     const height = (x: number) => Math.max(0, 0.4 * (x - 10));
     const slope = new Vector3(-0.4, 1, 0).normalize();
     const body = new BoxGeometry(1, 0.4, 0.6);
-    const u = unit(
-      { height, normal: (x, _z, out) => (x > 10 ? out.copy(slope) : out.set(0, 1, 0)) },
-      body,
-    );
+    const u = unit({ height, normal: (x, _z, out) => (x > 10 ? out.copy(slope) : out.set(0, 1, 0)) }, body);
     try {
       u.root.position.set(10.2, height(10.2), 20);
       setShadowContact(u.root, true);

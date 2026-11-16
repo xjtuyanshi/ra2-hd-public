@@ -895,6 +895,34 @@ interiors, dilates RGB only, and validates the threshold when indexing/installin
 trilinear mip sampling and shared negative half-level bias; cut edges are filtered before thresholding. Test oblique
 facings and the facing wrap at the intended view scale, as filtering can move a subpixel silhouette edge.
 
+## Optional soft voxel ground contact
+
+A projection type manifest may include `"contactAO": { "transmission": 0.6, "softness": 0.055, "offset": 0.4 }`.
+This is an opt-in presentation replacement for the existing grounded body footprint. It changes neither the page
+receiver shadows nor the unit colours. Absent configuration retains the existing footprint geometry, five-copy
+penumbra, opacity, water and flight behaviour. `transmission` is finite display-light transmission in [0.1,1];
+`softness` is a finite outward falloff distance in local cell-edge world units, in (0,0.5]; `offset` in [0,1]
+scales the existing scene-aligned ground-shadow offset. Invalid values reject the page manifest and the Python
+index/install validator rejects the same values.
+
+The footprint uses the source body bounds, with small rounded corners (18 percent of the shorter half extent),
+rotated with the hull. It is an approximation of the track/hull footprint, not the top silhouette of the turret.
+One shared two-triangle quad per source geometry and softness replaces the five contact twins; the other twins
+are hidden. The fragment shader smooths the signed distance outward from the footprint and uses black opacity
+`1 - transmission ** 2.2` at full coverage. It does not multiply another layer over the existing contact shadow.
+At view 2.5 (CSS zoom 1.25, DPR 2), 0.055 cells spans up to 5.8 device pixels, with isometric foreshortening along
+screen height. Display transmission is approximate under tone mapping, weather and scene lighting; measure it
+against matching open ground before acceptance.
+
+Explicit host ground/bridge contact state takes precedence, including a host opt-out. In standalone placed scenes,
+a configured unit at the registered ground height opts in automatically; altitude, water and physical origins
+retain their existing paths. The same contact matrix, bottom-face placement, registered terrain normals, expanded-footprint clearance sampling,
+bridge-origin choice, analytic ground depth and render order keep darkening on the ground. Water and physical
+shadow-origin overrides bypass this option. Source geometry owns and disposes the cached quad. Late material
+adoption, native-ground and opacity material variants retain the configuration. No per-unit texture, framebuffer,
+render pass, game identifier or simulation policy is added. Validate flat ground, ramps, bridge decks, rotation,
+flight/water transitions and the existing cast/contact edge at the intended view on a real GPU.
+
 ## Articulated projection receiver shadows
 
 A part may opt in with `"shadow": { "layers": ["receiver_0.png", "receiver_1.png", "receiver_2.png",

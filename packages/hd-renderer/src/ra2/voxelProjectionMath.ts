@@ -1,3 +1,4 @@
+import { parseVoxelContactAO, type VoxelContactAO } from './voxelContactAO';
 import { parseSmoothVoxelOverride, smoothVoxelOptions, type SmoothVoxelOptions } from './voxelSmooth';
 
 /** Renderer-independent projection contract and CPU twins of the shader's coordinate math. */
@@ -53,6 +54,8 @@ export interface VoxelProjectionManifest {
   exposure?: number;
   /** Optional threshold (0 < cutout <= 1): discard below it, fully project survivors; absent retains mixing. */
   cutout?: number;
+  /** Optional soft ground footprint; absent preserves the original contact shadow. */
+  contactAO?: VoxelContactAO;
   /**
    * 'baked': the pages carry their own complete form light (offline renders of the voxel mesh with sun, bevels,
    * seams and glints, see packages/ra2-assets/python/vehicle_pages.py). The renderer then adds none of its mesh form
@@ -167,6 +170,7 @@ export function parseVoxelProjectionManifest(
   if (m.shading !== undefined && m.shading !== 'baked') throw new Error('Invalid projection page shading');
   if (m.cutout !== undefined && (!finite(m.cutout) || m.cutout <= 0 || m.cutout > 1))
     throw new Error('Invalid projection page cutout');
+  if (m.contactAO !== undefined) parseVoxelContactAO(m.contactAO);
   if (m.smooth === undefined) return m as unknown as VoxelProjectionManifest;
   const { smooth, ...manifest } = m;
   const override = parseSmoothVoxelOverride(smooth);

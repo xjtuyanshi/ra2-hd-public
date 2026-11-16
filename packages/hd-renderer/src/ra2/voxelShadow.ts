@@ -1,6 +1,7 @@
 import {
   BackSide,
   BufferGeometry,
+  BufferAttribute,
   Color,
   DoubleSide,
   LessDepth,
@@ -21,6 +22,9 @@ import {
   floor,
   fract,
   mix,
+  max,
+  min,
+  length,
   positionGeometry,
   positionWorld,
   screenCoordinate,
@@ -35,6 +39,7 @@ import type { ShaderNode } from '../tsl';
 import { sceneLitColour } from '../lighting';
 import { bindSlots } from '../materialSlots';
 import { LEVEL_HEIGHT, MIRROR_SKIP_LAYER, PIXELS_PER_CELL_EDGE } from '../world';
+import type { VoxelContactAO } from './voxelContactAO';
 import { spriteLookFor } from './spriteLook';
 import { voxelReflectionColour, voxelReflectionSource } from './voxelReflectionColour';
 
@@ -270,6 +275,50 @@ export function contactClearance(
   return sloped ? Math.min(clear + CONTACT_SLOPE_MARGIN, CONTACT_CLEARANCE_MAX) : 0;
 }
 
+const contactAO = new WeakMap<Material, VoxelContactAO>();
+/** Bind optional presentation configuration to the source material, including late projection adoption. */
+export function registerContactAO(material: Material, options?: VoxelContactAO): void {
+  if (options) contactAO.set(material, { ...options });
+  else contactAO.delete(material);
+}
+
+/** Material variants retain presentation configuration without sharing mutable unit state. */
+export function inheritContactAO(source: Material, target: Material): void {
+  registerContactAO(target, contactAO.get(source));
+}
+
+// One reusable quad per source geometry/softness. The source owns its disposal, as with silhouettes.
+const aoQuads = new WeakMap<BufferGeometry, Map<number, BufferGeometry>>();
+function contactAOQuad(source: BufferGeometry, softness: number): BufferGeometry {
+  let variants = aoQuads.get(source);
+  if (!variants) {
+    variants = new Map();
+    aoQuads.set(source, variants);
+    const owned = variants;
+    const dispose = () => {
+      source.removeEventListener('dispose', dispose);
+      for (const quad of owned.values()) quad.dispose();
+      aoQuads.delete(source);
+    };
+    source.addEventListener('dispose', dispose);
+  }
+  let quad = variants.get(softness);
+  if (quad) return quad;
+  if (!source.boundingBox) source.computeBoundingBox();
+  const box = source.boundingBox!;
+  const x0 = box.min.x - softness,
+    x1 = box.max.x + softness;
+  const z0 = box.min.z - softness,
+    z1 = box.max.z + softness;
+  quad = new BufferGeometry();
+  quad.setAttribute('position', new BufferAttribute(new Float32Array([x0, 0, z0, x0, 0, z1, x1, 0, z1, x1, 0, z0]), 3));
+  quad.setIndex([0, 1, 2, 0, 2, 3]);
+  quad.computeBoundingBox();
+  quad.computeBoundingSphere();
+  variants.set(softness, quad);
+  return quad;
+}
+
 interface ShadowContact {
   /** Plane the footprint is drawn in; null = the ground's own plane under the unit. */
   normal: Vector3 | null;
@@ -279,6 +328,8 @@ interface ShadowContact {
   clearance: number;
 }
 const contacts = new WeakMap<Object3D, ShadowContact>();
+const automaticContacts = new WeakMap<Object3D, ShadowContact>();
+const disabledContacts = new WeakSet<Object3D>();
 
 /**
  * Mark a unit root as standing on a surface at its own origin (terrain, a bridge deck): it then casts the engine's
@@ -291,8 +342,10 @@ const contacts = new WeakMap<Object3D, ShadowContact>();
 export function setShadowContact(unit: Object3D, contact: boolean, normal?: Vector3, bottomFace = false): void {
   if (!contact) {
     contacts.delete(unit);
+    disabledContacts.add(unit);
     return;
   }
+  disabledContacts.delete(unit);
   let stored = contacts.get(unit);
   if (!stored) contacts.set(unit, (stored = { normal: null, bottomFace, clearance: 0 }));
   stored.bottomFace = bottomFace;
@@ -541,7 +594,7 @@ const planeSize = new Vector2();
 
 /** One shared material per renderer context, drawn once per pixel per layer (see the depth notes above). */
 type WaterLayer = 'foam' | 'reflection';
-type SurfaceLayer = 'shadow' | WaterLayer;
+type SurfaceLayer = 'contactAO' | 'shadow' | WaterLayer;
 const sharedMaterials = new WeakMap<AtmosphereNodes, Map<SurfaceLayer, MeshBasicNodeMaterial>>();
 const reflectionMaterials = new WeakMap<AtmosphereNodes, WeakMap<Material, MeshBasicNodeMaterial>>();
 export function voxelShadowMaterial(nodes = DEFAULT_ATMOSPHERE_NODES): MeshBasicNodeMaterial {
@@ -599,6 +652,8 @@ function createSurfaceMaterial(
     // other shadows. A flying unit's shadow is small and far from it; under the cinematic darkness (1.15) the Black
     // Eagles' shadows showed at 0.29 of the water beside them against the original's 0.42-0.49 (live ALL05UMD,
     // same strike). At the engine darkness the sandbox gives 0.44 on water and 0.47 on land under the same look.
+    if (surface?.ao)
+      return (1 - Math.pow(surface.ao.transmission, 2.2)) * nodes.weatherSunShare.value * nodes.sceneSunShadow.value;
     const target = surface?.contact
       ? CONTACT_SHADOW_OPACITY
       : !surface?.airborne && look.enabled.value > 0.5 && look.shadowDarkness.value !== 1
@@ -610,9 +665,34 @@ function createSurfaceMaterial(
     );
   });
   material.opacityNode = opacity;
+  if (layer === 'contactAO') {
+    const bounds = uniform(new Vector4());
+    bounds.onObjectUpdate(({ object }): Vector4 => {
+      if (!(object instanceof VoxelSurfaceMesh) || !object.ao) return bounds.value.set(0, 0, 1, 1);
+      const box = object.source.geometry.boundingBox!;
+      return bounds.value.set(
+        (box.min.x + box.max.x) / 2,
+        (box.min.z + box.max.z) / 2,
+        (box.max.x - box.min.x) / 2,
+        (box.max.z - box.min.z) / 2,
+      );
+    });
+    const softness = uniform(0).onObjectUpdate(({ object }) =>
+      object instanceof VoxelSurfaceMesh ? (object.ao?.softness ?? 0) : 0,
+    );
+    const radius = min(bounds.z, bounds.w).mul(0.18);
+    const q = abs(positionGeometry.xz.sub(bounds.xy)).sub(bounds.zw).add(radius);
+    const distance = length(max(q, vec2(0)))
+      .add(min(max(q.x, q.y), 0))
+      .sub(radius);
+    const coverage = float(1).sub(smoothstep(0, softness.max(0.00001), distance));
+    material.opacityNode = opacity.mul(coverage);
+    material.alphaTest = 0.001;
+  }
   // Black shadow/contact RGB needs no second event factor. The coloured reflection and waterline foam do.
-  if (layer !== 'shadow') material.colorNode = sceneLitColour(uniform(material.color), nodes.sceneObjectMul);
-  if (layer !== 'shadow') {
+  if (layer !== 'shadow' && layer !== 'contactAO')
+    material.colorNode = sceneLitColour(uniform(material.color), nodes.sceneObjectMul);
+  if (layer !== 'shadow' && layer !== 'contactAO') {
     // A real mirror reverses winding. Flattening preserves its screen winding but makes the matrix singular,
     // hiding the negative determinant from Three's automatic front-face flip. Cull the mirrored rear surfaces
     // explicitly for colour; the legacy silhouette and foam retain their original double-sided coverage.
@@ -767,6 +847,7 @@ class VoxelSurfaceMesh extends Mesh {
   onWater = false;
   /** This twin currently draws the engine's contact footprint (see setShadowContact). */
   contact = false;
+  ao: VoxelContactAO | undefined;
   /** This twin currently draws the dropped, shrunk shadow of a unit in flight (aircraft, jumpjets). */
   airborne = false;
   waterY = 0;
@@ -828,8 +909,15 @@ class VoxelSurfaceMesh extends Mesh {
       this.sourceGeometry = this.source.geometry;
       this.outline = surfaceGeometry(this.sourceGeometry, this.layer);
     }
-    const drawn = this.place(force) ? footprintGeometry(this.outline) : this.outline;
+    const footprint = this.place(force);
+    const drawn =
+      footprint && this.ao
+        ? contactAOQuad(this.source.geometry, this.ao.softness)
+        : footprint
+          ? footprintGeometry(this.outline)
+          : this.outline;
     if (this.geometry !== drawn) this.geometry = drawn;
+    if (this.layer === 'shadow') this.material = voxelSurfaceMaterial(this.nodes, this.ao ? 'contactAO' : 'shadow');
   }
 
   /** Pose this twin for the frame. True when it draws the contact footprint: the part flattened along its up axis. */
@@ -838,6 +926,7 @@ class VoxelSurfaceMesh extends Mesh {
     const land = this.layer === 'shadow' && (this.copyIndex === 0 || this.mode.soft);
     this.onWater = false;
     this.contact = false;
+    this.ao = undefined;
     this.airborne = false;
     const parent = this.parent;
     const ground = groundOf(this);
@@ -856,7 +945,22 @@ class VoxelSurfaceMesh extends Mesh {
     const height = origin.y - point.y;
     const waterY = !physicalOrigin && this.mode.naval ? ground.waterHeight?.(origin.x, origin.z) : undefined;
     this.onWater = waterY !== undefined && Math.abs(origin.y - waterY) <= AIRBORNE_HEIGHT;
-    const contact = physicalOrigin || this.onWater ? undefined : contacts.get(parent);
+    let contact = physicalOrigin || this.onWater ? undefined : contacts.get(parent);
+    const sourceMaterial = Array.isArray(this.source.material) ? undefined : this.source.material;
+    const options = sourceMaterial ? contactAO.get(sourceMaterial) : undefined;
+    // Hosts with explicit ground/bridge state remain authoritative. Standalone placed voxel scenes can opt in
+    // through the same manifest without introducing a game-specific sandbox switch.
+    if (
+      !contact &&
+      options &&
+      !physicalOrigin &&
+      !this.onWater &&
+      !disabledContacts.has(parent) &&
+      Math.abs(height) <= AIRBORNE_HEIGHT
+    ) {
+      contact = automaticContacts.get(parent);
+      if (!contact) automaticContacts.set(parent, (contact = { normal: null, bottomFace: true, clearance: 0 }));
+    }
     // Water contact/foam always retain the penumbra, independently of land's hard review mode. A contact shadow is
     // the body's footprint alone: turret and barrel twins rest.
     this.show(this.onWater || (land && !(contact && this.source.parent !== parent)));
@@ -864,6 +968,12 @@ class VoxelSurfaceMesh extends Mesh {
     if (contact) {
       if (this.source.parent !== parent) return false;
       this.contact = true;
+      if (options) {
+        if (!this.source.geometry.boundingBox) this.source.geometry.computeBoundingBox();
+        if (this.source.geometry.boundingBox && !this.source.geometry.boundingBox.isEmpty()) this.ao = options;
+      }
+      // Replace the existing contact stack, never multiply an AO layer over the cast shadow.
+      if (this.ao) this.show(this.copyIndex === 0);
       // Depth follows the ground the unit stands on (a ramp tilts the body more steeply than the terrain it is on).
       if (ground.normal && Math.abs(origin.y - ground.height(origin.x, origin.z)) < CONTACT_GROUND_TOLERANCE)
         ground.normal(origin.x, origin.z, normal);
@@ -884,10 +994,10 @@ class VoxelSurfaceMesh extends Mesh {
       axisZ.set(e[8]!, e[9]!, e[10]!).applyQuaternion(retilt);
       // Three pixels to the right on screen: slide that offset along the view ray into the footprint's plane.
       const view = this.mode.toCamera;
-      const k = CONTACT_SHADOW_OFFSET;
+      const k = CONTACT_SHADOW_OFFSET * (this.ao?.offset ?? 1);
       const slide = -((drawn.x - drawn.z) * k) / drawn.dot(view);
       const copy = SHADOW_COPIES[this.copyIndex]!;
-      const soft = CONTACT_SHADOW_PENUMBRA / SHADOW_PENUMBRA;
+      const soft = this.ao ? 0 : CONTACT_SHADOW_PENUMBRA / SHADOW_PENUMBRA;
       const cx = copy.x * soft;
       const cz = copy.z * soft;
       const cy = -(drawn.x * cx + drawn.z * cz) / drawn.y;
@@ -912,7 +1022,7 @@ class VoxelSurfaceMesh extends Mesh {
       );
       // One measure per unit and frame: the first twin samples the ground under the footprint, the others reuse it.
       if (this.copyIndex === 0) {
-        const geometry = this.source.geometry;
+        const geometry = this.ao ? contactAOQuad(this.source.geometry, this.ao.softness) : this.source.geometry;
         if (!geometry.boundingBox) geometry.computeBoundingBox();
         const box = geometry.boundingBox;
         contact.clearance = contactClearance(

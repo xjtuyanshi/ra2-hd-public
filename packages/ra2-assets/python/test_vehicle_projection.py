@@ -69,6 +69,18 @@ class VehicleProjectionTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'cutout'):
                     projection.manifest_atlases(path, {**spec, 'cutout': cutout})
 
+    def test_contact_ao_validation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'X.json'
+            for name in ('colour', 'paint'):
+                Image.new('RGBA', (4,4)).save(path.parent / f'{name}.png')
+            spec = {'parts': {'body': {'colour': 'colour.png', 'paint': 'paint.png'}}}
+            ao = dict(transmission=0.6, softness=0.055, offset=0.4)
+            self.assertEqual(len(projection.manifest_atlases(path, {**spec, 'contactAO': ao})), 2)
+            for bad in (None, True, {}, {**ao, 'softness': 0}, {**ao, 'offset': 2}, {**ao, 'transmission': float('nan')}):
+                with self.assertRaisesRegex(ValueError, 'contact AO'):
+                    projection.manifest_atlases(path, {**spec, 'contactAO': bad})
+
     def test_receiver_layers_share_colour_layout_and_preserve_yaw_order(self):
         frames = []
         for k in range(3):

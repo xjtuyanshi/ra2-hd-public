@@ -36,10 +36,18 @@ import { buildRain, buildSnow } from '../src/weather';
 import { buildWater } from '../src/water';
 import { buildTerrain } from '../src/terrain';
 import { buildRa2Terrain } from '../src/ra2/terrain';
-import { buildVoxelGeometry } from '../src/ra2/voxels';
+import { buildVoxelGeometry, instantiateVoxel } from '../src/ra2/voxels';
 import { voxelPbrMaterialFor } from '../src/ra2/voxelPbr';
 import { buildSmoothVoxelGeometry, buildStandInVoxelParts } from '../src/ra2/voxelSmoothGeometry';
-import { VoxelWaterMesh, voxelShadowMaterial, voxelWaterMaterial } from '../src/ra2/voxelShadow';
+import {
+  registerContactAO,
+  setShadowContact,
+  setShadowGround,
+  VoxelShadowMesh,
+  VoxelWaterMesh,
+  voxelShadowMaterial,
+  voxelWaterMaterial,
+} from '../src/ra2/voxelShadow';
 import { Ra2NightDressing } from '../src/ra2/nightDressing';
 import { AtmosphereNodes } from '../src/atmosphere';
 import { SceneLitMaterial } from '../src/lighting';
@@ -270,7 +278,8 @@ describe('r186 vertex and uniform binding budget', () => {
                 assertNeutralCloudFunction(shader);
                 // One explicit base-stack VarNode serves every branch; a real function still owns identity.
                 // Sharing must not move initialization into a sibling branch (the black-ore regression).
-                const calls = shader.match(/aliveCloudShadow\( [^\n]+aliveCloudStrength, [^\n]*aliveCloudForm \)/g) ?? [];
+                const calls =
+                  shader.match(/aliveCloudShadow\( [^\n]+aliveCloudStrength, [^\n]*aliveCloudForm \)/g) ?? [];
                 expect(calls).toHaveLength(1);
                 const main = shader.slice(shader.search(/(?:fn|void) main\(/));
                 const assignment = main.indexOf('aliveCloudFactor = aliveCloudColour(');
@@ -1131,6 +1140,40 @@ describe('r186 vertex and uniform binding budget', () => {
     }
     [terrain.mesh, generic.mesh, water.mesh].forEach(dispose);
     weatherMask.dispose();
+    source.nodes!.dispose();
+  });
+
+  it.each([false, true])('builds the soft ground footprint without textures or extra buffers (WebGL=%s)', (webgl) => {
+    const source = cache();
+    const parts = buildVoxelGeometry(syntheticModel([syntheticSection(6)]), new Uint8Array(768), source.nodes);
+    registerContactAO(parts[0]!.material!, { transmission: 0.6, softness: 0.055, offset: 0.4 });
+    const placed = instantiateVoxel(parts, parts[0]!.material!, source.nodes);
+    const scene = new Scene();
+    scene.add(placed.root);
+    setShadowGround(scene, () => 0);
+    setShadowContact(placed.root, true);
+    scene.updateMatrixWorld(true);
+    const twin = placed.root.children.find((o): o is VoxelShadowMesh => o instanceof VoxelShadowMesh && o.visible)!;
+    const canvas = {
+      width: 64,
+      height: 64,
+      style: {},
+      addEventListener() {},
+      removeEventListener() {},
+      setAttribute() {},
+    };
+    const renderer = new WebGPURenderer({ canvas: canvas as unknown as HTMLCanvasElement, forceWebGL: webgl });
+    renderer.hasFeature = () => false;
+    renderer.hasCompatibility = () => false;
+    const shader = renderer.backend.createNodeBuilder(twin, renderer);
+    shader.camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 400);
+    shader.scene = scene;
+    shader.build();
+    expect(shader.fragmentShader).toContain('smoothstep');
+    expect(shader.fragmentShader).toContain('discard');
+    expect(shader.fragmentShader).not.toMatch(/\b(?:NaN|undefined)\b/);
+    expect(shader.fragmentShader).not.toMatch(/texture(?:Sample|Load|Lod|Grad)?\(/);
+    parts.forEach((p) => p.geometry.dispose());
     source.nodes!.dispose();
   });
 

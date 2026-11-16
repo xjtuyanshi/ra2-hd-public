@@ -524,6 +524,16 @@ def manifest_atlases(path: Path, spec: dict) -> list[Path]:
     if 'cutout' in spec and (isinstance(cutout, bool) or not isinstance(cutout, (int, float))
                              or not math.isfinite(cutout) or not 0 < cutout <= 1):
         raise ValueError(f'{path.name}: invalid projection page cutout')
+    if 'contactAO' in spec:
+        ao = spec['contactAO']
+        limits = {'transmission': (0.1, 1), 'softness': (0, 0.5), 'offset': (0, 1)}
+        if not isinstance(ao, dict) or any(
+            isinstance(ao.get(key), bool) or not isinstance(ao.get(key), (int, float))
+            or not math.isfinite(ao[key]) or not low <= ao[key] <= high
+            or (key == 'softness' and ao[key] == 0)
+            for key, (low, high) in limits.items()
+        ):
+            raise ValueError(f'{path.name}: invalid voxel contact AO')
     if not isinstance(spec.get('parts'), dict) or not spec['parts']:
         raise ValueError(f'{path.name}: missing atlas parts')
     atlases = set()

@@ -17,7 +17,15 @@ import { createPainterDepth } from '../painterDepth';
 import { silhouetteCode } from '../silhouette';
 import { decodeBase64 } from './cache';
 import { paletteNodes } from './mapLighting';
-import { SHADOW_COPIES, SILHOUETTE_FOOTPRINT, VoxelShadowMesh, VoxelWaterMesh, groundOf } from './voxelShadow';
+import {
+  registerContactAO,
+  inheritContactAO,
+  SHADOW_COPIES,
+  SILHOUETTE_FOOTPRINT,
+  VoxelShadowMesh,
+  VoxelWaterMesh,
+  groundOf,
+} from './voxelShadow';
 import {
   voxelFill,
   voxelMaterialFor,
@@ -75,6 +83,7 @@ export function projectVoxelMaterials(
   if (!asset || parts.some((part) => !asset.parts[part.role === 'body' ? 'body' : 'turret'])) return false;
   for (const part of parts) {
     part.material = voxelProjectedMaterialFor(palette, asset.parts[part.role === 'body' ? 'body' : 'turret']!, nodes);
+    registerContactAO(part.material, asset.manifest.contactAO);
     if (!part.material.depthNode) part.material.depthNode = voxelNativeDepthNode();
   }
   return true;
@@ -763,6 +772,7 @@ export class VoxelUnit extends Group {
     let material = this.translucentMaterials.get(source);
     if (!material) {
       material = source.clone();
+      inheritContactAO(source, material);
       // three's clone leaves userData empty; its values are nodes the scene pass reads from the drawn material (the
       // silhouette code). Without them the variant's shader did not build ("Type 'null' not found") and a unit being
       // erased by a Chrono Legionnaire, or seen through its cloak, was drawn as a solid black shape.
@@ -825,6 +835,7 @@ function nativeVoxelMaterial(source: MeshStandardNodeMaterial): MeshStandardNode
   let material = nativeMaterials.get(source);
   if (!material) {
     material = source.clone();
+    inheritContactAO(source, material);
     // three's clone drops userData: the variant writes the same silhouette code as its source.
     material.userData.silhouetteNode = source.userData.silhouetteNode;
     material.name = `${source.name}:native-ground`;

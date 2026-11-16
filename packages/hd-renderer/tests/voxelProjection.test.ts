@@ -1,3 +1,4 @@
+import { setShadowGround, VoxelShadowMesh } from '../src/ra2/voxelShadow';
 import { voxelRelativeYaw, meshRelativeYaw } from '../src/ra2/voxelArticulation';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -212,6 +213,23 @@ describe('projection manifest validation', () => {
     for (const part of parts) part.geometry.dispose();
     nodes.dispose();
   });
+  it('validates optional soft contact footprints without changing legacy manifests', () => {
+    const contactAO = { transmission: 0.6, softness: 0.055, offset: 0.4 };
+    expect(parseVoxelProjectionManifest(manifest()).contactAO).toBeUndefined();
+    expect(parseVoxelProjectionManifest({ ...manifest(), contactAO }).contactAO).toEqual(contactAO);
+    for (const bad of [
+      null,
+      true,
+      [],
+      {},
+      { ...contactAO, softness: 0 },
+      { ...contactAO, transmission: NaN },
+      { ...contactAO, offset: 2 },
+      { ...contactAO, softness: '0.05' },
+    ])
+      expect(() => parseVoxelProjectionManifest({ ...manifest(), contactAO: bad })).toThrow('contact AO');
+  });
+
   it('keeps cutout opt-in and rejects ambiguous thresholds', () => {
     expect(parseVoxelProjectionManifest(manifest()).cutout).toBeUndefined();
     for (const cutout of [0.01, 0.5, 1])
@@ -330,6 +348,36 @@ describe('projection manifest validation', () => {
 });
 
 describe('projected materials and shader compilation', () => {
+  it('carries manifest ground contact into placed, late-adopted and native-depth units', () => {
+    const nodes = new AtmosphereNodes();
+    const spec = { ...manifest(), contactAO: { transmission: 0.6, softness: 0.055, offset: 0.4 } };
+    const make = (name: 'body' | 'turret') =>
+      createVoxelProjectionPart(spec, name, nodes.own(new Texture()), nodes.own(new Texture()));
+    const parts = buildVoxelGeometry(model, new Uint8Array(768), nodes);
+    const placed = instantiateVoxel(parts, parts[0]!.material!, nodes);
+    const scene = new Scene();
+    scene.add(placed.root);
+    setShadowGround(scene, () => 0);
+    scene.updateMatrixWorld(true);
+    const twin = placed.root.children.find((o): o is VoxelShadowMesh => o instanceof VoxelShadowMesh)!;
+    expect(twin.ao).toBeUndefined();
+    expect(
+      projectVoxelMaterials(
+        parts,
+        new Uint8Array(768),
+        { manifest: spec, parts: { body: make('body'), turret: make('turret') } },
+        nodes,
+      ),
+    ).toBe(true);
+    placed.root.replacePartMaterials(parts.map((p) => p.material!));
+    updateVoxelNativeDepth(placed, new Vector3());
+    scene.updateMatrixWorld(true);
+    expect(twin.ao).toEqual(spec.contactAO);
+    expect(placed.root.children.filter((o) => o instanceof VoxelShadowMesh && o.visible)).toHaveLength(1);
+    parts.forEach((p) => p.geometry.dispose());
+    nodes.dispose();
+  });
+
   it('assigns a turret-only atlas material to both turret and barrel geometry', () => {
     const nodes = new AtmosphereNodes();
     const spec = turretManifest();
