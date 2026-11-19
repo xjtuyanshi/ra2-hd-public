@@ -212,6 +212,17 @@ They draw a silhouette geometry (`ra2/voxels.ts` `buildOutlinePartGeometry`: one
 corners, positions only) in place of the part's render mesh, and the contact footprint draws only its leading range
 of upward faces (`SILHOUETTE_FOOTPRINT`). In the measured scene shadows were 48 of 59 million triangles per frame.
 
+**Units off the shown view cost nothing (`live/liveView.ts` `OFF_VIEW_MARGIN_PX`).** While the view is shown, a voxel
+unit whose anchor lies outside the views the frame interpolates between, widened by 360 engine pixels (shadows,
+reflections and lights of units just outside stay in the picture), is hidden with its whole subtree and its matrices
+are not updated (`matrixWorldAutoUpdate = false`): no pose, no shadow-copy or contact placement, no draw. It comes back
+posed at its current place. Out of sight (preparation, warm frames) nothing is culled, so the warm-up still builds
+every unit kind's shaders; a kind whose units are all off screen uploads its pages when one first comes into view.
+The contact ellipse under ground vehicles (`VoxelSoftContactMesh`) is placed entirely through its matrix and is
+frustum-culled by three. Measured on an eight-house battle of about 1,400 vehicles and infantry with about a tenth in
+view (3036x2150 buffer, perf benchmark of 2026-11-19): render objects per frame 966-998 -> 494-516, WebGPU draws
+971 -> 482-527, back-to-back GPU 39.6-41.3 -> 29.6-34.6 ms.
+
 **Mirrors leave flat twins out (`MIRROR_SKIP_LAYER`, `src/world.ts`).** Every water plane in view draws the scene
 once more into its mirror tile. Objects that lie flat on the ground or on the water (a voxel unit's shadow copies,
 its waterline foam and reflection decal) set their layers to this one: the scene's own camera enables it, the mirror
