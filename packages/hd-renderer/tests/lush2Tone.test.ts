@@ -14,6 +14,8 @@ import {
   LinearFilter,
   LinearMipmapLinearFilter,
   Vector3,
+  Frustum,
+  Matrix4,
 } from 'three/webgpu';
 import {
   CloudToneUniforms,
@@ -735,6 +737,23 @@ describe('lush2 runtime policy', () => {
       expect(contact.matrixWorld.elements[0]).toBeCloseTo((0.8 * 1.6) / 2);
       expect(contact.matrixWorld.elements[10]).toBeCloseTo((0.5 * 1.6) / 2);
       expect((contact.material as NodeMaterial).depthWrite).toBe(false);
+      // Culled by its placed bounds: in view of a camera over the unit, out of view of one far away.
+      const camera = new OrthographicCamera(-4, 4, 4, -4, 0.1, 100);
+      camera.position.set(8, 20, 13);
+      camera.lookAt(8, 0, 13);
+      camera.updateMatrixWorld(true);
+      const frustum = new Frustum().setFromProjectionMatrix(
+        new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse),
+      );
+      root.position.set(8, 0, 13);
+      scene.updateMatrixWorld(true);
+      expect(contact.frustumCulled).toBe(true);
+      expect(frustum.intersectsObject(contact)).toBe(true);
+      root.position.set(40, 0, 13);
+      scene.updateMatrixWorld(true);
+      expect(frustum.intersectsObject(contact)).toBe(false);
+      root.position.set(0, 0, 0);
+      scene.updateMatrixWorld(true);
       nodes.cloudTone.contact.value = 0;
       scene.updateMatrixWorld(true);
       expect(contact.visible).toBe(false);

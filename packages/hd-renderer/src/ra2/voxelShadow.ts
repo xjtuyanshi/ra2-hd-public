@@ -1556,7 +1556,11 @@ export class VoxelSoftContactMesh extends Mesh {
     this.name = 'voxel-soft-contact';
     this.visible = false;
     this.matrixAutoUpdate = false;
-    this.frustumCulled = false;
+    // updateMatrixWorld places the shared 2x2 quad completely through matrixWorld (no vertex displacement), so three's
+    // bounding-sphere test is exact enough to leave out the ellipses of units off screen. Unculled, every ground vehicle
+    // on the map drew its ellipse every frame: 258-348 of the ~950-1,340 render objects per frame in an eight-house
+    // battle with about a tenth of the units in view (perf_60fps benchmark, XMP27T8 at 3036x2150).
+    this.frustumCulled = true;
     this.layers.set(MIRROR_SKIP_LAYER);
     this.renderOrder = 4.48;
   }
