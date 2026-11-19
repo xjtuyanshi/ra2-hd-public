@@ -2120,6 +2120,9 @@ export class HdRenderer {
     if (this.pipelineKey !== this.settingsPipelineKey()) this.switchPipeline();
     const hidden: Object3D[] = [];
     let restore: (() => void) | null = null;
+    // Ground passes with nothing to draw now still build their graphs here, not mid-match (SpriteLookState).
+    const look = spriteLookFor(this.nodes);
+    look.drawEmptyPasses = true;
     try {
       // Poses and the visibility that follows from them first (shadow twins decide theirs while their matrices are
       // updated): what is flipped below is flipped back afterwards and nothing else changes in between.
@@ -2148,6 +2151,7 @@ export class HdRenderer {
     } finally {
       restore?.();
       for (const object of hidden) object.visible = false;
+      look.drawEmptyPasses = false;
     }
     if (!queue.length) {
       this.warmQueue = null;

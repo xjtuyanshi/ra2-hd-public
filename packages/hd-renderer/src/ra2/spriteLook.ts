@@ -174,6 +174,13 @@ export class SpriteLookState {
    * receivedShadowLight); undefined = VEHICLE_SHADOW_RECEIVE. A tuning override for live comparisons on one frame.
    */
   vehicleShadowReceive: number | undefined = undefined;
+  /**
+   * While true, a ground pass whose layer has nothing for it is drawn anyway, and its `visible` reads back exactly
+   * what was set: HdRenderer.renderWarmFrame sets it for its warm frames. three r186 keys an instanced object's node
+   * graph by the object itself, so a pass left out of the warm-up would build its graph on the frame mid-match that
+   * first gives it a decal, shadow or reflection; and warm-ups put back the `visible` they read.
+   */
+  drawEmptyPasses = false;
 }
 
 interface UnlitSpriteSettings {

@@ -296,6 +296,68 @@ describe('enhanced look: ground passes', () => {
     expect((over!.material as { depthWrite: boolean }).depthWrite).toBe(true);
   });
 
+  it('leaves a ground pass out of the frame while its layer has nothing for it', () => {
+    const base: SpriteInstance = {
+      anchor: new Vector3(),
+      frame: { rect: [0, 0, 8, 8], offset: [-4, -8] },
+      palette: 'unit',
+      push: 0,
+    };
+    const layer = new SpriteLayer(cache, [base], 16);
+    const [under, over] = layer.groundPasses;
+    const depth = layer.shadowDepthPass;
+    const shown = () => [under!.visible, depth.visible, over!.visible];
+    for (const pass of [under!, depth, over!]) pass.visible = true;
+    // Upright cards only: the look is on, but no pass would draw anything.
+    expect(shown()).toEqual([false, false, false]);
+    // An infantry shadow is drawn by 'over' but never written by the depth pre-pass.
+    layer.setInstances([base, { ...base, flat: true, shadow: true, infantryShadow: true }]);
+    expect(shown()).toEqual([false, false, true]);
+    layer.setInstances([base, { ...base, flat: true, shadow: true }, { ...base, kind: 'contact', flat: true }]);
+    expect(shown()).toEqual([true, true, true]);
+    layer.setInstances([{ ...base, kind: 'reflection', flat: true }]);
+    expect(shown()).toEqual([false, false, true]);
+    // The look's own switch still wins.
+    layer.setInstances([
+      { ...base, flat: true },
+      { ...base, flat: true, shadow: true },
+    ]);
+    for (const pass of [under!, depth, over!]) pass.visible = false;
+    expect(shown()).toEqual([false, false, false]);
+    for (const pass of [under!, depth, over!]) pass.visible = true;
+    expect(shown()).toEqual([true, true, true]);
+    layer.setInstances([]);
+    expect(shown()).toEqual([false, false, false]);
+  });
+
+  it('draws empty ground passes in warm frames and gives back the visible a warm-up restores', () => {
+    const base: SpriteInstance = {
+      anchor: new Vector3(),
+      frame: { rect: [0, 0, 8, 8], offset: [-4, -8] },
+      palette: 'unit',
+      push: 0,
+    };
+    const look = spriteLookFor();
+    const layer = new SpriteLayer(cache, [base], 16);
+    const passes = [...layer.groundPasses, layer.shadowDepthPass];
+    for (const pass of passes) pass.visible = true;
+    expect(passes.map((p) => p.visible)).toEqual([false, false, false]);
+    try {
+      // A warm frame reads and sets `visible` as a plain flag, so its graph is built and its restore is exact.
+      look.drawEmptyPasses = true;
+      expect(passes.map((p) => p.visible)).toEqual([true, true, true]);
+      for (const pass of passes) pass.visible = false;
+      expect(passes.map((p) => p.visible)).toEqual([false, false, false]);
+      for (const pass of passes) pass.visible = true;
+    } finally {
+      look.drawEmptyPasses = false;
+    }
+    // After the warm-up the look's own switch is what it was, and content gates again.
+    expect(passes.map((p) => p.visible)).toEqual([false, false, false]);
+    layer.setInstances([base, { ...base, kind: 'contact', flat: true }]);
+    expect(passes.map((p) => p.visible)).toEqual([true, false, false]);
+  });
+
   it('keeps shadows and reflections behind a card base and ahead of the ground at MSAA sample offsets', () => {
     expect(GROUND_PULL.reflection).toBeLessThan(CARD_CLEARANCE);
     expect(GROUND_PULL.shadow[1]).toBeLessThan(GROUND_PULL.reflection);

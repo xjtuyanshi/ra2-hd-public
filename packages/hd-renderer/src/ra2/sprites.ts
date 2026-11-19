@@ -1882,6 +1882,16 @@ export class SpriteLayer {
   private probeShadows: SpriteInstance[] = [];
   private probeBoxes = new Float32Array(0);
   private probeDirty = true;
+  /**
+   * Whether the uploaded instances give each enhanced-look ground pass anything to draw: 'under' decals and contact
+   * shades, 'over' SHP shadows and wet reflections, 'overDepth' ordinary (non-infantry) SHP shadows, the only ones that
+   * pre-pass writes. A pass without any is left out of the frame (see the pass meshes' `visible`): its shader would
+   * place every instance off the pass anyway, so the picture is the same, but each layer and pass is still a render
+   * object with its own uniform updates and draw call. With the tree-shadow pre-pass every one of the ~50-60 sprite
+   * layers of a busy six-player match cost three such draws, about two thirds of them empty (live XMP27T8, Build 13
+   * round 3): about 2 ms of the page's thread per HD frame.
+   */
+  private readonly passContent = { under: false, overDepth: false, over: false };
 
   /** Current records; static layers keep these and their depth profiles until the layer itself changes. */
   getInstances(): readonly SpriteInstance[] {
@@ -2020,7 +2030,17 @@ export class SpriteLayer {
     const passOrder = { under: -0.02, overDepth: -0.015, over: -0.01 } as const;
     const [under, shadowDepth, over] = (['under', 'overDepth', 'over'] as const).map((pass) => {
       const passMesh = quad(material[pass], `ra2-sprites-${pass}`);
-      passMesh.visible = false;
+      // Shown while the look is on (HdRenderer and warm-ups set `visible`) and this layer has something for the pass;
+      // warm frames draw it either way (SpriteLookState.drawEmptyPasses).
+      let shown = false;
+      const content = this.passContent;
+      Object.defineProperty(passMesh, 'visible', {
+        get: () => shown && (content[pass] || look.drawEmptyPasses),
+        set: (value: boolean) => {
+          shown = value;
+        },
+        configurable: true,
+      });
       Object.defineProperty(passMesh, 'renderOrder', {
         get: () => main.renderOrder + passOrder[pass],
         set: () => {},
@@ -2171,6 +2191,9 @@ export class SpriteLayer {
     let readOnly = false;
     let units = false;
     let translucent = false;
+    let under = false;
+    let over = false;
+    let ordinaryShadow = false;
     for (let rank = 0; rank < 4 && count < this.capacity; rank++) {
       const list = rank === 3 ? cards : instances;
       for (let j = 0; j < list.length && count < this.capacity; j++) {
@@ -2178,6 +2201,10 @@ export class SpriteLayer {
         if (instanceRank(s) !== rank) continue;
         const i = count++;
         if (this.capture) this.uploaded[i] = s;
+        const code = instanceCode(s);
+        under ||= code === 1 || code === 3;
+        over ||= code === 2 || code === 4;
+        ordinaryShadow ||= code === 2 && !s.infantryShadow;
         this.anchor.setXYZ(i, s.anchor.x, s.anchor.y, s.anchor.z);
         this.anchor.setComponent(i, 3, s.lightSample?.[0] ?? s.anchor.x);
         this.anchor.setComponent(i, 4, s.lightSample?.[1] ?? s.anchor.z);
@@ -2255,6 +2282,9 @@ export class SpriteLayer {
     this.readOnlyMesh.visible = readOnly;
     this.unitMesh.visible = units;
     this.translucentMesh.visible = translucent;
+    this.passContent.under = under;
+    this.passContent.over = over;
+    this.passContent.overDepth = ordinaryShadow;
     this.anchor.flush();
     this.rect.flush();
     this.params.flush();

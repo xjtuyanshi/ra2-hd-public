@@ -1818,7 +1818,13 @@ a sample and every later one fails: overlaps darken once, by max(A, B) to within
 by the drawn coverage means a dense shadow is never rejected by faint softened leaves (no crisp light holes); exact
 ties within a step mean two nearly equal dense shadows cannot both pass along the line where they cross (a continuous
 pull left near-black specks there). The CPU twins are `shadowPullRank`, `shadowGroundPull` and `overPassSample`. The
-pre-pass skips the colour graph; its cost is one more coverage and penumbra evaluation per shadow fragment. The
+pre-pass skips the colour graph; its cost is one more coverage and penumbra evaluation per shadow fragment. A layer
+leaves each of its three ground passes out of the frame while its instances give that pass nothing to draw (no
+decal or contact shade for 'under', no SHP shadow or reflection for 'over', no ordinary shadow for the pre-pass):
+the picture is the same, but in a busy six-player match about two thirds of the ~170 pass draws were empty, and
+each still cost the page's thread its uniform updates and draw call (about 2-4 ms per HD frame). Warm frames draw
+them anyway (`SpriteLookState.drawEmptyPasses`): three keys an instanced pass's graph by the object, so a pass left
+out would build it on the frame mid-match that first gives it a shadow. The
 per-pixel plane is identical for instances on one plane. Infantry keeps its existing ranks and core ramp.
 In the enhanced ground pass, the infantry core has a 0.028 depth pull, ahead of ordinary shadow ranks (up to 0.027)
 but behind reflections and upright feet. Thus an earlier building shadow cannot reject its solid core in LessDepth.
