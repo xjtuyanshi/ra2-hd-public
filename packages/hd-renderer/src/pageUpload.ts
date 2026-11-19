@@ -1,3 +1,4 @@
+import type { BlockFormat } from './compressedTexture';
 import type { Texture } from 'three/webgpu';
 
 /**
@@ -9,6 +10,7 @@ import type { Texture } from 'three/webgpu';
  * the same answer as its `background` property.
  */
 export type PageUpload = ((texture: Texture, background?: () => boolean) => void | Promise<void>) & {
+  formats?: readonly BlockFormat[];
   gate?: PageGate;
   background?: () => boolean;
 };
@@ -194,6 +196,7 @@ export class PageUploader {
       !backend ||
       !source ||
       texture.flipY ||
+      (texture as Texture & { isCompressedTexture?: boolean }).isCompressedTexture ||
       !Number.isInteger(width) ||
       !Number.isInteger(height) ||
       width * height <= this.wholePixels

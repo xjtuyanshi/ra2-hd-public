@@ -1,3 +1,4 @@
+import { supportedBlockFormats } from '../compressedTexture';
 import { Mesh, type BufferGeometry, type EventDispatcher, type Group, type Object3D, type Vector3 } from 'three/webgpu';
 import type { VoxelModel } from '../../../ra2-assets/src/manifest';
 import { localLightLift } from '../atmosphere';
@@ -119,6 +120,7 @@ export class VoxelUnits {
     this.smoothVoxel = smoothVoxelOptions({ ...world.smoothVoxel, ...options.smoothVoxel });
     const projectionBase = options.voxelProjection ?? world.voxelProjection;
     this.projections = projectionBase ? voxelProjectionLibrary(projectionBase, hd.nodes) : world.projections;
+    if (this.projections) this.projections.formats = supportedBlockFormats(hd.renderer?.backend);
     if (this.voxelLook === 'remaster') hd.settings.voxelLook = 'remaster';
     this.material = createVoxelMaterial(hd.nodes);
     this.smoothBuilder =

@@ -1,0 +1,87 @@
+# HD texture residency and optional GPU block pages
+
+The live library requests pages from the selected theater when an object, cell
+layer or `LiveView.prepare()` needs them. The bridge forwards native sidebar
+upcoming types; placed types are prepared during loading. `PageGate` bounds
+in-flight decodes and `PageUploader` prioritizes visible art. This is page-level
+residency: a mixed page still brings every unrelated sprite packed into it.
+The current contract does not expose every opponent house's buildable list, so
+sidebar preparation alone cannot guarantee a hitch-free first enemy type.
+
+## Lossless overlay repacking
+
+`packages/ra2-assets/python/library_repack.py` creates a **new** overlay farm,
+retaining the input farm through read-only links. It groups frames by owning
+type family and original page, carries the associated animations and shadows,
+and recomputes explicit type page dependencies. Source-rectangle aliases share
+a destination rectangle. Frame offsets, density, palettes, paint saturation,
+indexed pixels and compatible material/window pixels are unchanged. Four native
+pixels around each crop retain filtering neighborhoods; high mip levels can
+still differ after repacking, so exact source crops do not replace rendered QA.
+
+```bash
+python3 -B packages/ra2-assets/python/library_repack.py \
+  --source "$SOURCE_FARM" --out "$NEW_FARM" \
+  --theaters desert lunar newurban snow temperate urban
+```
+
+Pillow and NumPy must already be installed. The prepared library must hold an
+inline HD-reference array aligned with its indexed pages. The destination must not exist.
+An interrupted run leaves an incomplete new farm for inspection; it never
+publishes changes to the input. Only completed theaters contain their repacked
+`library.json` and `memory-repack.json` receipt. Receipts record transfer geometry,
+source manifest SHA-256 and wall time. Do not use an incomplete farm.
+
+## Block texture contract
+
+`CompressedSource` in `packages/ra2-assets/src/texture.ts` advertises optional
+`{ file, format }` variants. The original PNG remains mandatory. Supported
+formats are `bc7`, `bc4`, `bc3`, `astc4x4` and `astc6x6`. BC3 is an explicit
+quality-review prototype, never an automatic replacement for existing farms.
+
+- An HD atlas reference may add `compressed.color` and `compressed.remap` arrays.
+- A library `normals.json` page may add a `compressed` array.
+- An HD effects page may add a `compressed` array.
+- A vehicle `index.json` may add `compressedTextures`, mapping relative image
+  filenames to variant arrays. Variant filenames are relative to the image's
+  containing directory, including for nested vehicle manifests.
+
+The loader checks the initialized backend's actual compression features or GL
+extensions. BC7/BC4 precede ASTC; BC3 is last. Unsupported variants are not fetched.
+Malformed, missing or mismatched variants retain PNG loading. `PageUploader`
+passes compressed textures directly to Three's backend rather than copying them
+as external image strips. Indexed palette pages and frame tables remain exact.
+
+The `HDTC` v1 container has five little-endian u32 header values: magic
+`0x43544448`, version `1`, width, height and level count. Each mip has a little-
+endian u32 byte length followed by native GPU blocks. All mip levels through 1x1
+are required; lengths, dimensions and trailing bytes are validated. Base dimensions
+must be multiples of the format's block dimensions. Rows retain PNG top-to-bottom
+orientation and straight alpha. Colour-space intent stays with the original
+texture consumer. Compressed bytes remain available for device recreation.
+
+`packages/ra2-assets/python/texture_blocks.py` uses the installed Pillow BC3/BC5
+encoders to prototype BC3 RGBA and BC4 red-channel pages. BC4 is the first channel
+block of BC5. It generates straight-alpha mip chains, with sRGB filtering only
+when `--srgb` is passed. It does not supply a BC7 or ASTC encoder.
+
+```bash
+python3 -B packages/ra2-assets/python/texture_blocks.py \
+  "$COLOUR_PNG" "$NEW_BLOCK_FILE" --format bc3 --srgb
+python3 -B packages/ra2-assets/python/texture_blocks.py \
+  "$MASK_PNG" "$NEW_MASK_BLOCK_FILE" --format bc4
+```
+
+Vehicle paint is not generally a single-channel mask: R is coverage, G/B encode
+palette-ramp position and brightness. Do not encode those pages as BC4/R8.
+`singleChannelPaint: true` in a vehicle index permits R8 only when the manifest
+has no house ramp (`house: null`). Single-channel emission masks also use R8.
+Vehicle PNG bitmaps retain the existing context-reupload lifetime and close on
+owner disposal. Mips remain for
+textures that may be minified; indexed textures and frame tables already omit them.
+
+The current block integration covers library sprites/materials, HD effects and
+vehicle colour/paint/emission pages. Whole-map terrain and vehicle shadow arrays
+retain their existing paths. Supporting BC7/ASTC upload does not establish encoder
+quality, Windows support, whole-match memory budgets, or first-appearance latency.
+Those require actual device, scene and native-resolution comparisons.

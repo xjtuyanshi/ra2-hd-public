@@ -1,3 +1,4 @@
+import { loadBlockVariant, type CompressedSource } from '../compressedTexture';
 import { withDecodedPage, type PageUpload } from '../pageUpload';
 import { LinearFilter, LinearMipmapLinearFilter, NoColorSpace, Texture } from 'three/webgpu';
 import { fetchOptionalJson } from './cache';
@@ -22,6 +23,7 @@ export interface LibrarySpriteMaterialsSidecar {
   pages: Record<
     string,
     Omit<SpriteMaterialsSidecar, 'version'> & {
+      compressed?: CompressedSource[];
       materialWidth: number;
       materialHeight: number;
       frames: number;
@@ -79,8 +81,31 @@ export async function loadSpriteMaterials(
  * as its texture lived. `upload` (the view's PageUploader) uploads before the page is handed out, outside the frame
  * that first draws it.
  */
-export async function loadSpriteMaterialAtlas(url: string, upload?: PageUpload): Promise<SpriteMaterialAtlas | null> {
+export async function loadSpriteMaterialAtlas(
+  url: string,
+  upload?: PageUpload,
+  variants?: CompressedSource[],
+  size?: readonly number[],
+): Promise<SpriteMaterialAtlas | null> {
   try {
+    if (variants?.length && upload?.formats?.length) {
+      const compressed = await loadBlockVariant(
+        url.slice(0, url.lastIndexOf('/')),
+        variants,
+        upload.formats,
+        NoColorSpace,
+        size,
+      );
+      if (compressed) {
+        try {
+          await upload(compressed);
+          return { texture: compressed };
+        } catch (error) {
+          compressed.dispose();
+          throw error;
+        }
+      }
+    }
     const response = await fetch(url);
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     // Decoded inside the upload's gate: the page exists decoded only from here until its upload is through.

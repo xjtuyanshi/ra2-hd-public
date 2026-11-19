@@ -1,3 +1,4 @@
+import { loadBlockVariant, type CompressedSource } from '../compressedTexture';
 import type { PageUpload } from '../pageUpload';
 import { LinearFilter, LinearMipmapLinearFilter, SRGBColorSpace, Texture } from 'three/webgpu';
 import type {
@@ -275,7 +276,7 @@ export class EffectArt {
     const retry = typeof entry === 'object' && 'failedAt' in entry && seconds() - entry.failedAt > PAGE_RETRY_SECONDS;
     if (entry === undefined || retry) {
       this.hdPages.set(index, 'loading');
-      loadHdPage(`${this.hdBase}/${ref.file}`, this.uploadPage ?? undefined)
+      loadHdPage(`${this.hdBase}/${ref.file}`, this.uploadPage ?? undefined, ref.compressed, [ref.width, ref.height])
         .then((texture) => {
           this.hdPages.set(index, { texture, width: ref.width, height: ref.height });
           this.settledRevision++;
@@ -382,7 +383,30 @@ export class EffectArt {
  * Decode straight-alpha sRGB art without conversion. The texture owns its bitmap until upload (or disposal before
  * first use); eager renderer uploads release it immediately, just like loadIndexedPage, without a CPU pixel copy.
  */
-async function loadHdPage(url: string, upload?: PageUpload): Promise<Texture> {
+async function loadHdPage(
+  url: string,
+  upload?: PageUpload,
+  variants?: CompressedSource[],
+  size?: readonly number[],
+): Promise<Texture> {
+  if (variants?.length && upload?.formats?.length) {
+    const compressed = await loadBlockVariant(
+      url.slice(0, url.lastIndexOf('/')),
+      variants,
+      upload.formats,
+      SRGBColorSpace,
+      size,
+    );
+    if (compressed) {
+      try {
+        await upload(compressed);
+        return compressed;
+      } catch (error) {
+        compressed.dispose();
+        throw error;
+      }
+    }
+  }
   const response = await fetch(url);
   if (!response.ok) throw new Error(`${url}: ${response.status}`);
   const bitmap = await createImageBitmap(await response.blob(), {

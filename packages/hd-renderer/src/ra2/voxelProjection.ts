@@ -1,3 +1,4 @@
+import { loadBlockVariant, type BlockFormat, type CompressedSource } from '../compressedTexture';
 import {
   ClampToEdgeWrapping,
   DataTexture,
@@ -248,7 +249,25 @@ export function voxelProjectionFor(nodes: AtmosphereNodes = DEFAULT_ATMOSPHERE_N
 }
 
 /** No colour conversion or Y flip at upload: the shader decodes sRGB exactly like the engine LUT. */
-async function loadAtlas(url: string, size: readonly number[], signal: AbortSignal): Promise<Texture> {
+async function loadAtlas(
+  url: string,
+  size: readonly number[],
+  signal: AbortSignal,
+  red = false,
+  variants?: CompressedSource[],
+  formats: readonly BlockFormat[] = [],
+): Promise<Texture> {
+  if (variants?.length && formats.length) {
+    const compressed = await loadBlockVariant(
+      url.slice(0, url.lastIndexOf('/')),
+      variants,
+      formats,
+      NoColorSpace,
+      size,
+      signal,
+    );
+    if (compressed) return compressed;
+  }
   const response = await fetch(url, { signal });
   if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
   const bitmap = await createImageBitmap(await response.blob(), {
@@ -262,6 +281,7 @@ async function loadAtlas(url: string, size: readonly number[], signal: AbortSign
   }
   const texture = new Texture(bitmap);
   texture.colorSpace = NoColorSpace;
+  if (red) texture.format = RedFormat;
   texture.flipY = false;
   texture.premultiplyAlpha = false;
   texture.wrapS = texture.wrapT = ClampToEdgeWrapping;
@@ -269,7 +289,7 @@ async function loadAtlas(url: string, size: readonly number[], signal: AbortSign
   texture.minFilter = LinearMipmapLinearFilter;
   texture.generateMipmaps = true;
   texture.needsUpdate = true;
-  // Retain the decoded bitmap for context reuploads until its texture's owner is destroyed.
+  // Keep PNG decode bytes for the existing context-reupload path; the owning library releases them.
   texture.addEventListener('dispose', () => bitmap.close());
   return texture;
 }
@@ -361,9 +381,31 @@ export class VoxelProjectionLibrary {
   private disposed = false;
   private readonly index: Promise<Record<string, string> | null>;
 
+  formats: readonly BlockFormat[] = [];
+  private variants: Record<string, CompressedSource[]> = {};
+  private singleChannelPaint = false;
+
+  private atlas(directory: string, file: string, size: readonly number[], red = false): Promise<Texture> {
+    const relative = directory.slice(this.base.length + 1) + file;
+    return loadAtlas(
+      directory + file,
+      size,
+      this.abort.signal,
+      red,
+      Object.hasOwn(this.variants, relative) ? this.variants[relative] : undefined,
+      this.formats,
+    );
+  }
+
   constructor(readonly base: string) {
     this.index = this.json(`${base}/index.json`)
-      .then(parseVoxelProjectionIndex)
+      .then((json) => {
+        this.singleChannelPaint = (json as { singleChannelPaint?: unknown })?.singleChannelPaint === true;
+        const variants = (json as { compressedTextures?: unknown })?.compressedTextures;
+        if (variants && typeof variants === 'object' && !Array.isArray(variants))
+          this.variants = variants as Record<string, CompressedSource[]>;
+        return parseVoxelProjectionIndex(json);
+      })
       .catch((error: unknown) => {
         this.warn('index', error);
         return null;
@@ -470,10 +512,10 @@ export class VoxelProjectionLibrary {
         const part = manifest.parts[name]!;
         return {
           name,
-          colour: loadAtlas(directory + part.colour, part.size, this.abort.signal),
-          paint: loadAtlas(directory + part.paint, part.size, this.abort.signal),
+          colour: this.atlas(directory, part.colour, part.size),
+          paint: this.atlas(directory, part.paint, part.size, this.singleChannelPaint && manifest.house === null),
           shadow: part.shadow ? loadShadow(directory, part.size, part.shadow.layers, this.abort.signal) : undefined,
-          emission: part.emission ? loadAtlas(directory + part.emission.mask, part.size, this.abort.signal) : undefined,
+          emission: part.emission ? this.atlas(directory, part.emission.mask, part.size, true) : undefined,
         };
       });
       const [results, emissionResults] = await Promise.all([
@@ -561,8 +603,10 @@ export class VoxelProjectionLibrary {
       wanted.map(async ({ name, file, paintFile, shadowLayers }) => {
         const size = base.manifest.parts[name]!.size;
         const settled = await Promise.allSettled([
-          loadAtlas(directory + file, size, this.abort.signal),
-          paintFile ? loadAtlas(directory + paintFile, size, this.abort.signal) : Promise.resolve(undefined),
+          this.atlas(directory, file, size),
+          paintFile
+            ? this.atlas(directory, paintFile, size, this.singleChannelPaint && base.manifest.house === null)
+            : Promise.resolve(undefined),
           shadowLayers ? loadShadow(directory, size, shadowLayers, this.abort.signal) : Promise.resolve(undefined),
         ]);
         const failure = settled.find((item) => item.status === 'rejected');

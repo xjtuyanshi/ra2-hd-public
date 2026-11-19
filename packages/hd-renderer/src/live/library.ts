@@ -171,7 +171,10 @@ export class LiveLibrary {
     if (!this.hasMaterialsPage(index)) return null;
     const page = this.materials!.pages[String(index)]!;
     return this.entry(this.materialPages, index, ahead, async (upload) => {
-      const atlas = await loadSpriteMaterialAtlas(`${this.base}/${page.file}`, upload);
+      const atlas = await loadSpriteMaterialAtlas(`${this.base}/${page.file}`, upload, page.compressed, [
+        page.materialWidth,
+        page.materialHeight,
+      ]);
       if (!this.materialsDisposed) return atlas;
       // The view was disposed while the page was on its way: nothing keeps it.
       atlas?.texture.dispose();
@@ -203,7 +206,11 @@ export class LiveLibrary {
       // (PageUploader) first. The wrapper keeps the view's gate: without it the loader would decode at once.
       const background = () => entries.get(index) === 'ahead';
       const upload: PageUpload | undefined = uploadPage
-        ? Object.assign((texture: Texture) => uploadPage(texture, background), { gate: uploadPage.gate, background })
+        ? Object.assign((texture: Texture) => uploadPage(texture, background), {
+            gate: uploadPage.gate,
+            formats: uploadPage.formats,
+            background,
+          })
         : undefined;
       load(upload).then(
         (result) => settle(result ?? 'failed'),

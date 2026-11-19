@@ -38,6 +38,8 @@ export function buildSmudgeInstances(
     return { pages, missingTypes };
   const count = Math.min(cells.width * cells.height, cells.index.length, cells.data.length);
   const add = (instance: SpriteInstance, fromLibrary: boolean): void => {
+    // A valid empty frame has no GPU dependency, even when it retains its source page id.
+    if (instance.frame.rect[2] <= 0 || instance.frame.rect[3] <= 0) return;
     const page = fromLibrary ? (instance.frame.page ?? 0) : 'map';
     let list = pages.get(page);
     if (!list) pages.set(page, (list = []));

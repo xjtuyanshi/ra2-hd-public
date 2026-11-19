@@ -14,6 +14,7 @@ import {
   PerspectiveCamera,
   Quaternion,
   RedFormat,
+  RGBAFormat,
   Scene,
   Texture,
   Vector3,
@@ -1176,6 +1177,7 @@ describe('voxel reflection source colour', () => {
 function mockAssets(
   options: {
     indexMissing?: boolean;
+    singleChannelPaint?: boolean;
     missingPaint?: boolean;
     spec?: VoxelProjectionManifest;
     missingShadow?: string;
@@ -1186,9 +1188,16 @@ function mockAssets(
   const bitmaps: { width: number; height: number; close: ReturnType<typeof vi.fn> }[] = [];
   const fetchMock = vi.fn(async (url: string) => {
     if (url.endsWith('index.json'))
-      return new Response(JSON.stringify({ version: 1, types: { [spec.type]: 'model.json' } }), {
-        status: options.indexMissing ? 404 : 200,
-      });
+      return new Response(
+        JSON.stringify({
+          version: 1,
+          types: { [spec.type]: 'model.json' },
+          singleChannelPaint: options.singleChannelPaint,
+        }),
+        {
+          status: options.indexMissing ? 404 : 200,
+        },
+      );
     if (url.endsWith('model.json')) return new Response(JSON.stringify(spec));
     return new Response(url, {
       status:
@@ -1211,6 +1220,21 @@ function mockAssets(
 }
 
 describe('projection loading and disposal', () => {
+  it.each([false, true])('uses R8 only for opt-in assets without encoded house ramps (house=%s)', async (hasHouse) => {
+    const spec = manifest(false);
+    if (!hasHouse) spec.house = null;
+    const { bitmaps } = mockAssets({ spec, singleChannelPaint: true });
+    const nodes = new AtmosphereNodes();
+    const asset = await voxelProjectionLibrary('/assets', nodes).loadType('HTNK');
+    const paint = asset!.parts.body!.paint;
+    expect(paint.format).toBe(hasHouse ? RGBAFormat : RedFormat);
+    paint.onUpdate?.(paint);
+    expect(bitmaps.every((bitmap) => bitmap.close.mock.calls.length === 0)).toBe(true);
+    expect(paint.image.width).toBe(320);
+    nodes.dispose();
+    for (const bitmap of bitmaps) expect(bitmap.close).toHaveBeenCalledOnce();
+  });
+
   function shadowSpec() {
     const spec = manifest();
     spec.parts.body!.shadow = { layers: Array.from({ length: 8 }, (_, i) => `shadow_${i}.png`) };

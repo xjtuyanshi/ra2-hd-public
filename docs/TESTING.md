@@ -253,3 +253,24 @@ Every new vehicle body bake must run the independent [body alignment gate](remas
 `python3 -m unittest discover -s packages/ra2-assets/python -p test_body_alignment.py` checks
 density/pivot normalization, a displaced body, a wider body with unchanged centroid, and
 empty/nonfinite/clipped references. Run it in addition to the existing vehicle packer tests.
+
+## Texture residency and block payloads
+
+`packages/hd-renderer/tests/compressedTexture.test.ts` covers actual-backend feature
+selection, full mip validation, identity checks and PNG fallback. Existing
+`libraryPagesAhead.test.ts` and `pageUpload.test.ts` cover demand/background
+priority and upload lifetime. `voxelProjection.test.ts` additionally checks that
+opt-in R8 paint never discards encoded house-ramp channels and that decoded
+bitmaps close once. These are asset-free tests; device uploads and visual quality
+remain separate acceptance.
+
+`packages/ra2-assets/python/test_library_repack.py` uses a synthetic library to
+check exact native/HD/mask transfers, aliases, offsets, source immutability and
+unrelated-type residency, including higher-density material pages. It requires Pillow and NumPy and uses Python's installed `unittest` runner:
+
+```bash
+python3 -B packages/ra2-assets/python/test_library_repack.py
+```
+
+See
+[Texture memory](remaster/TEXTURE_MEMORY.md) for commands and contract limits.

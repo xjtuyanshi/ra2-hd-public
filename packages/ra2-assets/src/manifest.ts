@@ -1,3 +1,4 @@
+import type { CompressedSource } from './texture';
 /**
  * HD cache manifest: the contract between the local asset extraction step (Node, reads the player's own MIX/map files)
  * and the HD renderer. Everything under gameres/hd-cache/<map>/ is derived from EA assets and must never be committed
@@ -149,6 +150,7 @@ export interface TerrainAtlasRef extends AtlasRef {
 
 /** Optional offline sprite atlas. Source indexed art remains authoritative for shadows and palette lookup. */
 export interface SpriteAtlasHdRef extends AtlasRef {
+  compressed?: { color?: CompressedSource[]; remap?: CompressedSource[] };
   /** RGBA colour atlas, with remappable indices 16..31 replaced by a neutral grey ramp. */
   file: string;
   /** Single-channel soft house-remap mask, matching the colour atlas dimensions. */

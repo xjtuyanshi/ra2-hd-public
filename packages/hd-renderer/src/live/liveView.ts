@@ -1,3 +1,4 @@
+import { supportedBlockFormats } from '../compressedTexture';
 import type { AliveChange, AliveOptions } from '../livingWorld';
 import { hdInfantryPageIsBare } from '../ra2/infantryArt';
 import {
@@ -1116,7 +1117,7 @@ export class LiveView {
     // loaded ahead of its use says so (`background`), to the gate and to the uploader.
     const upload: PageUpload = Object.assign(
       (texture: Texture, background?: () => boolean) => this.pageUploads.upload(texture, background),
-      { gate: this.pageGate },
+      { gate: this.pageGate, formats: supportedBlockFormats(hd.renderer.backend) },
     );
     if (library) {
       library.uploadPage = upload;

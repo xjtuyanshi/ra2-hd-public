@@ -1,3 +1,4 @@
+import type { CompressedSource } from './texture';
 /**
  * HD effect art sidecar: the contract between `pnpm hd:effects` (node/effectsLibrary.ts, reads the player's own
  * install) and an HD renderer that draws the engine's live anims, projectiles, debris, overlays and smudges with their
@@ -29,7 +30,7 @@ export const EFFECT_LIBRARY_VERSION = 1;
 export interface EffectHdLibrary {
   version: 1;
   /** RGBA atlas pages: PREMULTIPLIED colour (sRGB-encoded, so light with no coverage can be stored) and coverage. */
-  pages: { file: string; width: number; height: number }[];
+  pages: { file: string; width: number; height: number; compressed?: CompressedSource[] }[];
   anims: Record<string, EffectHdAnim>;
 }
 

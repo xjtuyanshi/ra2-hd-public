@@ -1,0 +1,110 @@
+import { loadSpriteMaterialAtlas } from '../src/ra2/spriteMaterials';
+import { PageUploader } from '../src/pageUpload';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { loadBlockVariant, parseBlockTexture, supportedBlockFormats } from '../src/compressedTexture';
+import { NoColorSpace, RED_RGTC1_Format, RGBA_BPTC_Format, Texture } from 'three/webgpu';
+
+function payload(format: 'bc4' | 'bc7' = 'bc7') {
+  const block = format === 'bc4' ? 8 : 16;
+  const bytes = new ArrayBuffer(20 + 3 * (4 + block));
+  const view = new DataView(bytes);
+  [0x43544448, 1, 4, 4, 3].forEach((v, i) => view.setUint32(i * 4, v, true));
+  for (let i = 0; i < 3; i++) view.setUint32(20 + i * (4 + block), block, true);
+  return bytes;
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+describe('offline GPU block textures', () => {
+  it('falls back to the material PNG when a compressed material has another size', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const fetch = vi.fn(async (url: string) => new Response(url.endsWith('.hdtc') ? payload() : new Uint8Array([1])));
+    vi.stubGlobal('fetch', fetch);
+    const close = vi.fn();
+    vi.stubGlobal('createImageBitmap', async () => ({ width: 8, height: 4, close }));
+    const upload = Object.assign(vi.fn(), { formats: ['bc3' as const] });
+    const atlas = await loadSpriteMaterialAtlas(
+      '/farm/material.png',
+      upload,
+      [{ file: 'wrong.hdtc', format: 'bc3' }],
+      [8, 4],
+    );
+    expect(fetch.mock.calls.map((call) => call[0])).toEqual(['/farm/wrong.hdtc', '/farm/material.png']);
+    expect(atlas?.texture.image.width).toBe(8);
+    expect(close).toHaveBeenCalledOnce();
+    atlas?.texture.dispose();
+  });
+
+  it('never treats a large compressed page as an external-image strip upload', () => {
+    const copy = vi.fn();
+    const initTexture = vi.fn();
+    const backend = {
+      device: { queue: { copyExternalImageToTexture: copy } },
+      get: () => ({ texture: {} }),
+      generateMipmaps: vi.fn(),
+    };
+    const uploader = new PageUploader({ initTexture, backend });
+    const texture = Object.assign(new Texture({ width: 8192, height: 8192 } as HTMLImageElement), {
+      isCompressedTexture: true,
+    });
+    uploader.upload(texture);
+    expect(initTexture).toHaveBeenCalledWith(texture);
+    expect(uploader.pending).toBe(0);
+    expect(copy).not.toHaveBeenCalled();
+    uploader.dispose();
+    texture.dispose();
+  });
+
+  it('validates every mip and retains the exact BC payload without generated mips', () => {
+    const bytes = payload('bc4');
+    const t = parseBlockTexture(bytes, 'bc4');
+    expect(t.format).toBe(RED_RGTC1_Format);
+    expect(t.generateMipmaps).toBe(false);
+    expect(t.flipY).toBe(false);
+    expect(t.mipmaps.map((m) => [m.width, m.height, m.data.byteLength])).toEqual([
+      [4, 4, 8],
+      [2, 2, 8],
+      [1, 1, 8],
+    ]);
+    expect((t.mipmaps[0]!.data as Uint8Array).buffer).toBe(bytes);
+    expect(parseBlockTexture(payload(), 'bc7').format).toBe(RGBA_BPTC_Format);
+  });
+  it('rejects truncated, trailing, inconsistent and incomplete chains', () => {
+    const bytes = payload();
+    expect(() => parseBlockTexture(bytes.slice(0, -1), 'bc7')).toThrow();
+    expect(() => parseBlockTexture(new ArrayBuffer(bytes.byteLength + 1), 'bc7')).toThrow();
+    const v = new DataView(bytes);
+    v.setUint32(16, 1, true);
+    expect(() => parseBlockTexture(bytes, 'bc7')).toThrow(/mip chain/);
+    v.setUint32(16, 3, true);
+    v.setUint32(20, 8, true);
+    expect(() => parseBlockTexture(bytes, 'bc7')).toThrow(/payload/);
+  });
+  it('uses the live backend features and keeps unsupported files unfetched', async () => {
+    expect(supportedBlockFormats({ device: { features: new Set(['texture-compression-astc']) } })).toEqual([
+      'astc4x4',
+      'astc6x6',
+    ]);
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    expect(await loadBlockVariant('/farm', [{ file: 'a.hdtc', format: 'bc7' }], [], NoColorSpace)).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it('tries BC7 first, validates identity and permits original PNG fallback after failure', async () => {
+    const fetch = vi.fn().mockResolvedValue({ ok: true, arrayBuffer: async () => payload() });
+    vi.stubGlobal('fetch', fetch);
+    const variants = [
+      { file: 'a.astc', format: 'astc4x4' as const },
+      { file: 'a.bc7', format: 'bc7' as const },
+    ];
+    const t = await loadBlockVariant('/farm', variants, ['astc4x4', 'bc7'], NoColorSpace, [4, 4]);
+    expect(fetch.mock.calls[0]?.[0]).toBe('/farm/a.bc7');
+    expect(t?.format).toBe(RGBA_BPTC_Format);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(await loadBlockVariant('/farm', variants, ['bc7'], NoColorSpace, [8, 4])).toBeNull();
+    expect(await loadBlockVariant('/farm', [{ file: '../bad', format: 'bc7' }], ['bc7'], NoColorSpace)).toBeNull();
+    t?.dispose();
+  });
+});

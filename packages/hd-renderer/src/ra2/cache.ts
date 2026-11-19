@@ -1,3 +1,4 @@
+import { loadBlockVariant, type CompressedSource } from '../compressedTexture';
 import {
   ClampToEdgeWrapping,
   DataTexture,
@@ -218,6 +219,7 @@ export interface Ra2CacheOptions {
 
 /** Where an HD sprite atlas is recorded (manifest.spriteAtlasHd / library spriteAtlasesHd entries). */
 export interface HdAtlasRef {
+  compressed?: { color?: CompressedSource[]; remap?: CompressedSource[] };
   file: string;
   remap: string;
   /**
@@ -328,9 +330,28 @@ export async function loadHdTexture(
  * for decoding and `upload`.
  */
 export async function loadHdAtlas(base: string, ref: HdAtlasRef, upload?: PageUpload): Promise<HdAtlas> {
+  const loadAtlasPage = async (
+    file: string,
+    variants: CompressedSource[] | undefined,
+    space: Texture['colorSpace'],
+    channels: 'rgba' | 'red',
+  ) => {
+    const compressed =
+      variants?.length && upload?.formats?.length
+        ? await loadBlockVariant(base, variants, upload.formats, space, [ref.width, ref.height])
+        : null;
+    if (!compressed) return loadHdTexture(`${base}/${file}`, space, upload, channels);
+    try {
+      await upload?.(compressed);
+      return compressed;
+    } catch (error) {
+      compressed.dispose();
+      throw error;
+    }
+  };
   const pages = await Promise.allSettled([
-    loadHdTexture(`${base}/${ref.file}`, SRGBColorSpace, upload),
-    loadHdTexture(`${base}/${ref.remap}`, NoColorSpace, upload, 'red'),
+    loadAtlasPage(ref.file, ref.compressed?.color, SRGBColorSpace, 'rgba'),
+    loadAtlasPage(ref.remap, ref.compressed?.remap, NoColorSpace, 'red'),
   ]);
   const failed = pages.find((page) => page.status === 'rejected');
   if (failed) {
