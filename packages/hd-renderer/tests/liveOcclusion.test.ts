@@ -997,3 +997,48 @@ describe('LiveView physical occlusion scheduling', () => {
     expect(p.effectSprites.setInstances).toHaveBeenCalledWith(p.live.effectInstances, 1);
   });
 });
+
+describe('LiveView off-view voxel units', () => {
+  it('neither poses, places nor draws a voxel unit far outside the shown view, and shows it posed when it comes back', () => {
+    const p = presentation();
+    const live = p.live as unknown as { viewWidth: number; viewHeight: number };
+    live.viewWidth = 1214;
+    live.viewHeight = 860;
+    const pose = vi.spyOn(p.live.voxelUnits, 'pose');
+    // In view: the unit at cell (1, 1) is at engine pixel (0, 30); the view's top-left is (0, 0).
+    const near = { ...snapshot(1, 0), objects: [{ ...object(256), y: 256 }] };
+    p.view.push(near, 0);
+    p.view.render(0);
+    expect(p.visual.root.visible).toBe(true);
+    expect(p.visual.root.matrixWorldAutoUpdate).toBe(true);
+    expect(pose).toHaveBeenCalledTimes(1);
+    // 120 cells along +x: engine pixel (3600, 1830), far beyond the view and its margin.
+    const far = { ...snapshot(2, 0), objects: [{ ...object(121 * 256), y: 256 }] };
+    p.view.push(far, 40);
+    p.view.render(40);
+    p.view.render(56);
+    expect(p.visual.root.visible).toBe(false);
+    expect(p.visual.root.matrixWorldAutoUpdate).toBe(false);
+    expect(pose).toHaveBeenCalledTimes(1);
+    expect(p.live.painterObjects).toHaveLength(0);
+    // The view moves there: the unit is drawn again, at its current position.
+    p.view.push({ ...far, frame: 3, view: { x: 3300, y: 1500 } }, 80);
+    p.view.render(80);
+    p.view.render(200);
+    expect(p.visual.root.visible).toBe(true);
+    expect(p.visual.root.matrixWorldAutoUpdate).toBe(true);
+    expect(p.visual.root.position.x).toBeCloseTo(121.5 - 0.5, 0);
+    expect(p.live.painterObjects).toHaveLength(1);
+  });
+
+  it('culls nothing while the view is out of sight (warm-ups build every unit kind)', () => {
+    const p = presentation();
+    const live = p.live as unknown as { viewWidth: number; viewHeight: number; hiddenFromSight: boolean };
+    live.viewWidth = 1214;
+    live.viewHeight = 860;
+    live.hiddenFromSight = true;
+    p.view.push({ ...snapshot(1, 0), objects: [{ ...object(121 * 256), y: 256 }] }, 0);
+    p.view.render(0);
+    expect(p.visual.root.visible).toBe(true);
+  });
+});

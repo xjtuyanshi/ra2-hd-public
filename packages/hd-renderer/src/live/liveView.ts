@@ -436,6 +436,29 @@ export interface LiveEnvironment {
 const UNIT_FOUNDATION = [1, 1] as const;
 const LEPTONS_PER_CELL = 256;
 const LEPTONS_PER_LEVEL = 104;
+/**
+ * Engine pixels around the tactical view inside which voxel units are posed and drawn while the view is shown
+ * (LiveView.applyObjects). Beyond it a unit's whole subtree (body, turret, shadow copies, water twins, contact
+ * ellipse) is neither posed nor placed nor drawn: in an eight-house battle most of the ~900 vehicles are elsewhere on
+ * the map, and their per-frame shadow/contact placement and matrix updates were a third of the page thread's samples
+ * (perf_60fps benchmark profile). Six cells of slack on every side keep shadows, reflections and lights of units just
+ * outside the view in the picture.
+ */
+const OFF_VIEW_MARGIN_PX = 360;
+
+interface ViewBounds {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/** Whether an object's anchor (engine pixel of its cell position and height) lies inside `bounds`. */
+export function insideBounds(bounds: ViewBounds, object: { x: number; y: number; z: number }): boolean {
+  const px = ((object.x - object.y) * 30) / LEPTONS_PER_CELL;
+  const py = ((object.x + object.y) * 15) / LEPTONS_PER_CELL - (object.z * 15) / LEPTONS_PER_LEVEL;
+  return px >= bounds.left && px <= bounds.right && py >= bounds.top && py <= bounds.bottom;
+}
 
 /** Cells of the map's own tiberium overlays (the static map cache's self-lit overlays), ascending. */
 export function staticTiberiumCells(
@@ -2597,6 +2620,8 @@ export class LiveView {
     for (const list of batch.values()) list.length = 0;
     this.spritePool.begin();
     this.heldPictures = this.incompletePictures = 0;
+    // Shown views only: out of sight (preparation, warm frames) every unit is drawn so its shaders get built.
+    const near = this.outOfSight || this.hd.warming ? null : this.nearViewBounds(previous, current);
     if (this.painterDirty) {
       this.refineryCells = new Set<string>();
       for (const object of current.snapshot.objects) {
@@ -2620,9 +2645,14 @@ export class LiveView {
       // whole sprite/voxel, including tall art crossing the edge. InvisibleInGame types still never draw.
       const hidden =
         !!object.nativeHidden || !!visual.libraryType?.invisible || !!this.cache.lights?.types[object.type]?.invisible;
-      if (visual.root.visible === hidden) this.painterDirty = true;
-      visual.root.visible = !hidden;
-      if (hidden) {
+      const offView =
+        !hidden && !!near && visual.mode === 'voxel' && object.kind !== 'building' && !insideBounds(near, object);
+      const shown = !hidden && !offView;
+      if (visual.root.visible !== shown) this.painterDirty = true;
+      visual.root.visible = shown;
+      visual.root.matrixWorldAutoUpdate = !offView;
+      if (!shown) {
+        // Back in view (or shown again) a unit starts from its own pose, not from one presented long ago.
         if (visual.motion) visual.motion.hasShown = false;
         continue;
       }
@@ -2722,6 +2752,20 @@ export class LiveView {
       this.visuals.delete(uid);
     }
     if (!this.painterDirty) this.flushSprites(batch, false);
+  }
+
+  /** Engine-pixel box of the views this frame interpolates between, widened by OFF_VIEW_MARGIN_PX. */
+  private nearViewBounds(previous: Timed | null, current: Timed): ViewBounds | null {
+    const a = current.snapshot.view;
+    // No view position, or a view never sized: nothing is known to be off screen.
+    if (!a || !(this.viewWidth > 0 && this.viewHeight > 0)) return null;
+    const b = this.cameraFrom ?? previous?.snapshot.view ?? a;
+    return {
+      left: Math.min(a.x, b.x) - OFF_VIEW_MARGIN_PX,
+      top: Math.min(a.y, b.y) - OFF_VIEW_MARGIN_PX,
+      right: Math.max(a.x, b.x) + this.viewWidth + OFF_VIEW_MARGIN_PX,
+      bottom: Math.max(a.y, b.y) + this.viewHeight + OFF_VIEW_MARGIN_PX,
+    };
   }
 
   /**
