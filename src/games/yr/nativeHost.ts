@@ -13,8 +13,10 @@ import { YR_SHROUD_GLOBALS, YR_SHROUD_OFFSETS } from './shroudReader';
 import { YR_STATE_GLOBALS as G, YR_STATE_LIMITS as L, YR_STATE_OFFSETS as O } from './stateReader';
 import { YR_TECHNO_TINT } from './technoTint';
 import { YR_STARTUP_PAGE_HASH } from './startupPage';
+import { YR_LINE_TRAILS } from './lineTrailReader';
 import { installYrTacticalPassthrough } from './tacticalPassthrough';
 import { YR_GATHER_OFFSETS } from './unitGatherState';
+import { YR_ROCKET_ATTITUDE } from './unitTilt';
 import { readYrNativePointer, setYrNativePointerDrawing } from './nativeCursor';
 import { readYrNativeMenuTexts } from './menuText';
 import { readYrNativeRenderPreparation } from './renderPreparation';
@@ -148,6 +150,7 @@ export const YR_NATIVE_FOLLOW_RULES: readonly NativeHostFollowRule[] = Object.fr
   memberPointer(G.buildings, O.buildingType, 0x1800, L.objectsPerKind),
   memberPointer(G.infantry, O.infantryType, 0x1000, L.objectsPerKind),
   memberPointer(G.units, O.unitType, 0x1000, L.objectsPerKind),
+  memberPointer(G.units, 0x518, 0x40, L.objectsPerKind), // Engine-selected disguise type: vtable and rules ID.
   memberPointer(G.aircraft, O.aircraftType, 0x1000, L.objectsPerKind),
   vector(0xa83d80, 0x2c0, 255), // OverlayTypeClass::Array.
   vector(0xa8ec18, 0x40, 0x8000), // SmudgeTypeClass::Array.
@@ -165,6 +168,7 @@ export const YR_NATIVE_FOLLOW_RULES: readonly NativeHostFollowRule[] = Object.fr
   memberPointer(0xa83dc8, YR_EFFECTS_OFFSETS.particleType, 0x3c, 65536),
   vector(YR_EFFECTS_GLOBALS.anims, 0x1b0, 8192),
   vector(YR_EFFECTS_GLOBALS.bullets, 0x160, 4096),
+  vector(YR_LINE_TRAILS.array, YR_LINE_TRAILS.bytes, YR_LINE_TRAILS.limit),
   vector(YR_EFFECTS_GLOBALS.particleSystems, 0x110, 2048),
   nestedVector(YR_EFFECTS_GLOBALS.particleSystems, YR_EFFECTS_OFFSETS.particleSystemParticles, 0x138, 2048),
   vector(YR_EFFECTS_GLOBALS.lasers, 0x60, 1024),
@@ -174,8 +178,20 @@ export const YR_NATIVE_FOLLOW_RULES: readonly NativeHostFollowRule[] = Object.fr
   vector(YR_BEAMS_GLOBALS.waves, 0x1e0, 1024),
   vector(YR_MIND_CONTROL_GLOBALS.managers, 0x4c, YR_MIND_CONTROL_LIMITS.managers),
   nestedVector(YR_MIND_CONTROL_GLOBALS.managers, YR_MIND_CONTROL_OFFSETS.nodes, 0x14, YR_MIND_CONTROL_LIMITS.nodes),
-  ...[G.units, G.infantry, G.aircraft].map((source) =>
+  // SpawnManagerClass (0x74 bytes at 0x6C0A3C) and 0x18-byte SpawnControl nodes (0x6B6D1D) for NoSpawnAlt empty racks.
+  vector(G.spawnManagers, 0x74, L.spawnManagers),
+  nestedVector(G.spawnManagers, O.spawnManagerNodes, 0x18, L.spawnNodesTotal),
+  ...[G.units, G.infantry].map((source) =>
     memberPointer(source, YR_MIND_CONTROL_OFFSETS.locomotor, YR_GATHER_OFFSETS.driveHeadTo + 12, L.objectsPerKind),
+  ),
+  // Aircraft locomotors also carry the rocket's CurrentPitch (unitTilt.ts, interface +0x50). The interface sits at
+  // object +4 and the smallest aircraft locomotors report 0x60 bytes (Fly 0x4D0390, Rocket 0x6635B0; Jumpjet 0x98), so
+  // the span ends inside every one of them.
+  memberPointer(
+    G.aircraft,
+    YR_MIND_CONTROL_OFFSETS.locomotor,
+    Math.max(YR_GATHER_OFFSETS.driveHeadTo + 12, YR_ROCKET_ATTITUDE.currentPitch + 4),
+    L.objectsPerKind,
   ),
   vector(0xabca10, 0x4c, 4096), // LightSourceClass::Array (+4 Items, +16 Count).
   ...[0x53ac, 0x53b0, 0x53b4, 0x53b8, 0x53bc].map((offset) => memberPointer(G.houses, offset, 0x74, L.houses)),
@@ -357,21 +373,40 @@ export function createYrNativeHostPolicy(
   if (hash !== YR_STARTUP_PAGE_HASH) throw new Error('Native YR policy requires the pinned executable identity');
   const cells = createYrNativeCellDiscovery(accessor),
     houses = createYrNativeHouseTailDiscovery(accessor);
+  /** The draw-argument journal block of the installed passthrough, mirrored once it exists. */
+  let journalRange: { address: number; size: number } | null = null;
   return {
     ranges: YR_NATIVE_RANGES,
     rules: YR_NATIVE_FOLLOW_RULES,
     menuSurface: YR_SHELL_SURFACE,
-    additionalRanges: () => [...cells(), ...houses()],
+    // The agent tags a picture with the frame counter at its primary-surface presentation; by then the counter has
+    // moved on, and the picture shows the units and view of the render snapshot one frame earlier. Measured on the
+    // pinned 1.001 executable (audit_sync, 2026-11-19): marks of moving tanks fitted their snapshot of frame N-1 to
+    // 0.4 px (median), against 4.0 px for frame N and 4.1 px for N-2.
+    pictureStateFrameOffset: -1,
+    attachPassthrough: (control) => {
+      journalRange = control?.journal ?? null;
+    },
+    additionalRanges: () => [
+      ...cells(),
+      ...houses(),
+      ...(journalRange ? [{ address: journalRange.address, length: journalRange.size }] : []),
+    ],
     createRenderReader: () =>
-      createYrRenderStateReader(memory, 0x100000000, hash, accessor, { battlefieldOverlays: true }),
+      createYrRenderStateReader(memory, 0x100000000, hash, accessor, {
+        battlefieldOverlays: true,
+        commandJournal: () => journalRange,
+      }),
     createCommandReader: () => createYrCommandStateReaderFrom(accessor, hash),
     createFrameReader: () => createYrFrameReader(memory, hash, metadata.verifiedNativeHook),
     installPassthrough: (transaction, reserve) => {
       if (!Number.isInteger(metadata.gameThreadId) || metadata.gameThreadId <= 0) return null;
-      const result = installYrTacticalPassthrough(transaction, reserve, {
-        fsOffset: 0x24,
-        owner: metadata.gameThreadId,
-      });
+      const result = installYrTacticalPassthrough(
+        transaction,
+        reserve,
+        { fsOffset: 0x24, owner: metadata.gameThreadId },
+        { journal: true },
+      );
       return result.ok ? result.control : null;
     },
     setSpeed: writeYrGameSpeed,

@@ -154,6 +154,29 @@ export const meshLocalLight: ShaderNode = uniform(1)
   .setName('voxelLocalLight')
   .onObjectUpdate(({ object }: { object?: Object3D | null }) => voxelLocalLightShare(object));
 
+/** Per-mesh emission boost read by `meshEmissionBoost` (including water reflection twins via `source`). */
+export function voxelEmissionBoost(object: Object3D | null | undefined): number {
+  const own = object?.userData.voxelEmissionBoost as number | undefined;
+  const source = (object as { source?: Object3D } | null | undefined)?.source?.userData.voxelEmissionBoost as
+    number | undefined;
+  const boost = own ?? source;
+  return boost !== undefined && Number.isFinite(boost) ? Math.max(0, boost) : 0;
+}
+
+/** Set or clear a mesh's per-instance emission boost scalar (`0` / `undefined` removes userData allocation). */
+export function setMeshEmissionBoost(object: Object3D, boost: number | undefined): void {
+  if (boost !== undefined && Number.isFinite(boost) && boost > 0) object.userData.voxelEmissionBoost = boost;
+  else delete object.userData.voxelEmissionBoost;
+}
+
+/**
+ * Per-object intensity scalar for projected emission masks (e.g. SREF prism charge stages 0..3): one uniform of the
+ * shared shader graphs, updated per drawn object like `meshObjectTint` and `meshRelativeYaw`.
+ */
+export const meshEmissionBoost: ShaderNode = uniform(0)
+  .setName('voxelEmissionBoost')
+  .onObjectUpdate(({ object }: { object?: Object3D | null }) => voxelEmissionBoost(object));
+
 /** The light gains a voxel mesh is lit with (see meshVehicleLook): sun weight, highlight size and crease AO power. */
 export interface VoxelMeshGains extends VoxelLookGains {
   aoPower: ShaderNode;
@@ -572,14 +595,20 @@ function createGraph(
       gains,
     );
     const projState = voxelProjectionFor(nodes);
-    const formAo: ShaderNode = poweredOcclusion(float(1).sub(occlusion.mul(projState.formAO.clamp())), gains.aoPower);
+    // NodeMaterial's mask discards the fragment before colour and native depth writes.
+    // Zero is the legacy default: even zero-coverage samples keep their engine-art fallback.
+    material.maskNode = projected.pageCoverage.greaterThanEqual(projection.cutout);
+    const formAo: ShaderNode = poweredOcclusion(
+      float(1).sub(occlusion.mul(projState.formAO.clamp().mul(projected.formLight))),
+      gains.aoPower,
+    );
     const colour: ShaderNode = srgbScale(projected.colour, level.div(projState.levelRef.max(0.01))).mul(formAo);
     const projectedScene: ShaderNode = cloud.shade(
       sceneLitColour(mix(moonlit(colour, nodes), colour, projected.paint).mul(voxelFill), nodes.sceneObjectMul),
     );
-    const projectedShade: ShaderNode = projectedScene.add(
-      localLightHeadroom(projectedScene, colour.mul(local), nodes.localLightCap),
-    );
+    const projectedShade: ShaderNode = projectedScene
+      .add(localLightHeadroom(projectedScene, colour.mul(local), nodes.localLightCap))
+      .add(projected.emission.mul(meshEmissionBoost));
     // The redraw already contains AO and directional shading. Only uncovered engine art receives mesh AO/sheen.
     shaded = mix(shaded, projectedShade, projected.coverage);
     uncovered = float(1).sub(projected.coverage);
@@ -627,6 +656,7 @@ function createGraph(
     // The VPL palette ramp is the engine's fixed sculpted surface colour, independent of the scene's sun. Raw
     // palette indices alone would turn its pale/white hulls dark grey; retain that ramp at half ambient radiance.
     let albedo: ShaderNode = mix(moonlit(sourceLit, nodes), sourceLit, paint).mul(ao);
+    let keep: ShaderNode = float(1).greaterThan(0);
     if (projection) {
       const projState = voxelProjectionFor(nodes);
       const projected = projectedVoxelColour(
@@ -639,22 +669,35 @@ function createGraph(
         gains,
         { matrix: sourceMatrix, position: positionGeometry, normal: sourceNormal },
       );
-      const formAo: ShaderNode = poweredOcclusion(float(1).sub(occlusion.mul(projState.formAO.clamp())), gains.aoPower);
+      keep = projected.pageCoverage.greaterThanEqual(projection.cutout);
+      const formAo: ShaderNode = poweredOcclusion(
+        float(1).sub(occlusion.mul(projState.formAO.clamp().mul(projected.formLight))),
+        gains.aoPower,
+      );
       const projectionLevel: ShaderNode = sourceLevel.div(projState.levelRef.max(0.01));
       const projectedAlbedo: ShaderNode = srgbScale(projected.albedo, projectionLevel).mul(formAo);
       const projectedLit: ShaderNode = srgbScale(projected.colour, projectionLevel).mul(formAo);
-      albedo = mix(albedo, mix(moonlit(projectedAlbedo, nodes), projectedAlbedo, projected.paint), projected.coverage);
+      const emitted: ShaderNode = projected.emission.mul(meshEmissionBoost);
+      albedo = mix(
+        albedo,
+        mix(moonlit(projectedAlbedo, nodes), projectedAlbedo, projected.paint).add(emitted),
+        projected.coverage,
+      );
       ceiling = mix(
         ceiling,
         mix(moonlit(projectedLit, nodes), projectedLit, projected.paint)
           .mul(voxelFill)
-          .add(projectedLit.mul(sourceLocal)),
+          .add(projectedLit.mul(sourceLocal))
+          .add(emitted),
         projected.coverage,
       );
     }
     // The exact source emissive term is a lower bound on its complete (nonnegative) lighting. Clamp to that
     // bound so darker source faces stay dark; direct sun/glints above never add radiance to the water twin.
-    return voxelReflectionFinish(voxelReflectionAmbient(albedo, voxelFill, ceiling), state);
+    return Fn(() => {
+      keep.not().discard();
+      return voxelReflectionFinish(voxelReflectionAmbient(albedo, voxelFill, ceiling), state);
+    })();
   });
   return { prototype: material, lookup: lut, projection };
 }

@@ -39,6 +39,33 @@ export interface GameRenderState {
   sidebar?: GameRenderSidebar | null;
   /** Read-only overlay observations. Native drawing remains authoritative until an atomic replacement exists. */
   battlefieldOverlay?: GameBattlefieldOverlayState | null;
+  /**
+   * Command overlays (drag band, placement grid) exactly as the game's leaf draw calls issued them in its last
+   * rendered frame, while the game's own pixels for the enabled elements are removed. Absent when the game has no
+   * journal; null while it cannot be read (the game then keeps drawing natively).
+   */
+  commandOverlay?: GameCommandOverlay | null;
+  /** Why `commandOverlay` is null (diagnostics): `ok` when it is present. */
+  commandOverlayStatus?: string;
+}
+
+export interface GameCommandRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** Plain data decoded from the draw-argument journal; coordinates are frame pixels of the tactical surface. */
+export interface GameCommandOverlay {
+  /** Journal frame stamp, advancing once per rendered game frame. */
+  stamp: number;
+  /** The journal filled up in that frame: the set is incomplete and must not replace the native drawing. */
+  overflow: boolean;
+  /** Hollow rectangles (DrawRectEx: the drag-select band), `colour` is the packed RGB565 value the game used. */
+  rectangles: { rect: GameCommandRect; clip: GameCommandRect; colour: number }[];
+  /** Building placement grid cells (PLACE.SHP draws): source frame, anchor and the game's blitter flags. */
+  placementCells: { frame: number; x: number; y: number; flags: number; clip: GameCommandRect }[];
 }
 
 /** Observed selection state, not a draw list: native screen anchors and occlusion are not yet captured. */
@@ -176,6 +203,10 @@ export interface GameRenderObject extends GameRenderPoint {
   type: string;
   /** Engine-selected draw image when it differs from the rules type. */
   imageType?: string;
+  /** Player-dependent alternate terrain art selected by the native draw routine, not an idle-unit heuristic. */
+  disguise?: { kind: 'terrain'; type: string; active: boolean };
+  /** Native annotation ownership sites relative to the projected object point; not a native draw list. */
+  markSites?: readonly { x: number; y: number; width?: number; height?: number }[];
   /** Native whole-object draw gate, including shadows and attached presentation. */
   nativeHidden?: boolean;
   /** Body opacity in 0..1; omitted for ordinary opaque drawing. Does not affect shadows. */
@@ -200,6 +231,8 @@ export interface GameRenderObject extends GameRenderPoint {
   turretFacingRaw?: number;
   /** Engine-selected turret art variant (zero-based); absent for ordinary turrets or when unknown. */
   turretIndex?: number;
+  /** Validated NoSpawnAlt empty-rack state (`true` when all spawns are away, `false` while docked); omitted otherwise. */
+  spawnAway?: boolean;
   /** Engine construction/sale state; absent when the game cannot report it. */
   buildState?: 'building' | 'selling' | 'done';
   /** Actual make-art frame, with the engine's sale/gate reversal already applied. */
@@ -229,6 +262,8 @@ export interface GameRenderObject extends GameRenderPoint {
    * Absent when the game cannot report it: the renderer then follows its own terrain.
    */
   tilt?: GameRenderPoint;
+  /** Native footprint shadow, not a height-dependent light cast; normal is in object axes (z up). */
+  shadow?: { kind: 'footprint'; normal: GameRenderPoint };
   /** Current strength 0..1. */
   health: number;
   /** Selected by the local player. */
@@ -314,6 +349,8 @@ export interface GameRenderBullet extends GameRenderPoint {
   owner?: number;
   /** The game draws this projectile in the firing house's unit colours instead of the effect palette. */
   ownerPalette?: boolean;
+  /** Native unowned SHP converter: PALETTE.PAL by default, ANIM.PAL only when the engine selects it. */
+  palette?: 'default' | 'anim';
 }
 
 export interface GameRenderLaser {
@@ -388,9 +425,18 @@ export interface GameRenderMindControlLink {
   selected: boolean;
 }
 
+/** A native fading trail, with engine-owned ring positions and per-segment brightness (0..255). */
+export interface GameRenderLineTrail {
+  id: number;
+  ownerId: number;
+  color: [number, number, number];
+  segments: { source: GameRenderPoint; target: GameRenderPoint; intensity: number }[];
+}
+
 export interface GameRenderEffects {
   anims: GameRenderAnim[];
   bullets: GameRenderBullet[];
+  lineTrails?: GameRenderLineTrail[];
   lasers: GameRenderLaser[];
   electricBolts: GameRenderElectricBolt[];
   particleSystems: GameRenderParticleSystem[];
@@ -551,4 +597,6 @@ export interface GameRenderPower {
   used: number;
   /** Low power: output below a non-zero drain. */
   low: boolean;
+  /** Native flash counter (S+0x151C, YR 0x63FC26): the flash slot is drawn while it is above zero and even. */
+  flash?: number;
 }

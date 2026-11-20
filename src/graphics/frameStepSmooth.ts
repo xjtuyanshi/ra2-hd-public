@@ -194,8 +194,19 @@ export class StepSmoothFlags {
     }
   }
 
-  /** Recompute the flags for the bound source picture; key rectangle in texels [x0, y0, x1, y1). */
-  update(sourceUnit: number, width: number, height: number, keyTexels: readonly number[], keyPacked: number): void {
+  /**
+   * Recompute the flags for the bound source picture; key rectangle in texels [x0, y0, x1, y1). With `region`
+   * ([x0, y0, x1, y1) texels) only the flags there are rewritten; the rest keep the previous picture's values, which the
+   * caller vouches for (the pictures differ only inside region shrunk by one pixel).
+   */
+  update(
+    sourceUnit: number,
+    width: number,
+    height: number,
+    keyTexels: readonly number[],
+    keyPacked: number,
+    region?: readonly number[],
+  ): void {
     const { gl } = this;
     if (!this.program || !this.texture || !this.framebuffer) throw new Error('Step flags destroyed');
     const previousProgram = gl.getParameter(gl.CURRENT_PROGRAM) as WebGLProgram | null;
@@ -227,7 +238,12 @@ export class StepSmoothFlags {
       gl.uniform1i(this.sourceLocation, sourceUnit);
       gl.uniform4i(this.rectLocation, keyTexels[0], keyTexels[1], keyTexels[2], keyTexels[3]);
       gl.uniform1ui(this.keyLocation, keyPacked & 0xffff);
+      if (region) {
+        gl.enable(gl.SCISSOR_TEST);
+        gl.scissor(region[0]!, region[1]!, region[2]! - region[0]!, region[3]! - region[1]!);
+      }
       gl.drawArrays(gl.TRIANGLES, 0, 3);
+      if (region) gl.disable(gl.SCISSOR_TEST);
       if (gl.isContextLost()) throw new Error('Step flag device lost');
     } finally {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);

@@ -2,6 +2,7 @@ import { DataTexture, NearestFilter, NoColorSpace, RedFormat, Texture, UnsignedB
 import { scenarioTypeTable, type LibraryType, type TypeLibrary } from '../../../ra2-assets/src/library';
 import { indexedBitmapPixels } from './indexedPixels';
 import { withDecodedPage, type PageUpload } from '../pageUpload';
+import { setIndexedSource } from '../indexedMasks';
 import type { VoxelModel } from '../../../ra2-assets/src/manifest';
 import type { SpriteMaterialAtlas } from '../ra2/spriteLook';
 import {
@@ -520,7 +521,10 @@ export async function loadIndexedPage(url: string, upload?: PageUpload): Promise
   const response = await fetch(url);
   if (!response.ok) throw new Error(`${url}: ${response.status}`);
   // Decoded inside the upload's gate: the page exists decoded only from here until its upload is through.
-  return withDecodedPage(await response.blob(), upload, (bitmap) => indexedPageTexture(bitmap, upload));
+  const texture = await withDecodedPage(await response.blob(), upload, (bitmap) => indexedPageTexture(bitmap, upload));
+  // Neither path keeps the pixels on the CPU after the upload; CPU readers of a few frames read them again from here.
+  setIndexedSource(texture, url);
+  return texture;
 }
 
 async function indexedPageTexture(bitmap: ImageBitmap, upload?: PageUpload): Promise<Texture> {

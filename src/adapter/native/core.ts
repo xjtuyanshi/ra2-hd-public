@@ -677,6 +677,9 @@ export class NativeCore {
       width: picture.width,
       height: picture.height,
       menuGeneration: picture.menuGeneration,
+      ...(this.policy?.pictureStateFrameOffset !== undefined && this.menuSurface !== true
+        ? { stateFrame: picture.frame + this.policy.pictureStateFrameOffset }
+        : {}),
       pixels: new Uint8Array(),
       palette: new Uint8Array(),
       rgb565: picture.pixels,
@@ -879,7 +882,7 @@ export class NativeCore {
         if (selected.length !== this.hello.exe.size || hash !== this.hello.exe.sha256)
           throw new Error('The page resources and native executable identity differ');
       }
-      this.policy = this.createPolicy(this.memory, { gameThreadId: this.hello.gameThreadId }, this.hello.exe.sha256);
+      this.policy = this.makePolicy(this.memory, { gameThreadId: this.hello.gameThreadId }, this.hello.exe.sha256);
       await this.subscribe([]);
       await this.connection.request(NativeMessageType.Hook, encodeU32(1));
       this.hookStarted = true;
@@ -972,7 +975,7 @@ export class NativeCore {
       if (!this.hello || !this.memory.complete) return;
       const diagnostics = decodeJson(await this.connection.request(NativeMessageType.Diagnostics));
       const metadata = metadataOf(diagnostics, this.hello);
-      this.policy = this.createPolicy(this.memory, metadata, this.hello.exe.sha256);
+      this.policy = this.makePolicy(this.memory, metadata, this.hello.exe.sha256);
       this.metadata = metadata;
       this.policyPrepared = true;
     })();
@@ -1247,7 +1250,7 @@ export class NativeCore {
         slot.coldAt = undefined;
         slot.error = `Native HD reader rebuilding: ${reason}`;
       }
-      this.policy = this.createPolicy(this.memory, this.metadata, this.hello.exe.sha256);
+      this.policy = this.makePolicy(this.memory, this.metadata, this.hello.exe.sha256);
       await this.subscribe([]);
     } catch (error) {
       if (error instanceof NativeMirrorUnavailable) {
@@ -1285,7 +1288,7 @@ export class NativeCore {
     this.workingSet.clear();
     this.additionalRanges = [];
     if (this.policy && this.hello) {
-      this.policy = this.createPolicy(this.memory, this.metadata, this.hello.exe.sha256);
+      this.policy = this.makePolicy(this.memory, this.metadata, this.hello.exe.sha256);
       void this.subscribe([]).catch((error) => {
         if (!(error instanceof NativeMirrorUnavailable))
           this.fail(error instanceof Error ? error : new Error(String(error)));
@@ -1519,6 +1522,12 @@ export class NativeCore {
     this.passthroughTail = pending.catch(() => undefined);
     return pending;
   }
+  /** A rebuilt policy (new battle epoch, video mode change) must still know the passthrough installed in the game. */
+  private makePolicy(...args: Parameters<NativeGamePolicyFactory>): NativeGamePolicy {
+    const policy = this.createPolicy(...args);
+    policy.attachPassthrough?.(this.passthrough);
+    return policy;
+  }
   private async installPassthrough(): Promise<boolean> {
     if (!this.passthrough) {
       await this.preparePolicy();
@@ -1539,6 +1548,7 @@ export class NativeCore {
         },
       );
     }
+    this.policy?.attachPassthrough?.(this.passthrough);
     return !!this.passthrough;
   }
   /**

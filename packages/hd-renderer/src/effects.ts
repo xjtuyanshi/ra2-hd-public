@@ -2540,8 +2540,8 @@ export class BeamSegmentBuffer {
         this.from.setXYZ(n, from.x, from.y, from.z);
         this.to.setXYZ(n, to.x, to.y, to.z);
         this.enhanced.setX(n, 0);
-        // Preserve the existing straight beam's white strand (its target light carries the beam colour).
-        this.colour.setXYZ(n++, 1, 1, 1);
+        // A straight beam must retain its supplied colour; the target light cannot colour a white strand.
+        this.colour.setXYZ(n++, colour.x, colour.y, colour.z);
         continue;
       }
       const dx = to.x - from.x;

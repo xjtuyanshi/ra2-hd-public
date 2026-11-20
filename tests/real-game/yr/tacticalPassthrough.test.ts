@@ -44,6 +44,24 @@ describe('YR 1.001 原生叠加层直通：原版 gamemd.exe 站点', () => {
     expect([...memory.read_memory(0x007e_3ebc + 0x10c, 4)]).toEqual(le32(0x006f_60d0));
   });
 
+  it('命令叠加层站点（拖选框、建造网格）与带参数日志的安装同样吻合原始字节', () => {
+    const memory = mapImage(exe);
+    for (const site of yrPassthroughOriginalBytes({ journal: true }))
+      expect([...memory.read_memory(site.address, site.bytes.length)], site.name).toEqual(site.bytes);
+    let next = 0x00f0_0000;
+    const result = installYrTacticalPassthrough(
+      memory,
+      (size, alignment = 16) => {
+        next = Math.floor((next - size) / alignment) * alignment;
+        return next;
+      },
+      undefined,
+      { journal: true },
+    );
+    expect(result.ok ? [] : result.mismatches).toEqual([]);
+    expect(result.ok && result.control.journal?.size).toBeGreaterThan(0);
+  });
+
   it('特效列表的处理依据：EBolt/LineTrail/RadBeam 的 DrawAll 自己负责老化与释放，逐条绘制只经所记录的图元', () => {
     const memory = mapImage(exe);
     const call = (address: number, target: number) => [0xe8, ...le32(target - (address + 5))];

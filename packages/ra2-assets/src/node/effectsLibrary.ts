@@ -899,6 +899,7 @@ export function collectEffects(installs: readonly { theater: TheaterId; inst: In
   const sprites = new Map<string, PendingSprite>();
   const paletteFiles = new Map<string, { inst: InstallView; file: string }>();
   paletteFiles.set('anim', { inst: primary.inst, file: 'anim.pal' });
+  paletteFiles.set('palette', { inst: primary.inst, file: 'palette.pal' });
   const themed = (key: 'unit' | 'iso' | 'theater'): void => {
     for (const v of views) {
       const t = THEATERS[v.id];
@@ -1049,6 +1050,7 @@ export function collectEffects(installs: readonly { theater: TheaterId; inst: In
   // ---------------------------------------------------------------- projectiles
   const voxelModels = new Map<string, VoxelModel>();
   const bullets: Record<string, EffectBullet> = {};
+  let bulletUnit = false;
   for (const id of [...graph.projectiles].sort()) {
     if (primary.src.rulesBool(id, 'Inviso')) continue;
     const { sec, image } = primary.src.artOf(id);
@@ -1068,17 +1070,22 @@ export function collectEffects(installs: readonly { theater: TheaterId; inst: In
       }
       continue;
     }
-    const loaded = addArt(`bullet:${id}`, (v) => v.src.shpCandidates(image, sec), 'anim', false);
+    const owned = primary.src.rulesBool(id, 'FirersPalette');
+    const palette = primary.src.rulesBool(id, 'AnimPalette') ? 'anim' : owned ? 'unit' : 'palette';
+    const loaded = addArt(`bullet:${id}`, (v) => v.src.shpCandidates(image, sec), palette, owned && palette !== 'anim');
     if (!loaded) continue;
     bullets[id] = {
       sprite: loaded.ref,
-      palette: 'anim',
+      palette,
       frames: loaded.sprite.frames.length,
-      ...(primary.src.rulesBool(id, 'Rotates') ? { rotates: true } : {}),
+      ...(secBool(sec, 'Rotates') || primary.src.rulesBool(id, 'Rotates') ? { rotates: true } : {}),
       ...(secBool(sec, 'Translucent') ? { translucent: true } : {}),
     };
+    bulletUnit ||= palette === 'unit';
     count('bullets:shp');
   }
+
+  if (bulletUnit) themed('unit');
 
   // ---------------------------------------------------------------- voxel anims (debris)
   for (const id of rules

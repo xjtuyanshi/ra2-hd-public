@@ -1,3 +1,4 @@
+import { powerBarFrames } from './powerBar';
 import type { UiAssets } from './uiAssets';
 
 export interface Rect {
@@ -31,7 +32,8 @@ export interface Sidebar {
   tabs: { count: number; flashing: boolean }[];
   cameos: Cameo[];
   credits: number;
-  power: { used: number; reserve: number; surplus: number; low: boolean };
+  /** `flash` is the native flash counter (S+0x151C): the flash slot shows while it is above zero and even. */
+  power: { used: number; reserve: number; surplus: number; low: boolean; flash?: number };
   radarActive: boolean;
   controls?: { id: string; rect: Rect; frame: number }[];
   tabFrames?: number[];
@@ -730,33 +732,54 @@ export function drawSidebar(
   }
 
   const power = { ...l.power, height: l.power.slots * l.power.slotHeight };
-  fill(power, '#0b0c0f');
-  outline(power, 'rgba(255,255,255,0.08)', 1);
-  let bottom = power.y + power.height;
-  let remaining = power.slots;
-  const bands = [
-    [sidebar.power.used, '#ff7468', '#e5483a'],
-    [sidebar.power.reserve, '#ffe077', '#f2c53d'],
-    [sidebar.power.surplus, '#7deb9d', '#3fd46a'],
-  ] as const;
-  bands.forEach(([slots, top, color], i) => {
-    const count = Math.min(remaining, Math.max(0, slots));
-    remaining -= count;
-    const height = count * power.slotHeight;
-    bottom -= height;
-    if (!height) return;
-    const band = { x: power.x + 1, y: bottom, width: power.width - 2, height };
+  const powerArt = assets.power?.(sidebar.side) ?? null;
+  if (powerArt) {
+    // Native slot art in its own colours: frame per slot from the native draw order, 3 px pitch, 1 px gaps.
+    if (!chrome) fill(power, '#0b0c0f');
     ctx.save();
-    if (i === 0 && sidebar.power.low) ctx.globalAlpha = pulse(2, 0.6, 1);
-    fill(band, gradient(band, top, color));
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    powerBarFrames(power.slots, sidebar.power, sidebar.power.flash ?? 0).forEach((frame, index) => {
+      const art = powerArt.frames[frame];
+      if (!art) return;
+      const slot = rect({
+        x: power.x,
+        y: power.y + index * power.slotHeight,
+        width: powerArt.width,
+        height: powerArt.height,
+      });
+      ctx.drawImage(art, slot.x, slot.y, slot.width, slot.height);
+    });
     ctx.restore();
-  });
-  for (let i = 1; i < power.slots; i++)
-    fill({ x: power.x, y: power.y + i * power.slotHeight, width: power.width, height: 1 }, 'rgba(0,0,0,0.75)');
-  fill(
-    { x: power.x + power.width / 3, y: power.y + 1, width: 1, height: Math.max(0, power.height - 2) },
-    'rgba(255,255,255,0.25)',
-  );
+  } else {
+    fill(power, '#0b0c0f');
+    outline(power, 'rgba(255,255,255,0.08)', 1);
+    let bottom = power.y + power.height;
+    let remaining = power.slots;
+    const bands = [
+      [sidebar.power.used, '#ff7468', '#e5483a'],
+      [sidebar.power.reserve, '#ffe077', '#f2c53d'],
+      [sidebar.power.surplus, '#7deb9d', '#3fd46a'],
+    ] as const;
+    bands.forEach(([slots, top, color], i) => {
+      const count = Math.min(remaining, Math.max(0, slots));
+      remaining -= count;
+      const height = count * power.slotHeight;
+      bottom -= height;
+      if (!height) return;
+      const band = { x: power.x + 1, y: bottom, width: power.width - 2, height };
+      ctx.save();
+      if (i === 0 && sidebar.power.low) ctx.globalAlpha = pulse(2, 0.6, 1);
+      fill(band, gradient(band, top, color));
+      ctx.restore();
+    });
+    for (let i = 1; i < power.slots; i++)
+      fill({ x: power.x, y: power.y + i * power.slotHeight, width: power.width, height: 1 }, 'rgba(0,0,0,0.75)');
+    fill(
+      { x: power.x + power.width / 3, y: power.y + 1, width: 1, height: Math.max(0, power.height - 2) },
+      'rgba(255,255,255,0.25)',
+    );
+  }
 
   ctx.save();
   font(900, 12, true);

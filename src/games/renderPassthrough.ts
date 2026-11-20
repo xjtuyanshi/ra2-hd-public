@@ -24,10 +24,19 @@ export const RENDER_PASSTHROUGH = {
   objects: 2,
   /** Free-standing animations, particles, projectiles, lasers, electric bolts, waves and other effects. */
   effects: 4,
+  /**
+   * Command overlays, each independent and only meaningful with the draw journal (`journal` of the control): the
+   * original's own pixels of that element are removed and the same drawing is published as journal records for the
+   * host to redraw. Not part of `RENDER_PASSTHROUGH_ALL`, so existing "all" requests keep today's behaviour.
+   */
+  dragBand: 8,
+  placement: 16,
 } as const;
 
 export const RENDER_PASSTHROUGH_ALL =
   RENDER_PASSTHROUGH.terrain | RENDER_PASSTHROUGH.objects | RENDER_PASSTHROUGH.effects;
+export const RENDER_PASSTHROUGH_OVERLAYS = RENDER_PASSTHROUGH.dragBand | RENDER_PASSTHROUGH.placement;
+export const RENDER_PASSTHROUGH_SUPPORTED = RENDER_PASSTHROUGH_ALL | RENDER_PASSTHROUGH_OVERLAYS;
 
 /**
  * Key colour as the RGB565 value written into the 16-bit tactical surface: pure magenta (248, 0, 248 before bit
@@ -46,7 +55,7 @@ export interface RenderPassthroughStats {
 }
 
 export interface RenderPassthroughControl {
-  /** Categories this executable supports (subset of RENDER_PASSTHROUGH_ALL). */
+  /** Categories this executable supports (subset of RENDER_PASSTHROUGH_SUPPORTED). */
   readonly supported: number;
   readonly keyRgb565: number;
   /** Guest address of the configuration/data page (diagnostics; layout in src/games/shared/guestGates.ts). */
@@ -65,6 +74,8 @@ export interface RenderPassthroughControl {
    */
   repaint?(memory: GuestMemory): boolean;
   read(memory: GuestMemory): RenderPassthroughStats;
+  /** Guest block of the draw-argument journal (see src/games/shared/guestGates.ts), when the game installed one. */
+  readonly journal?: { readonly address: number; readonly size: number };
 }
 
 /**

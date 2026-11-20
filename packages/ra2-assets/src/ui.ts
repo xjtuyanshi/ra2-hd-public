@@ -214,3 +214,77 @@ export function buildMarkAtlas(
   }
   return { image, manifest };
 }
+
+/**
+ * Sidebar power bar art (YR POWERP.SHP, five frames: 0 empty slot, 1 surplus, 2 reserve, 3 used, 4 flash). The
+ * manifest carries each frame's exact palette colours (rows of `#rrggbb`, `.` for a transparent pixel) so the HD
+ * sidebar can draw the slots in the original's own colours at any density; nothing is resampled here.
+ */
+export interface PowerArtManifest {
+  version: 1;
+  sides: Record<string, { width: number; height: number; frames: string[][] }>;
+}
+
+export function buildPowerArt(
+  entries: readonly { side: number; shape: ShpFile; palette: Palette }[],
+): PowerArtManifest {
+  const sides: PowerArtManifest['sides'] = {};
+  for (const { side, shape, palette } of entries) {
+    if (!Number.isInteger(side) || side < 0 || side > 2) throw new Error('Invalid power bar side');
+    if (shape.count < 5 || shape.cx < 1 || shape.cy < 1 || shape.cx > 64 || shape.cy > 16)
+      throw new Error('Unexpected power bar shape');
+    const frames: string[][] = [];
+    for (let index = 0; index < 5; index++) {
+      const raster = rasterizeUiFrame(shape, palette, index);
+      const rows: string[] = [];
+      for (let y = 0; y < raster.height; y++) {
+        let row = '';
+        for (let x = 0; x < raster.width; x++) {
+          const at = (y * raster.width + x) * 4;
+          row +=
+            raster.data[at + 3] === 0
+              ? '.'
+              : `#${[0, 1, 2].map((c) => raster.data[at + c]!.toString(16).padStart(2, '0')).join('')}`;
+          if (x < raster.width - 1) row += ' ';
+        }
+        rows.push(row);
+      }
+      frames.push(rows);
+    }
+    sides[String(side)] = { width: shape.cx, height: shape.cy, frames };
+  }
+  return { version: 1, sides };
+}
+
+/**
+ * Building placement grid shapes (YR PLACE.SHP): every frame's opaque pixels as row spans so the HD layer can redraw
+ * each cell as a vector polygon at any density. `rows` entries are `[x0, x1, y]` in canvas pixels with `x1` exclusive;
+ * the game draws the canvas centred on the cell anchor (offset `-(width >> 1), -(height >> 1)`).
+ */
+export interface PlaceArtManifest {
+  version: 1;
+  canvas: { width: number; height: number };
+  frames: { rows: [number, number, number][] }[];
+}
+
+export function buildPlaceArt(shape: ShpFile): PlaceArtManifest {
+  if (shape.count < 3 || shape.cx < 1 || shape.cy < 1 || shape.cx > 256 || shape.cy > 256 || shape.count > 256)
+    throw new Error('Unexpected placement shape');
+  const frames: PlaceArtManifest['frames'] = [];
+  for (let index = 0; index < shape.count; index++) {
+    const frame = shape.frame(index);
+    const rows: [number, number, number][] = [];
+    for (let y = 0; y < frame.cy; y++) {
+      let first = -1,
+        last = -1;
+      for (let x = 0; x < frame.cx; x++)
+        if (frame.pixels[y * frame.cx + x]) {
+          if (first < 0) first = x;
+          last = x;
+        }
+      if (first >= 0) rows.push([frame.x + first, frame.x + last + 1, frame.y + y]);
+    }
+    frames.push({ rows });
+  }
+  return { version: 1, canvas: { width: shape.cx, height: shape.cy }, frames };
+}

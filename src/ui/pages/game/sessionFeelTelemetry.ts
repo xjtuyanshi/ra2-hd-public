@@ -8,6 +8,8 @@ export interface SessionFeelHost {
   scene(): { hdShown: boolean; map: string | null } | null;
   activity(): HdStallActivity | null;
   display?(): DisplayRefreshSnapshot;
+  /** Called for every counted presented frame (the optional frame-rate readout, hdHud.ts). */
+  onFrame?(mode: 'hd' | 'original'): void;
 }
 
 /** Draw submissions, not display scan-out: browsers do not expose physical presentation timestamps for canvas. */
@@ -307,6 +309,7 @@ export function startSessionFeelTelemetry(host: SessionFeelHost) {
     frame(mode: 'hd' | 'original', state: number) {
       if (disposed || (mode === 'original' && host.scene()?.hdShown)) return;
       if (mode === 'original' && lastMode === mode && lastState === state) return;
+      host.onFrame?.(mode);
       if (lastMode && lastMode !== mode) flush();
       const now = performance.now();
       submittedFrames++;

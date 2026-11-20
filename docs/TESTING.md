@@ -41,6 +41,14 @@ Classify by required resources, not whether filenames contain “game”:
 
 `pnpm run test:e2e` executes real-game VM files serially. CI additionally orders jobs so YR follows completed RA2 acceptance. Basic includes formatting, `check`, firmware consistency, and asset-free browser regressions; see [CI configuration](REAL_GAME_CI.md) for standalone entry points.
 
+`tests/basic/yrLineTrailReader.test.ts` checks native ring wrap, detached tails, brightness, invalid reads and
+read-only behavior. `packages/hd-renderer/tests/projectileTrails.test.ts` checks trail placement, same-publication fade
+changes and cleanup; `packages/ra2-assets/tests/effectsLibrary.test.ts` checks art-defined projectile directions
+and converter selection. `packages/hd-renderer/tests/projectiles.test.ts` checks native default/animation/house-palette
+precedence, including old sidecars. `packages/hd-renderer/tests/projectilePalette.test.ts` checks the independently
+loaded `PALETTE.PAL` row and legacy animation-only sidecars. These run
+under `check`; GPU visibility, trail width/color and projectile occlusion require paired real-game pixel review.
+
 HD renderer binding budgets are covered by `packages/hd-renderer/tests/vertexBuffers.test.ts`. It builds real
 three.js r186 node shaders and feeds their attributes to the WebGPU backend's vertex-layout builder without
 initializing a device. It checks the eight-buffer limit, the sixteen-attribute limit and each uniform binding's
@@ -85,6 +93,39 @@ Fixed-address/instruction evidence lives in game modules and their tests. Never 
 `tests/basic/shimDplayEnumeration.test.ts` covers nested enumeration storage, out-of-order completion, thread exit, and failed allocation/bridge generation. `tests/basic/vm/dplayEnumeration.e2e.test.ts` executes nested and hardware-preempted callbacks in real v86, including another thread exiting inside its callback. It checks descriptor stability, stack balance, and heap reclamation. `threadRecycle.e2e.test.ts` runs more thread lifetimes than the slot limit and executes x87 instructions after reuse; `displayEnumeration.e2e.test.ts` checks repeated stdcall/cdecl callbacks without growing heap or dynamic code, plus descriptor stability across nested display-mode changes. `tests/basic/guestCodeAllocation.test.ts` also checks variable-size callback scratch boundaries. `tests/basic/shimHeapPressure.test.ts` checks failed object/data/back-buffer allocations and rollback. `tests/basic/shimKernelFileTime.test.ts` checks field independence, invalid dates, leap years, signed capacities, quoted literals, and DBCS trail-byte collisions. All run under `check`; they do not replace original-executable or real multiplayer acceptance.
 
 `pnpm run test:browser:audio` runs asset-free Chromium audio lifecycle acceptance against the configured development origin. It observes real Worklet messages through repeated playback/release cycles across separate AudioContexts, verifies bounded active-processor counts, and checks context closure. Basic CI includes it. This finite lifecycle test does not measure browser heap reclamation or establish full-match audio reliability.
+
+## Baked vehicle-page regressions
+
+`pnpm run check` includes manifest validation, baked-light shader graphs, articulated shadow receivers, per-type
+smooth overrides, late mesh/page adoption, native-depth and shadow inheritance, and read-only sprite shadow probes
+in `packages/hd-renderer/tests/voxelProjection.test.ts`, `voxelShadow.test.ts`, `voxelSmooth.test.ts`,
+`liveStandIn.test.ts`, `groundShadowLivePage.test.ts`, and `groundShadowReceive.test.ts`.
+State-page coverage in `voxelProjection.test.ts` includes charge turret variants, optional emission masks and
+missing-mask fallback, per-instance charge levels, suppression of interim emission by baked charge pages, and
+spawn-away colour/paint/eight-layer shadow pages. `liveImageType.test.ts` covers auxiliary-voxel selection,
+normal-page fallback and restoration; `yrNativeHost.test.ts` covers validated SpawnManager reads, docked/reloading
+nodes, unavailable state and native mirror follow rules. These synthetic checks do not establish live naval firing
+or the appearance of an empty-rack page that has not been baked.
+
+`frameShift.test.ts` covers generic annotation ownership, overlapping overhead footprints, clipping and matched-art
+movement; `yrStateReader.test.ts` checks the game's annotation-site metadata. `yrUnitShadowTilt.test.ts` separates
+the cell's native shadow ramp from the locomotor's body blend and checks unknown-state fallback. Shadow regressions
+retain ordinary enhanced casts, water/flight precedence, bottom-face contact, transition clearance and turret
+exclusion, and verify that an explicit native footprint does not acquire an art-side cast or second ambient ellipse.
+`yrUnitDisguise.test.ts` exercises the validated native terrain selector, controlled-owner blink, movement/fire
+clearing and invalid reads. `liveImageType.test.ts` covers discrete visual substitution/restoration without losing
+identity or presentation clocks, plus terrain palette, position and shadow selection. The terrain-library regression
+in `packages/ra2-assets/tests/library.test.ts` uses synthetic SHP data and does not require private art.
+These checks do not substitute for same-frame original/HD boards or a real-game shadow-centroid gate.
+
+The offline packer has separate asset-free Python coverage:
+
+```bash
+python3 -m unittest discover -s packages/ra2-assets/python -p 'test_vehicle*.py'
+```
+
+These checks do not establish in-game harvesting, docking, building occlusion, or approved-look parity. Those require
+readable owner resources and real-game full-page comparisons before any acceptance recording.
 
 ## Native mirror capture regressions
 
@@ -184,3 +225,15 @@ tests/basic/vm/lanStartupTiming.e2e.test.ts checks LAN startup-stub settings, re
 CI is centralized in .github/workflows/quality-check.yml. Basic test combines formatting and all asset-free acceptance; dev/main then run RA2/YR real-game jobs serially. PRs run Basic only. Configure runners, secrets, packages, and isolation according to [CI configuration](REAL_GAME_CI.md); YAML existence does not establish activation.
 
 PRs should report actual commands, versions, results, and unverified scope. Preserve same-scene performance comparisons and identify maps, speeds, and player counts for game tests. Two-player short matches cannot establish reliability for public networks, long matches, mixed-unit combat, or full campaigns.
+
+## Fixed-anchor body and faithful-effect regressions
+
+`packages/hd-renderer/tests/effectHd.test.ts` covers the explicit native-art effect preset: native
+cards/alpha without replacement or glow, no added flame/dots/impact light, and retained native
+beams when decorative geometry updates. This is asset-free behavior evidence, not framebuffer
+brightness or beam-shape parity.
+
+Every new vehicle body bake must run the independent [body alignment gate](remaster/VEHICLE_BODY_ALIGNMENT.md).
+`python3 -m unittest discover -s packages/ra2-assets/python -p test_body_alignment.py` checks
+density/pivot normalization, a displaced body, a wider body with unchanged centroid, and
+empty/nonfinite/clipped references. Run it in addition to the existing vehicle packer tests.

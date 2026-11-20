@@ -20,6 +20,7 @@ import {
   YR_BUILDING_ACTIVE_ANIM,
   type YrNativeDetail,
 } from './buildingActiveAnim';
+import { YR_LINE_TRAILS } from './lineTrailReader';
 import { YR_BEAMS_GLOBALS, YR_BEAMS_LIMITS } from './beamsReader';
 import { readYrMindControlLinks } from './mindControlLinkReader';
 import {
@@ -34,9 +35,11 @@ import { createYrOverlayReader, type ReadYrOverlayOptions, type YrOverlays } fro
 import { createYrSidebarReader } from './sidebarReader';
 import { readYrSceneLighting } from './sceneLighting';
 import { createYrBattlefieldOverlayReader } from './battlefieldOverlayReader';
+import { createYrCommandOverlayReader, type YrCommandOverlayRead, type YrJournalRange } from './commandOverlayReader';
 import { YR_UNIT_CARGO } from './unitCargoState';
 import { YR_TECHNO_TINT } from './technoTint';
 import { YR_TECHNO_VISIBILITY } from './technoVisibility';
+import { readYrUnitDisguise } from './unitDisguise';
 import { readYrUnitGatherKey } from './unitGatherState';
 import { createYrSmudgeReader, type ReadYrSmudgeOptions, type YrSmudges } from './smudgeReader';
 import { createYrShroudReader, type ReadYrShroudOptions, type YrShroud } from './shroudReader';
@@ -49,6 +52,7 @@ import {
   isPlausiblePointer,
   readPointerVector,
   readYrUnitNativeHidden,
+  readYrUnitSpawnAway,
   readYrUnitTurretIndex,
   type YrObjectState,
   type YrState,
@@ -80,6 +84,8 @@ export interface YrRenderStateSources {
   createSidebarReader?: () => (() => GameRenderSidebar | null) | null;
   /** Read-only selection observations; no native drawing is suppressed by this reader. */
   createBattlefieldOverlayReader?: () => (() => GameBattlefieldOverlayState | null) | null;
+  /** Draw-argument journal of the command overlays (native hosts that installed it). */
+  createCommandOverlayReader?: () => (() => YrCommandOverlayRead) | null;
   /** Host polling clock only; never changes the guest's clock or logic frame. */
   now?: () => number;
 }
@@ -112,7 +118,7 @@ export function createYrRenderStateReader(
   size: number,
   hash: string,
   createAccessor?: () => GuestMemoryAccessor,
-  options: { battlefieldOverlays?: boolean } = {},
+  options: { battlefieldOverlays?: boolean; commandJournal?: () => YrJournalRange | null } = {},
 ): GameRenderStateReader | null {
   const accessor = createAccessor ?? (() => createByteViewAccessor(memory.read_memory(0, size)));
   const readState = createYrStateReader(accessor, hash);
@@ -128,6 +134,9 @@ export function createYrRenderStateReader(
     ...(options.battlefieldOverlays && {
       createBattlefieldOverlayReader: () => createYrBattlefieldOverlayReader(accessor, hash),
     }),
+    ...(options.commandJournal && {
+      createCommandOverlayReader: () => createYrCommandOverlayReader(accessor, options.commandJournal!),
+    }),
   });
 }
 
@@ -138,7 +147,9 @@ export function createYrRenderStateReaderFrom(sources: YrRenderStateSources): Ga
   let readSmudges: ReturnType<YrRenderStateSources['createSmudgeReader']> = null;
   const readSidebar = sources.createSidebarReader?.() ?? null;
   const readBattlefieldOverlay = sources.createBattlefieldOverlayReader?.() ?? null;
+  const readCommandOverlay = sources.createCommandOverlayReader?.() ?? null;
   let battlefieldOverlay: GameBattlefieldOverlayState | null = null;
+  let commandOverlay: YrCommandOverlayRead = { overlay: null, status: 'unread' };
   let sidebar: GameRenderSidebar | null = null;
   let sidebarKey = 'null';
   const pollSidebar = () => {
@@ -154,10 +165,17 @@ export function createYrRenderStateReaderFrom(sources: YrRenderStateSources): Ga
     const next = snapshot.map ? sidebar : null;
     const withSidebar =
       !sources.createSidebarReader || snapshot.sidebar === next ? snapshot : { ...snapshot, sidebar: next };
-    return !sources.createBattlefieldOverlayReader
+    const withCommand = !readCommandOverlay
       ? withSidebar
       : {
           ...withSidebar,
+          commandOverlay: snapshot.map ? commandOverlay.overlay : null,
+          commandOverlayStatus: snapshot.map ? commandOverlay.status : 'no-map',
+        };
+    return !sources.createBattlefieldOverlayReader
+      ? withCommand
+      : {
+          ...withCommand,
           battlefieldOverlay: snapshot.map && battlefieldOverlay?.frame === snapshot.frame ? battlefieldOverlay : null,
         };
   };
@@ -182,6 +200,7 @@ export function createYrRenderStateReaderFrom(sources: YrRenderStateSources): Ga
     pollSidebar();
     // The observer deliberately bypasses the world-state cache: selection may change while logic is paused.
     battlefieldOverlay = readBattlefieldOverlay?.() ?? null;
+    commandOverlay = readCommandOverlay?.() ?? { overlay: null, status: 'unread' };
     let memory: GuestMemoryAccessor;
     try {
       memory = sources.memory();
@@ -374,6 +393,7 @@ function readChangeKey(
         word(radioContact); // Contact release can change delivery/visibility within the same logic frame.
       }
       span(pointer, 0xf8, 0xfc); // Techno animation stage.
+      span(pointer, 0x1d8, 0x1f8); // Native disguise flag, start and reveal timer.
       span(pointer, 0x21c, 0x220); // Owner.
       span(pointer, o.beingWarpedOut, o.warpingOut + 3); // Chrono body blend, independent of shadow visibility.
       // Iron Curtain / Force Shield timers and stages, airstrike tint, deactivation; the Berzerk byte and the
@@ -385,13 +405,19 @@ function readChangeKey(
       span(pointer, 0x418, 0x41c);
       span(pointer, 0x2b4, 0x2b8); // Target used by the infantry draw-facing branch.
       span(pointer, 0x388, 0x3b8); // Both facing interpolators.
-      span(pointer, 0x520, 0x53c); // Building type and current/queued mode.
+      span(pointer, 0x518, 0x53c); // Disguise type/house, building type and current/queued mode.
       span(pointer, 0x674, 0x678); // Locomotor interface.
       span(pointer, 0x694, 0x698); // Building occupants.
       span(pointer, 0x6c0, 0x6c8); // Infantry type/sequence (unit/aircraft type).
       if (vtable === YR_STATE_VTABLES.unit) {
+        // Cell disguise sensors and the current player may change without advancing the logic frame.
+        const disguise = readYrUnitDisguise(m, pointer, m.i32(YR_STATE_GLOBALS.frame));
+        word(disguise === undefined ? -1 : Number(disguise.active));
         // Boarding/unloading can change turret art before the logic-frame counter advances.
-        word(readYrUnitTurretIndex(m, pointer, m.u32(pointer + o.unitType)) ?? -1);
+        const unitType = m.u32(pointer + o.unitType);
+        word(readYrUnitTurretIndex(m, pointer, unitType) ?? -1);
+        const spawnAway = readYrUnitSpawnAway(m, pointer, unitType);
+        word(spawnAway === undefined ? -1 : Number(spawnAway));
         if (!isPlausiblePointer(m, pointer, o.unitUnloading + 1)) return null;
         word(m.u8(pointer + o.unitUnloading)); // Unloading can change the draw image within the same logic frame.
         word(m.u8(pointer + o.tethered));
@@ -445,6 +471,13 @@ function readChangeKey(
         word(pointer);
         span(pointer, 0, size);
       }
+    }
+    const trails = readPointerVector(m, YR_LINE_TRAILS.array, YR_LINE_TRAILS.limit);
+    if (!trails) return null;
+    word(trails.length);
+    for (const pointer of trails) {
+      word(pointer);
+      span(pointer, 0, YR_LINE_TRAILS.bytes);
     }
     // RadBeam ages during draw; waves can change endpoints/intensity in another same-frame publication.
     for (const [kind, size] of [
@@ -559,6 +592,8 @@ function projectObject(
     kind,
     type,
     imageType,
+    disguise,
+    markSites,
     nativeHidden,
     translucent,
     tint,
@@ -571,8 +606,10 @@ function projectObject(
     facingRaw,
     turretFacingRaw,
     turretIndex,
+    spawnAway,
     renderOrder,
     tilt,
+    shadowTilt,
     buildState,
     buildupFrame,
     buildingFrame,
@@ -594,6 +631,8 @@ function projectObject(
     kind,
     type,
     ...(imageType ? { imageType } : {}),
+    ...(disguise ? { disguise: { ...disguise } } : {}),
+    ...(markSites ? { markSites } : {}),
     ...(nativeHidden !== undefined ? { nativeHidden } : {}),
     ...(translucent !== undefined ? { translucent } : {}),
     ...(tint !== undefined
@@ -608,6 +647,7 @@ function projectObject(
     facingRaw,
     ...(turretFacingRaw !== undefined ? { turretFacingRaw } : {}),
     ...(turretIndex !== undefined ? { turretIndex } : {}),
+    ...(spawnAway !== undefined ? { spawnAway } : {}),
     ...(buildState !== undefined ? { buildState } : {}),
     ...(buildupFrame !== undefined ? { buildupFrame } : {}),
     ...(buildingFrame !== undefined ? { buildingFrame } : {}),
@@ -621,6 +661,7 @@ function projectObject(
     ...(infantryDrawFacingRaw !== undefined ? { infantryDrawFacingRaw } : {}),
     ...(renderOrder !== undefined ? { renderOrder: { ...renderOrder } } : {}),
     ...(tilt !== undefined ? { tilt: { x: tilt.x, y: tilt.y, z: tilt.z } } : {}),
+    ...(shadowTilt !== undefined ? { shadow: { kind: 'footprint' as const, normal: { ...shadowTilt } } } : {}),
     health,
     isSelected,
   };
@@ -672,19 +713,23 @@ function projectEffects(effects: YrEffects): GameRenderEffects {
         ...(zAdjust ? { zAdjust } : {}),
       }),
     ),
-    bullets: effects.bullets.map(({ id, uid, x, y, z, inviso, type, frame, velocity, owner, firersPalette }) => ({
-      id,
-      uid,
-      x,
-      y,
-      z,
-      inviso,
-      type,
-      frame,
-      velocity: point(velocity),
-      owner,
-      ...(firersPalette ? { ownerPalette: true } : {}),
-    })),
+    bullets: effects.bullets.map(
+      ({ id, uid, x, y, z, inviso, type, frame, velocity, owner, firersPalette, animPalette }) => ({
+        id,
+        uid,
+        x,
+        y,
+        z,
+        inviso,
+        palette: animPalette ? 'anim' : 'default',
+        type,
+        frame,
+        velocity: point(velocity),
+        owner,
+        ...(firersPalette ? { ownerPalette: true } : {}),
+      }),
+    ),
+    lineTrails: effects.lineTrails,
     lasers: effects.lasers.map(({ source, target, innerColor }) => ({
       source: point(source),
       target: point(target),

@@ -352,6 +352,11 @@ of `terrain-map.png`; colour-match the 2x image, then fit it.
 
 ## Offline HD sprite atlases
 
+The shared type library also collects the rules' `TerrainTypes`, including unplaced types used by a native unit's
+terrain disguise. Its optional `terrains` table maps a rules ID to a `tree:<type>` sprite with the terrain's own
+theater palette, art alias, frames and shadow. Older libraries may omit the table; this does not manufacture missing
+art or change resource-loading precedence.
+
 `sprites` accepts exactly one `--map <id>` or `--library <theater>`. The cache root defaults to
 `<repo>/gameres/hd-cache`: maps are read from `<cache>/<id>/manifest.json`, libraries from
 `<cache>/_library/<theater>/library.json`. Map ids are cache directory names, not input map paths. Library mode

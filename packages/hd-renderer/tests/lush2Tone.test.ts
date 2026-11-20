@@ -13,6 +13,7 @@ import {
   DataTexture,
   LinearFilter,
   LinearMipmapLinearFilter,
+  Vector3,
 } from 'three/webgpu';
 import {
   CloudToneUniforms,
@@ -43,7 +44,7 @@ import {
   aliveDrift,
   cloudCoverThreshold,
 } from '../src/livingWorld';
-import { VoxelSoftContactMesh, setShadowGround } from '../src/ra2/voxelShadow';
+import { VoxelSoftContactMesh, setShadowContact, setShadowGround } from '../src/ra2/voxelShadow';
 import { objectGroundAnchor, setObjectGroundAnchor } from '../src/objectGroundAnchor';
 import { HdRenderer, LOOK_PRESETS, type HdSettings } from '../src/HdRenderer';
 import { objectCloudTone } from '../src/objectCloudTone';
@@ -671,6 +672,51 @@ describe('lush2 runtime policy', () => {
     update.call(objectGroundAnchor, { object: barrel });
     expect(objectGroundAnchor.value.toArray()).toEqual([8, 0, 13]);
   });
+  it.each([0, Math.PI / 4, Math.PI / 2])(
+    'anchors ramp contact to the bottom footprint, not hull-centre height (yaw %f)',
+    (yaw) => {
+      const nodes = new AtmosphereNodes(),
+        scene = new Scene(),
+        root = new Group();
+      const low = new BoxGeometry(0.8, 0.4, 0.5).translate(0, 0.2, 0);
+      const tall = new BoxGeometry(0.8, 1.2, 0.5).translate(0, 0.6, 0);
+      const source = new Mesh(low);
+      const up = new Vector3(-0.4, 1, 0).normalize();
+      root.quaternion.setFromUnitVectors(new Vector3(0, 1, 0), up);
+      root.rotateY(yaw);
+      root.position.set(10, 0, 20);
+      scene.add(root);
+      root.add(source);
+      const contact = new VoxelSoftContactMesh(source, nodes);
+      root.add(contact);
+      setShadowGround(scene, { height: (x) => (x - 10) * 0.4, normal: (_x, _z, out) => out.copy(up) });
+      setShadowContact(root, true, up, true);
+      try {
+        nodes.cloudTone.set(recommended());
+        scene.updateMatrixWorld(true);
+        const first = new Vector3().setFromMatrixPosition(contact.matrixWorld);
+        source.geometry = tall;
+        scene.updateMatrixWorld(true);
+        const second = new Vector3().setFromMatrixPosition(contact.matrixWorld);
+        expect(contact.visible).toBe(true);
+        expect(first.distanceTo(second)).toBeLessThan(1e-7);
+        expect(first.x).toBeCloseTo(10, 6);
+        expect(first.z).toBeCloseTo(20, 6);
+        expect(first.y).toBeCloseTo(0.025, 6);
+        setShadowContact(root, true, up, true, true);
+        scene.updateMatrixWorld(true);
+        expect(contact.visible).toBe(false);
+        setShadowContact(root, true, up, true);
+        scene.updateMatrixWorld(true);
+        expect(contact.visible).toBe(true);
+      } finally {
+        low.dispose();
+        tall.dispose();
+        nodes.dispose();
+      }
+    },
+  );
+
   it('keeps the ellipse under the hull, excludes water/flight, vanishes at zero and has an owned shared material', () => {
     const nodes = new AtmosphereNodes(),
       scene = new Scene(),

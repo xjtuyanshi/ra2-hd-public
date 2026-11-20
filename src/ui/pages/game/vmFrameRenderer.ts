@@ -11,6 +11,12 @@ import {
   type FrameMarkLight,
   type FrameMarkSet,
 } from '../../../graphics/frameMarks';
+import {
+  FrameShifter,
+  shiftFrameMarkMatches,
+  unionRect,
+  type FrameShiftRegion,
+} from '../../../graphics/frameShift';
 import { STEP_SMOOTH_GLSL, StepSmoothFlags } from '../../../graphics/frameStepSmooth';
 import { spatialUpscaleShader } from './spatialUpscale';
 import { fsrRcasShader, fsrUpscaleShader } from './fsrUpscale';
@@ -138,6 +144,12 @@ interface FrameBackend {
    * to 16-bit pictures on the keyed path; pixels without a diagonal step keep their exact nearest-sampled output.
    */
   setMarkSmoothing(on: boolean): void;
+  /**
+   * Move the marks of individual objects in keyed pictures that show render-state frame `shift.stateFrame`
+   * (src/graphics/frameShift.ts), with matched mark art moved along; other pictures and null draw marks where the game
+   * put them. Applies only to 16-bit pictures on the keyed path without a draw-journal replacement.
+   */
+  setRegionShift(shift: FrameRegionShift | null): void;
   draw(
     frame: VmFrame,
     targetWidth: number,
@@ -145,6 +157,12 @@ interface FrameBackend {
     cursorPresentation?: VmCursorPresentation,
     cursorFrame?: VmFrame,
   ): void;
+}
+
+/** Per-object mark displacement for the keyed pictures of one render-state frame (VmFrame.stateFrame). */
+export interface FrameRegionShift {
+  stateFrame: number;
+  regions: readonly FrameShiftRegion[];
 }
 
 /** Validated mark templates and their decoded atlas; the caller keeps the bitmap alive while it is set. */
@@ -204,6 +222,7 @@ export function createVmFrameRenderer(
   let markArt: FrameMarkArt | null = null;
   let markLight: FrameMarkLight | null = null;
   let markSmoothing = false;
+  let regionShift: FrameRegionShift | null = null;
   return {
     get backend() {
       return backend.backend;
@@ -237,6 +256,7 @@ export function createVmFrameRenderer(
       replacement.setMarkArt(markArt);
       replacement.setMarkLight(markLight);
       replacement.setMarkSmoothing(markSmoothing);
+      replacement.setRegionShift(regionShift);
       backend.destroy();
       backend = replacement;
       mode = next;
@@ -279,6 +299,10 @@ export function createVmFrameRenderer(
     setMarkSmoothing(on) {
       markSmoothing = on;
       if (!destroyed) backend.setMarkSmoothing(on);
+    },
+    setRegionShift(shift) {
+      regionShift = shift;
+      if (!destroyed) backend.setRegionShift(shift);
     },
     draw(...args) {
       if (!destroyed) backend.draw(...args);
@@ -352,7 +376,20 @@ class WebGlIndexedFrameRenderer implements FrameBackend {
   private markLight: FrameMarkLight | null = null;
   private markSmoothing = false;
   private stepFlags: StepSmoothFlags | null = null;
-  private stepFlagSource: { frame: VmFrame; rect: string; key: number } | null = null;
+  private stepFlagSource: {
+    frame: VmFrame;
+    base: VmFrame;
+    dirty: FrameRect | null;
+    rect: string;
+    key: number;
+  } | null = null;
+  private regionShift: FrameRegionShift | null = null;
+  private readonly shifter = new FrameShifter();
+  /** Shifted pictures: the picture they derive from and the rectangle where they differ from it. */
+  private readonly shiftedFrames = new WeakMap<VmFrame, { base: VmFrame; dirty: FrameRect }>();
+  /** Picture the 16-bit texture holds, and where the texture differs from it (a shifted copy was uploaded). */
+  private textureBase: VmFrame | null = null;
+  private textureDirty: FrameRect | null = null;
 
   get upscaleStatus(): string | null {
     return this.ai?.status ?? (this.spatialUpscale || this.fsr || this.scalefx ? this.spatialStatus : null);
@@ -593,7 +630,12 @@ class WebGlIndexedFrameRenderer implements FrameBackend {
     const { gl } = this;
     if (this.transparentKey) {
       const replacement = this.prepareOverlay(frame);
-      const marked = this.prepareMarks(replacement ?? frame, this.transparentKey);
+      const marked = this.shiftMarks(
+        frame,
+        replacement,
+        this.prepareMarks(replacement ?? frame, this.transparentKey),
+        this.transparentKey,
+      );
       this.drawKeyed(marked?.frame ?? replacement ?? frame, this.transparentKey, targetWidth, targetHeight);
       let native = false;
       if (replacement) {
@@ -606,9 +648,9 @@ class WebGlIndexedFrameRenderer implements FrameBackend {
           native = true;
         }
       }
-      if (marked && !native) {
+      if (marked && marked.vertices.length && this.markPass && !native) {
         try {
-          this.markPass!.draw(marked.vertices);
+          this.markPass.draw(marked.vertices);
         } catch {
           // Restore this picture's native marks (and any validated journal replacement) and stop using the art.
           this.drawKeyed(replacement ?? frame, this.transparentKey, targetWidth, targetHeight);
@@ -721,6 +763,65 @@ class WebGlIndexedFrameRenderer implements FrameBackend {
     this.reportMarks(this.markPass ? 0 : -1);
   }
 
+  setRegionShift(shift: FrameRegionShift | null): void {
+    this.regionShift = shift;
+  }
+
+  /**
+   * The keyed picture (marks already replaced or not) with its objects' marks moved by the region shift of its
+   * render-state frame; the input unchanged when no shift applies. A draw-journal replacement keeps its native places:
+   * its commands are drawn separately from the clean plane and would part from the moved pixels.
+   */
+  private shiftMarks(
+    frame: VmFrame,
+    replacement: VmFrame | null,
+    marked: { frame: VmFrame; vertices: Float32Array } | null,
+    key: FrameKey,
+  ): { frame: VmFrame; vertices: Float32Array } | null {
+    const shift = this.regionShift;
+    const picture = marked?.frame ?? frame;
+    if (
+      !shift ||
+      replacement ||
+      frame.stateFrame !== shift.stateFrame ||
+      !picture.rgb565 ||
+      picture.rgba ||
+      !shift.regions.length
+    )
+      return marked;
+    const shifted = this.shifter.apply(
+      picture,
+      picture.rgb565,
+      picture.width,
+      picture.height,
+      key.rect,
+      shift.regions,
+      key.rgb565 & 0xffff,
+    );
+    if (!shifted) return marked;
+    const vertices =
+      marked && this.markReplacer
+        ? frameMarkVertices(
+            shiftFrameMarkMatches(
+              this.markReplacer.matches,
+              this.markReplacer.set,
+              picture.width,
+              picture.height,
+              key.rect,
+              shift.regions,
+            ),
+            this.markReplacer.set,
+            picture.width,
+            picture.height,
+            this.markLight,
+          )
+        : new Float32Array();
+    const derived: VmFrame = { ...picture, rgb565: shifted.pixels, overlayJournal: undefined };
+    // The copy is rewritten in place for the next shift: only its changed rectangles need uploading (uploadFrame).
+    this.shiftedFrames.set(derived, { base: picture, dirty: shifted.dirty });
+    return { frame: derived, vertices };
+  }
+
   setMarkLight(light: FrameMarkLight | null): void {
     this.markLight = light;
     // The next draw prepares its marks again with this light (the cached picture keeps the old vertices).
@@ -752,10 +853,25 @@ class WebGlIndexedFrameRenderer implements FrameBackend {
     try {
       this.stepFlags ??= new StepSmoothFlags(gl);
       const source = this.stepFlagSource;
+      const derived = this.shiftedFrames.get(frame);
+      const base = derived?.base ?? frame;
+      const dirty = derived?.dirty ?? null;
       if (!source || source.frame !== frame || source.rect !== rect || source.key !== key.rgb565) {
         this.stepFlagSource = null;
-        this.stepFlags.update(2, frame.width, frame.height, texels, key.rgb565);
-        this.stepFlagSource = { frame, rect, key: key.rgb565 };
+        // Another shift of the same picture: only flags next to the pixels either shift touched can change.
+        const changed =
+          source && source.base === base && source.rect === rect && source.key === key.rgb565
+            ? unionRect(source.dirty, dirty)
+            : undefined;
+        const region = changed && [
+          Math.max(0, changed.x - 1),
+          Math.max(0, changed.y - 1),
+          Math.min(frame.width, changed.x + changed.width + 1),
+          Math.min(frame.height, changed.y + changed.height + 1),
+        ];
+        if (changed !== null)
+          this.stepFlags.update(2, frame.width, frame.height, texels, key.rgb565, region || undefined);
+        this.stepFlagSource = { frame, base, dirty, rect, key: key.rgb565 };
       }
       this.stepFlags.bind(STEP_FLAG_UNIT);
       return true;
@@ -847,6 +963,33 @@ class WebGlIndexedFrameRenderer implements FrameBackend {
       gl.activeTexture(gl.TEXTURE2);
       gl.bindTexture(gl.TEXTURE_2D, this.rgbaTexture);
       if (this.uploadedFrame === frame) return;
+      const derived = packed ? this.shiftedFrames.get(frame) : undefined;
+      const base = derived?.base ?? frame;
+      const sameTexture =
+        packed &&
+        this.rgbaTexturePacked &&
+        frame.width === this.rgbaWidth &&
+        frame.height === this.rgbaHeight &&
+        this.textureBase === base;
+      this.textureBase = packed ? base : null;
+      const previousDirty = this.textureDirty;
+      this.textureDirty = derived?.dirty ?? null;
+      if (sameTexture) {
+        // Same picture with other marks moved: only the rectangles the previous and the new shift touched differ.
+        const rect = unionRect(previousDirty, derived?.dirty ?? null);
+        if (!rect) return;
+        gl.pixelStorei(gl.UNPACK_ROW_LENGTH, frame.width);
+        gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, rect.x);
+        gl.pixelStorei(gl.UNPACK_SKIP_ROWS, rect.y);
+        try {
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, rect.x, rect.y, rect.width, rect.height, format, type, pixels);
+        } finally {
+          gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+          gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
+          gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+        }
+        return;
+      }
       if (frame.width !== this.rgbaWidth || frame.height !== this.rgbaHeight || packed !== this.rgbaTexturePacked) {
         this.rgbaWidth = frame.width;
         this.rgbaHeight = frame.height;
@@ -1058,6 +1201,8 @@ class WebGlIndexedFrameRenderer implements FrameBackend {
     this.stepFlagSource = null;
     this.uploadedFrame = null;
     this.uploadedCursor = null;
+    this.textureBase = this.textureDirty = null;
+    this.shifter.reset();
   }
 
   private drawCursor(
@@ -1138,6 +1283,7 @@ class CanvasFrameRenderer implements FrameBackend {
   setMarkArt(): void {}
   setMarkLight(): void {}
   setMarkSmoothing(): void {}
+  setRegionShift(): void {}
 
   clear(): void {
     if (this.destroyed) return;

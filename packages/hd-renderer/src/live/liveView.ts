@@ -106,8 +106,10 @@ import { GlintLayer } from './glintLayer';
 import { CellGlints } from '../ra2/cellGlints';
 import { SmudgeInstanceCache, type LiveSmudgeCells, type SmudgePage } from './smudges';
 import { Projectiles } from './projectiles';
+import { ProjectileTrails } from './projectileTrails';
 import { shpUnitPose, shpUnitFrame, type ShpUnitState } from './shpUnits';
 import { SpritePool } from './spritePool';
+import { isLivingTree } from '../ra2/livingTrees';
 import { ShroudLayer, type ShroudCells } from './shroud';
 import { VoxelUnits, type VoxelUnit, type VoxelUnitsOptions } from './voxelUnits';
 
@@ -138,6 +140,8 @@ export interface LiveObject {
   type: string;
   /** Engine-selected draw image when it differs from `type`, e.g. a harvester's UnloadingClass while it unloads. */
   imageType?: string;
+  /** Engine-selected terrain disguise, including its player-dependent draw decision. */
+  disguise?: { kind: 'terrain'; type: string; active: boolean };
   /** Index into LiveSnapshot.houses (by `index`), -1 when unknown. */
   owner: number;
   x: number;
@@ -147,6 +151,8 @@ export interface LiveObject {
   turretFacingRaw?: number;
   /** Engine-selected multi-turret art; absent or zero uses the default turret. */
   turretIndex?: number;
+  /** Validated NoSpawnAlt empty-rack state (`true` when all spawned units are away); omitted otherwise. */
+  spawnAway?: boolean;
   health: number;
   isSelected: boolean;
   /** Native whole-object draw gate: suppress body, shadow and HD additions. */
@@ -196,6 +202,8 @@ export interface LiveObject {
    * Absent = the renderer tilts the body with its own terrain.
    */
   tilt?: { x: number; y: number; z: number };
+  /** Native footprint rather than the art's optional height-dependent cast; normal uses game axes, z up. */
+  shadow?: { kind: 'footprint'; normal: { x: number; y: number; z: number } };
 }
 
 export interface LiveHouse {
@@ -511,11 +519,13 @@ interface Visual {
   variant?: string;
   /** Extracted turret selection actually drawn (zero when unavailable in an older cache). */
   turretIndex?: number;
+  /** Whether the auxiliary NoSpawnAlt empty-rack model is currently drawn. */
+  spawnAway?: boolean;
   paletteKey: string;
   root: Group;
   turret?: Group;
   /** How it is drawn: a 3D voxel model, sprites from the map cache or the type library, or nothing (no art). */
-  mode: 'voxel' | 'map-sprite' | 'library-sprite' | 'placeholder';
+  mode: 'voxel' | 'map-sprite' | 'library-sprite' | 'terrain-sprite' | 'placeholder';
   /** Map-cache sprite id (mode 'map-sprite'). */
   sprite?: string;
   libraryType?: LibraryType;
@@ -927,6 +937,7 @@ export class LiveView {
   private readonly volumeInstances: VolumetricBlast[] = [];
   readonly volumetricBlasts: VolumetricBlastLayer;
   private readonly pose: Pose = { x: 0, y: 0, z: 0, facing: 0 };
+  private readonly shadowUp = new Vector3();
   /** Turret facing (radians) and body up vector (world axes) of the pose above; null = follow the terrain. */
   private poseTurret = 0;
   private poseUp: Vector3 | null = null;
@@ -972,6 +983,7 @@ export class LiveView {
   private readonly shroud: ShroudLayer;
   private readonly effectDriver: LiveEffectsDriver;
   private readonly liveBeams: LiveBeams;
+  private readonly projectileTrails: ProjectileTrails;
   private readonly effectArt: EffectArt | null;
   private readonly effectSprites: EffectSpriteLayer | null;
   private readonly projectiles: Projectiles | null;
@@ -1174,6 +1186,12 @@ export class LiveView {
     };
     this.liveBeams = new LiveBeams(hd.effects.cameraRight, hd.effects.cameraUp, hd.effects.now);
     this.root.add(this.liveBeams.mesh);
+    this.projectileTrails = new ProjectileTrails(
+      hd.effects.cameraRight,
+      hd.effects.cameraUp,
+      this.liveBeams.displayScale,
+    );
+    this.root.add(this.projectileTrails.mesh);
     this.effectDriver.hasHdArt = (type) => !!this.effectArt?.hdAnim(type);
     this.effectDriver.artWidth = (type) => {
       const w = this.effectArt?.anim(type)?.art.visW;
@@ -1667,6 +1685,7 @@ export class LiveView {
       );
     this.updateOverlays(snapshot);
     this.liveBeams.update(snapshot.effects, this.effectDriver.style, this.hidden);
+    this.projectileTrails.update(snapshot.effects, this.hidden);
     this.updateSmudges(snapshot);
     if (snapshot.cells) {
       this.cellsFromEngine = true;
@@ -1797,7 +1816,7 @@ export class LiveView {
     // Observe real logic frames even while the look is faithful; repeated presentation frames cannot age a sentinel.
     const nativeDetail = this.options?.nativeDetail ?? 'ignore';
     if (snapshot) this.buildingLightGate.update(snapshot.objects, snapshot.frame, now, nativeDetail);
-    if (!(this.hd.settings.sourceLights > 0)) {
+    if (this.effectDriver.style === 'native' || !(this.hd.settings.sourceLights > 0)) {
       if (this.sourceLightsActive) {
         this.hd.lightField.clearSources();
         this.hd.emissiveOverlay.setDiscs([]);
@@ -2398,6 +2417,7 @@ export class LiveView {
   dispose(): void {
     if (this.hd.beforeDepthCapture === this.classifyFireEngulf) this.hd.beforeDepthCapture = undefined;
     this.liveBeams.dispose();
+    this.projectileTrails.dispose();
     this.glints?.layer.dispose();
     this.hd.renderer.setAnimationLoop(null);
     for (const { layer } of this.overlayLayers.values()) this.disposeOverlayLayer(layer);
@@ -2464,6 +2484,34 @@ export class LiveView {
       smudgesFromEngine: this.smudgeInstances.active || this.cellsFromEngine,
       smudgeTypesWithoutArt: [...this.smudgeInstances.instances.missingTypes].sort(),
     };
+  }
+
+  /**
+   * Where each shown object is presented now relative to where the engine had it in another state (for example the
+   * one a native overlay picture shows): `x`, `y` are its engine pixel in that state's view (from the view's top-left
+   * corner) and `dx`, `dy` how far its presented pose, seen through the presented camera, is from there. Marks the
+   * game drew around (x, y) sit on the object as presented when moved by (dx, dy). Objects hidden now or absent from
+   * `depicted` are left out; null before anything was presented.
+   */
+  presentedShifts(depicted: {
+    view: { x: number; y: number };
+    objects: ReadonlyMap<number, { x: number; y: number; z: number }>;
+  }): { uid: number; x: number; y: number; dx: number; dy: number }[] | null {
+    const camera = this.cameraPixel;
+    if (!camera) return null;
+    const out: { uid: number; x: number; y: number; dx: number; dy: number }[] = [];
+    for (const [uid, at] of depicted.objects) {
+      const visual = this.visuals.get(uid);
+      const motion = visual?.motion;
+      if (!motion?.hasShown || !visual!.root.visible) continue;
+      const x = ((at.x - at.y) * 30) / LEPTONS_PER_CELL - depicted.view.x;
+      const y = ((at.x + at.y) * 15) / LEPTONS_PER_CELL - (at.z * 15) / LEPTONS_PER_LEVEL - depicted.view.y;
+      const { shown } = motion;
+      const sx = ((shown.x - shown.y) * 30) / LEPTONS_PER_CELL - camera.x;
+      const sy = ((shown.x + shown.y) * 15) / LEPTONS_PER_CELL - (shown.z * 15) / LEPTONS_PER_LEVEL - camera.y;
+      out.push({ uid, x, y, dx: sx - x, dy: sy - y });
+    }
+    return out;
   }
 
   /**
@@ -2616,6 +2664,10 @@ export class LiveView {
         this.mapBuildingSprites(object, visual, batch);
         continue;
       }
+      if (visual.mode === 'terrain-sprite') {
+        this.terrainDisguiseSprites(object, pose, visual, batch);
+        continue;
+      }
       if (visual.mode === 'library-sprite') {
         const recorded = this.beginPicture(visual, pose);
         let standing = false;
@@ -2631,6 +2683,7 @@ export class LiveView {
       const unit = visual;
       this.voxelUnits.setOpacity(unit, object.translucent ?? 1);
       this.voxelUnits.setTint(unit, object.tint);
+      this.voxelUnits.setTurretCharge?.(unit, unit.type, object.turretIndex, unit.variant);
       // Buildings are never turned (facing pi/2 is the identity rotation).
       if (object.kind === 'building') {
         pose.facing = Math.PI / 2;
@@ -2641,14 +2694,18 @@ export class LiveView {
       this.voxelUnits.pose(unit, pose, this.poseTurret, this.poseUp);
       // Ground light (fires, explosions, lamps) fades with the height above the surface below (B2 #18).
       this.voxelUnits.setLocalLightHeight(unit, grounded ? 0 : this.heightAboveSurface(unit.root.position));
-      // On a ramp the native shadow lies in the plane the body is drawn in; a level body keeps the ground's own plane.
-      // The engine's vehicle shadow is the footprint on the bottom face of the body section (UnitClass draw); landed
-      // aircraft keep the plane through their origin.
+      // Native Shadow_Matrix uses the cell ramp, not the locomotor's blended Draw_Matrix. Keep older hosts' fallback.
+      const shadowUp = object.shadow
+        ? this.shadowUp.set(object.shadow.normal.x, object.shadow.normal.z, object.shadow.normal.y)
+        : this.poseUp && this.poseUp.y < 0.9999
+          ? this.poseUp
+          : undefined;
       this.voxelUnits.setGroundContact(
         unit,
         grounded,
-        this.poseUp && this.poseUp.y < 0.9999 ? this.poseUp : undefined,
+        shadowUp,
         object.kind === 'vehicle',
+        object.shadow?.kind === 'footprint',
       );
       this.voxelUnits.setNativeDepth(
         unit,
@@ -3695,6 +3752,53 @@ export class LiveView {
     }
   }
 
+  /** Terrain disguises use terrain art/palette/shadow, never the vehicle's house converter or contact footprint. */
+  private terrainDisguiseSprites(
+    object: LiveObject,
+    pose: { x: number; y: number; z: number },
+    visual: Visual,
+    batch: SpriteBatch,
+  ): void {
+    const id = object.disguise?.type;
+    if (!id) return;
+    const libraryId = this.library?.library.terrains?.[id]?.sprite;
+    const libraryEntry = libraryId ? this.library?.library.sprites[libraryId] : undefined;
+    // Older libraries can use the same HD terrain sprite already loaded by the map cache.
+    const entry = libraryEntry ?? this.cache.manifest.sprites[`tree:${id}`];
+    if (!entry?.frames[0]) {
+      this.incompletePictures++;
+      if (!this.warnedTypes.has(`tree:${id}`)) {
+        this.warnedTypes.add(`tree:${id}`);
+        console.warn(`[HD] no terrain disguise art for ${id}; re-extract the type library`);
+      }
+      return;
+    }
+    const anchor = leptonAnchor(pose.x, pose.y, pose.z, 0, 0, this.spritePool.anchor());
+    const palette = libraryEntry ? this.libraryPalette(entry.palette) : entry.palette;
+    const submit = (instance: ObjectSprite) => {
+      if (libraryEntry) this.queue(batch, instance);
+      else {
+        let list = batch.get('map');
+        if (!list) batch.set('map', (list = []));
+        list.push(instance);
+      }
+    };
+    const shadow = entry.shadows?.[0];
+    if (shadow) {
+      const card = this.spritePool.take(anchor, shadow, palette, 0, true, true);
+      card.terrainShadow = true;
+      submit(card);
+    }
+    const frame = entry.frames[0];
+    const card = this.spritePool.take(anchor, frame, palette, cardPush(frame), false);
+    card.opacity = object.translucent;
+    card.houseConverter = false;
+    card.lighting = entry.palette === 'unit' ? 'none' : 'full';
+    card.windSway = isLivingTree({ kind: 'tree', type: id });
+    submit(card);
+    visual.root.position.copy(anchor);
+  }
+
   /** A building whose art only the map cache has (library missing): the still frames the map extractor exported. */
   private mapBuildingSprites(object: LiveObject, visual: Visual, batch: SpriteBatch): void {
     const { manifest } = this.cache;
@@ -3766,26 +3870,54 @@ export class LiveView {
     if (visual.buildingTurret) this.voxelUnits.dispose(visual.buildingTurret);
   }
 
+  private objectVariant(object: LiveObject, artType: string): string {
+    const cargo = artVariant(object);
+    if (cargo) return cargo;
+    if (object.kind !== 'vehicle') return '';
+    if (object.spawnAway && this.voxelUnits.hasVariantByType?.(artType, 'spawn-away')) return 'spawn-away';
+    if (object.turretIndex) {
+      const turret = this.voxelUnits.turretVariant?.(artType, object.turretIndex) ?? '';
+      if (turret) return turret;
+    }
+    return '';
+  }
+
   private visualFor(object: LiveObject, colorIndex: number, frame: number): Visual {
     const paletteKey = this.housePaletteKeys.get(colorIndex) ?? '';
+    const disguise = object.disguise;
+    if (disguise) {
+      const sprite = this.library?.library.terrains?.[disguise.type]?.sprite;
+      const entry = sprite && this.library?.library.sprites[sprite];
+      if (entry) {
+        for (const frame of [...entry.frames, ...(entry.shadows ?? [])])
+          if (frame.page !== undefined) this.aheadPages?.add(frame.page);
+      }
+    }
     const artType = this.drawArt(object, paletteKey);
-    const variant = artVariant(object);
-    const turretSource = object.turretIndex ? this.voxelSource(artType, paletteKey, variant, object.turretIndex) : null;
-    const turretIndex = turretSource ? selectedVoxelTurretIndex(turretSource.model) : 0;
+    const variant = this.objectVariant(object, artType);
+    const stateProbe =
+      object.turretIndex || object.spawnAway
+        ? this.voxelSource(artType, paletteKey, variant, object.turretIndex, !!object.spawnAway)
+        : null;
+    const turretIndex = stateProbe ? selectedVoxelTurretIndex(stateProbe.model) : 0;
+    const spawnAway = stateProbe?.spawnAway ?? false;
     const existing = this.visuals.get(object.uid);
     const firstFrame = this.appearances.get(object.uid)?.frame ?? existing?.firstFrame ?? frame;
     if (existing) existing.firstFrame = firstFrame;
-    // Owner changes (capture, mind control), engine image/turret changes and a page variant (a miner's load)
-    // rebuild the visual; pending art is retried. Only a voxel unit is painted with a variant: any other visual
-    // stays as it is whatever its object carries.
+    // Owner changes (capture, mind control), engine image/turret/spawn-away changes and a page variant rebuild the
+    // visual; pending art is retried. Only a voxel unit is painted with a variant: any other visual stays as it is.
     if (
       existing &&
       existing.type === artType &&
       existing.paletteKey === paletteKey &&
       (existing.mode !== 'voxel' ||
-        ((existing.variant ?? '') === variant && (existing.turretIndex ?? 0) === turretIndex))
+        ((existing.variant ?? '') === variant &&
+          (existing.turretIndex ?? 0) === turretIndex &&
+          (existing.spawnAway ?? false) === spawnAway))
     ) {
-      const source = existing.pending ? this.voxelSource(artType, paletteKey, variant, object.turretIndex) : null;
+      const source = existing.pending
+        ? this.voxelSource(artType, paletteKey, variant, object.turretIndex, !!object.spawnAway)
+        : null;
       if (!source || !this.voxelDrawable(source.model)) {
         this.warmAlternate(existing, paletteKey);
         return existing;
@@ -3797,6 +3929,8 @@ export class LiveView {
       visual.lastMoveFrame = existing.lastMoveFrame;
       visual.firedFrame = existing.firedFrame;
       visual.deadFrame = existing.deadFrame;
+      // Art changes do not teleport a moving/interpolated object to the newest simulation snapshot.
+      visual.motion = existing.motion;
     }
     this.visuals.set(object.uid, visual);
     this.root.add(visual.root);
@@ -3823,6 +3957,7 @@ export class LiveView {
    * a match) or has failed, the object keeps the rules type's picture instead of vanishing or changing look twice.
    */
   private drawArt(object: LiveObject, paletteKey: string): string {
+    if (object.disguise?.active) return `tree:${object.disguise.type}`;
     const artType = this.artType(object);
     if (artType === object.type || this.imageReady(object, artType, paletteKey)) return artType;
     return object.type;
@@ -3834,7 +3969,7 @@ export class LiveView {
     if (type?.sprite && (object.kind === 'building' || object.kind === 'infantry' || type.shpUnit)) return true;
     if (object.kind === 'building' && this.cache.manifest.sprites[`${object.kind}:${artType}`]?.frames.length)
       return true;
-    const source = this.voxelSource(artType, paletteKey, artVariant(object), object.turretIndex);
+    const source = this.voxelSource(artType, paletteKey, this.objectVariant(object, artType), object.turretIndex);
     return !!source && this.voxelUnits.prepare(source.model, source.key, source.cacheKey, source.variant);
   }
 
@@ -3847,19 +3982,45 @@ export class LiveView {
     paletteKey: string,
     variant = '',
     turretIndex?: number,
-  ): { model: VoxelModel; key: string; cacheKey: string; variant: string } | null {
+    spawnAway = false,
+  ): { model: VoxelModel; key: string; cacheKey: string; variant: string; spawnAway: boolean } | null {
     const libraryType = this.library?.type(artType);
     const fromMap = this.cache.voxels.get(artType);
     const fromLibrary = !fromMap && libraryType?.voxel ? this.library!.voxel(libraryType.voxel) : null;
     const original = fromMap ?? fromLibrary;
     if (!original) return null;
-    const model = selectVoxelTurretModel(original, turretIndex);
+    let model = selectVoxelTurretModel(original, turretIndex);
+    let activeSpawnAway = false;
     const basePalette = fromMap ? model.palette : this.libraryPalette(model.palette);
-    const key = paletteFor(this.cache, basePalette, libraryType?.remap ?? true, paletteKey || undefined);
+    // Voxel technos use the owner's colour even when art Remapable=no (stock spawned missiles).
+    // The SHP paths retain their art remap flags; existing libraries need no re-extraction.
+    const key = paletteFor(this.cache, basePalette, true, paletteKey || undefined);
+    const spawnVoxelId = spawnAway ? libraryType?.spawnAwayVoxel : undefined;
+    if (spawnVoxelId && this.library && !this.library.voxelFailed(spawnVoxelId)) {
+      const aux = this.library.voxel(spawnVoxelId);
+      if (aux && this.voxelDrawable(aux)) {
+        if (variant === 'spawn-away') {
+          const wrapped = spawnAwayModelFor(model, aux);
+          const auxKey = `${artType}@${key}:spawn-away#spawn-away`;
+          if (this.voxelUnits.prepare(wrapped, key, auxKey, variant)) {
+            model = wrapped;
+            activeSpawnAway = true;
+          }
+        } else if (
+          this.voxelUnits.hasProjection?.(spawnVoxelId) ||
+          !this.voxelUnits.hasProjectionCandidate?.(artType)
+        ) {
+          const auxKey = `${spawnVoxelId}@${key}`;
+          if (this.voxelUnits.prepare(aux, key, auxKey, '')) {
+            return { model: aux, key, cacheKey: auxKey, variant: '', spawnAway: true };
+          }
+        }
+      }
+    }
     const selectedTurret = selectedVoxelTurretIndex(model);
-    const baseKey = `${artType}@${key}${selectedTurret ? `:turret${selectedTurret}` : ''}`;
+    const baseKey = `${artType}@${key}${selectedTurret ? `:turret${selectedTurret}` : ''}${activeSpawnAway ? ':spawn-away' : ''}`;
     // Turret geometry and redraw pages have independent selections and share the owner's palette row.
-    return { model, key, cacheKey: variant ? `${baseKey}#${variant}` : baseKey, variant };
+    return { model, key, cacheKey: variant ? `${baseKey}#${variant}` : baseKey, variant, spawnAway: activeSpawnAway };
   }
 
   /**
@@ -3874,25 +4035,56 @@ export class LiveView {
   }
 
   /**
-   * Load the image a type swaps to (library unloadingVoxel) ahead of its first use: the model file, the shared
-   * geometry and the redraw projection are then ready when the engine selects it, so the swap takes one frame.
+   * Load the image a type swaps to (library unloadingVoxel or spawnAwayVoxel) ahead of its first use: the model file,
+   * the shared geometry and the redraw projection are then ready when the engine selects it, so the swap takes one
+   * frame.
    */
   private warmAlternate(visual: Visual, paletteKey: string): void {
     if (visual.alternateWarm) return;
-    const voxel = visual.mode === 'voxel' ? visual.libraryType?.unloadingVoxel : undefined;
-    const artType = voxel ? this.library?.voxelType(voxel) : undefined;
-    if (!voxel || !artType || this.library!.voxelFailed(voxel)) {
+    if (visual.mode !== 'voxel') {
       visual.alternateWarm = true;
       return;
     }
-    const source = this.voxelSource(artType, paletteKey);
-    if (source && this.voxelUnits.prepare(source.model, source.key, source.cacheKey)) visual.alternateWarm = true;
+    const unloading = visual.libraryType?.unloadingVoxel;
+    if (unloading) {
+      const artType = this.library?.voxelType(unloading);
+      if (!artType || this.library!.voxelFailed(unloading)) {
+        visual.alternateWarm = true;
+        return;
+      }
+      const source = this.voxelSource(artType, paletteKey);
+      if (source && this.voxelUnits.prepare(source.model, source.key, source.cacheKey)) visual.alternateWarm = true;
+      return;
+    }
+    const spawnAway = visual.libraryType?.spawnAwayVoxel;
+    if (!spawnAway || !this.library || this.library.voxelFailed(spawnAway)) {
+      visual.alternateWarm = true;
+      return;
+    }
+    const aux = this.library.voxel(spawnAway);
+    if (!aux) return;
+    const key = paletteFor(this.cache, this.libraryPalette(aux.palette), true, paletteKey || undefined);
+    if (this.voxelUnits.hasVariantByType?.(visual.type, 'spawn-away')) {
+      const base = this.voxelSource(visual.type, paletteKey);
+      if (!base) return;
+      const wrapped = spawnAwayModelFor(base.model, aux);
+      if (this.voxelUnits.prepare(wrapped, key, `${visual.type}@${key}:spawn-away#spawn-away`, 'spawn-away'))
+        visual.alternateWarm = true;
+      return;
+    }
+    if (this.voxelUnits.hasProjection?.(spawnAway) || !this.voxelUnits.hasProjectionCandidate?.(visual.type)) {
+      if (this.voxelUnits.prepare(aux, key, `${spawnAway}@${key}`)) visual.alternateWarm = true;
+      return;
+    }
+    visual.alternateWarm = true;
   }
 
   private buildVisual(object: LiveObject, paletteKey: string, firstFrame: number): Visual {
     const artType = this.drawArt(object, paletteKey);
     const libraryType = this.library?.type(artType);
     const base = { type: artType, paletteKey, firstFrame, builtAt: this.lastRender };
+    if (object.disguise?.active)
+      return { ...base, root: new Group(), mode: 'terrain-sprite', sprite: `tree:${object.disguise.type}` };
     // What this object deploys into is prepared like a type in production (see prepare).
     const target = DEPLOY_TARGETS.get(object.type);
     if (target) this.prepare([target]);
@@ -3904,8 +4096,8 @@ export class LiveView {
     const spriteId = `${object.kind}:${artType}`;
     if (object.kind === 'building' && this.cache.manifest.sprites[spriteId]?.frames.length)
       return { ...base, root: new Group(), mode: 'map-sprite', sprite: spriteId };
-    const variant = artVariant(object);
-    const source = this.voxelSource(artType, paletteKey, variant, object.turretIndex);
+    const variant = this.objectVariant(object, artType);
+    const source = this.voxelSource(artType, paletteKey, variant, object.turretIndex, !!object.spawnAway);
     // Out of sight a kind waits for its mesh, and one not in the scene yet may have to wait a frame (admitNewArt);
     // it is pending like a model still loading. A shown view builds it at once (see voxelDrawable).
     if (
@@ -3913,15 +4105,17 @@ export class LiveView {
       this.voxelDrawable(source.model) &&
       (!this.outOfSight || this.voxelUnits.built(source.cacheKey) || this.admitNewArt())
     ) {
-      const { root, turret } = this.voxelUnits.build(source.model, source.key, source.cacheKey, source.variant);
+      const built = this.voxelUnits.build(source.model, source.key, source.cacheKey, source.variant);
+      this.voxelUnits.setTurretCharge?.(built, artType, object.turretIndex, source.variant);
       return {
         ...base,
-        root,
-        turret,
+        root: built.root,
+        turret: built.turret,
         mode: 'voxel',
         libraryType,
-        variant,
+        variant: source.variant,
         turretIndex: selectedVoxelTurretIndex(source.model),
+        spawnAway: source.spawnAway,
       };
     }
     // No art (yet): the object stays tracked but draws nothing (a block in its place would read as a real, oddly
@@ -4426,6 +4620,20 @@ export function buildingTurretShadowOrigin(
  */
 export function artVariant(object: Pick<LiveObject, 'kind' | 'cargo'>): string {
   return object.kind === 'vehicle' ? cargoLook(object.cargo) : '';
+}
+
+const spawnAwayModels = new WeakMap<VoxelModel, WeakMap<VoxelModel, VoxelModel>>();
+
+/** Stable wrapper retaining `base.id` (for projection lookup) while substituting `aux`'s missile-free body geometry. */
+function spawnAwayModelFor(base: VoxelModel, aux: VoxelModel): VoxelModel {
+  let byAux = spawnAwayModels.get(base);
+  if (!byAux) spawnAwayModels.set(base, (byAux = new WeakMap()));
+  let wrapped = byAux.get(aux);
+  if (!wrapped) {
+    wrapped = { ...aux, id: base.id };
+    byAux.set(aux, wrapped);
+  }
+  return wrapped;
 }
 
 /**

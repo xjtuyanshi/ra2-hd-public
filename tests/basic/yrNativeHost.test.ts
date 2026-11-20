@@ -21,6 +21,8 @@ import { readYrNativeMenuTexts, readYrVmMenuTexts, readYrVmMenuSnapshot } from '
 import { readYrUnitMovingNow, YR_GATHER_OFFSETS, YR_GATHER_LOCOMOTORS } from '../../src/games/yr/unitGatherState';
 import {
   createYrStateReader,
+  readYrUnitSpawnAway,
+  YR_SPAWN_VTABLES,
   YR_STATE_GLOBALS as G,
   YR_STATE_LIMITS as L,
   YR_STATE_OFFSETS as S,
@@ -974,5 +976,118 @@ describe('native YR policy and bulk cell discovery', () => {
     expect(discover).toThrow('typed mirror miss');
     missing = false;
     expect(discover()).toBeDefined();
+  });
+
+  it('mirrors SpawnManagerClass::Array and SpawnControl nodes and decodes NoSpawnAlt empty racks for V3, DRED and BSUB', () => {
+    const source = createGuestMemory();
+    for (const vtable of Object.values(YR_STATE_VTABLES)) writeU32(source, vtable, 0x410000);
+
+    const placeSpawner = (
+      index: number,
+      id: string,
+      noSpawnAlt: number,
+      statuses: readonly number[],
+      unit: number,
+      type: number,
+      manager: number,
+      nodeList: number,
+      nodeBase: number,
+    ) => {
+      writeU32(source, type, YR_STATE_VTABLES.unitType);
+      writeAsciiZ(source, type + S.typeId, id);
+      writeU32(source, type + S.typeStrength, 150);
+      source.bytes[type + S.typeNoSpawnAlt] = noSpawnAlt;
+
+      writeU32(source, unit, YR_STATE_VTABLES.unit);
+      writeU32(source, unit + S.uniqueId, 100 + index);
+      writeU32(source, unit + S.health, 150);
+      writeU32(source, unit + S.location, 2048 + index * 256);
+      writeU32(source, unit + S.location + 4, 2048);
+      writeU32(source, unit + S.unitType, type);
+      writeU32(source, unit + S.spawnManager, manager);
+
+      writeU32(source, manager, YR_SPAWN_VTABLES.spawnManager);
+      writeU32(source, manager + S.spawnManagerOwner, unit);
+      writeU32(source, manager + S.spawnManagerNodes, YR_SPAWN_VTABLES.spawnNodes);
+      writeU32(source, manager + S.spawnManagerNodes + 4, nodeList);
+      writeU32(source, manager + S.spawnManagerNodes + 8, statuses.length);
+      writeU32(source, manager + S.spawnManagerNodes + 16, statuses.length);
+
+      statuses.forEach((status, i) => {
+        const node = nodeBase + i * 0x1000;
+        writeU32(source, nodeList + i * 4, node);
+        writeU32(source, node + S.spawnNodeStatus, status);
+      });
+    };
+
+    writeU32(source, G.units + 4, 0xc10000);
+    writeU32(source, G.units + 8, 3);
+    writeU32(source, G.units + 16, 3);
+    writeU32(source, G.spawnManagers + 4, 0xc20000);
+    writeU32(source, G.spawnManagers + 8, 3);
+    writeU32(source, G.spawnManagers + 16, 3);
+
+    // V3 (1 missile), DRED (2 missiles), BSUB (2 missiles, NoSpawnAlt=0) on separate heap pages.
+    const units = [0xd10000, 0xd20000, 0xd30000];
+    const types = [0xd40000, 0xd50000, 0xd60000];
+    const managers = [0xd70fa0, 0xd80fa0, 0xd90fa0]; // Near page end: proves 0x74 span does not cross +0x1000.
+    const lists = [0xda0000, 0xdb0000, 0xdc0000];
+    const nodes = [0xdd0fe8, 0xdf0fe8, 0xe10fe8]; // Near page end: proves 0x18 span does not cross +0x1000.
+
+    units.forEach((u, i) => writeU32(source, 0xc10000 + i * 4, u));
+    managers.forEach((m, i) => writeU32(source, 0xc20000 + i * 4, m));
+
+    placeSpawner(0, 'V3', 1, [0], units[0]!, types[0]!, managers[0]!, lists[0]!, nodes[0]!);
+    placeSpawner(1, 'DRED', 1, [0, 3], units[1]!, types[1]!, managers[1]!, lists[1]!, nodes[1]!);
+    placeSpawner(2, 'BSUB', 0, [3, 3], units[2]!, types[2]!, managers[2]!, lists[2]!, nodes[2]!);
+
+    const mirror = new NativeMirrorMemory();
+    let accessor = createByteViewAccessor(source.bytes);
+    const read = createYrStateReader(() => accessor, YR_STARTUP_PAGE_HASH)!;
+    const syncMirror = (frame: number) => {
+      writeU32(source, G.frame, frame);
+      const pages = [...policyPages(source, true)].sort((a, b) => a - b);
+      mirror.apply({
+        frame,
+        flags: 2,
+        pages: pages.map((address) => ({ address, bytes: source.bytes.slice(address, address + 4096) })),
+      });
+      mirror.beginOperation();
+      accessor = mirror.accessor();
+    };
+
+    syncMirror(1);
+    const state1 = read()!;
+    expect(mirror.operationMissed).toBe(false);
+    expect(mirror.misses).toBe(0);
+    expect(state1.objects.map((o) => [o.type, o.spawnAway])).toEqual([
+      ['V3', false], // Idle (0) -> docked
+      ['DRED', false], // One docked (0), one away (3) -> binary condition keeps normal hull
+      ['BSUB', undefined], // NoSpawnAlt=0 -> omitted even with all spawns away
+    ]);
+
+    // V3 launches (status 3) and DRED fires second missile (status 7 Dead/regenerating) -> both empty!
+    writeU32(source, nodes[0]! + S.spawnNodeStatus, 3);
+    writeU32(source, nodes[1]! + S.spawnNodeStatus, 7);
+    syncMirror(2);
+    const state2 = read()!;
+    expect(mirror.misses).toBe(0);
+    expect(state2.objects.map((o) => [o.type, o.spawnAway])).toEqual([
+      ['V3', true],
+      ['DRED', true],
+      ['BSUB', undefined],
+    ]);
+
+    // Status 6 (Reloading on rack) counts as docked in native CountDockedSpawns (0x6B7D50).
+    writeU32(source, nodes[0]! + S.spawnNodeStatus, 6);
+    syncMirror(3);
+    expect(read()!.objects[0]!.spawnAway).toBe(false);
+
+    // Out-of-range status or mismatched owner is rejected as undefined, never fabricated as empty.
+    writeU32(source, nodes[0]! + S.spawnNodeStatus, 99);
+    expect(readYrUnitSpawnAway(createByteViewAccessor(source.bytes), units[0]!, types[0]!)).toBeUndefined();
+    writeU32(source, nodes[0]! + S.spawnNodeStatus, 3);
+    writeU32(source, managers[0]! + S.spawnManagerOwner, 0xdeadbeef);
+    expect(readYrUnitSpawnAway(createByteViewAccessor(source.bytes), units[0]!, types[0]!)).toBeUndefined();
   });
 });

@@ -171,6 +171,36 @@ visibility at the same pixel (`LiveView.shroudVisibilityAt`, the flat Z = 0 corn
 the shroud edge darkens with the ground beneath it. Native chevrons that are not replaced (no art, `native-mark-art=0`,
 a partly covered mark) keep their undarkened native pixels.
 
+### Marks follow the presented objects
+
+The keyed picture is older than the HD view: the native host tags a battle picture with the frame counter at its
+presentation, and that picture shows the render state of the frame before (`VmFrame.stateFrame`, from the game
+policy's `pictureStateFrameOffset`, -1 for YR 1.001); the HD view interpolates ahead towards newer snapshots. On the
+test bed's driving tanks the native brackets, health bars and rank chevrons trailed their HD hulls by 1.1 to 1.8 logic
+frames (up to 23 engine pixels, more while the camera scrolled), whereas the original draws marks and body from one
+state. The bridge keeps the engine positions of the last received states (a picture can show a frame the view has
+not been handed yet) and `LiveView.presentedShifts(depicted)` gives, for every shown mobile object, its engine pixel in
+the picture frame's view and the distance to its presented pose on the presented camera. The bridge turns these into regions around each object
+(`MOBILE_MARK_BOX`) and `src/graphics/frameShift.ts` (generic) moves the non-key pixels of each box by that whole-pixel
+distance; matched rank art moves with its box. Optional game-supplied `markSites` declare relative annotation
+footprints. Ownership uses the nearest declared footprint, falling back to the nearest anchor for older hosts.
+This prevents a long overhead health/selection border from being split onto a neighbouring vehicle's body.
+Rectangular sites cover their intersecting raster pixels, including a fractional far edge. Where sites overlap,
+the bridge supplies the depicted native painter layer/index: the front annotation owns the shared pixels, and
+moved annotations composite in that same order rather than object registration order.
+These rectangles are ownership hints, not opacity stencils. Ambiguous glyph overlaps and newly uncovered pixels
+still require raster/visibility evidence; moving a keyed picture cannot reconstruct pixels hidden in its source.
+YR supplies the native bracket delta and rank/control-group sites; the boxed control-group glyph is below the
+health-bar border, not at the hull's foot. Graphics contains no YR geometry or addresses.
+The bridge resolves the picture's depicted state from a bounded logic-frame history, including interpolated camera
+and positions when publications skip a frame, rather than projecting the newest state onto an older picture.
+Pixels are moved, never invented or
+erased. The picture is drawn again in the same display frame after each HD frame whose shifts changed, uploading only
+the touched rectangles. A picture without a state frame, a shift above 48 engine pixels, a draw-journal replacement and
+`?hd-mark-follow=0` keep every mark where the game drew it. Limits: buildings' marks and other world-anchored overlays
+(placement grid, target lines, waypoints) are not moved, so they still lag a scrolling camera by the same frames; a
+target line starting inside a moving box bends by the shift at the box edge.
+
 ### Step smoothing of thin diagonal marks
 
 Lines and text cannot be matched exactly (building bracket diagonals, target and rally lines, the primary-building

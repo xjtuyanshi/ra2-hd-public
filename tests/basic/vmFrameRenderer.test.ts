@@ -405,6 +405,44 @@ describe('sharp native mark art', () => {
     renderer.destroy();
   });
 
+  it('moves marks and their art by the region shift of the picture\'s own state frame only', () => {
+    const gl = new FakeWebGl();
+    const uploaded: Float32Array[] = [];
+    (gl as unknown as { bufferData(target: number, data: unknown): void }).bufferData = (_target, data) => {
+      if (data instanceof Float32Array) uploaded.push(data);
+    };
+    const canvas = { getContext: () => gl, dataset: {} as Record<string, string> };
+    const renderer = createVmFrameRenderer(canvas as unknown as HTMLCanvasElement);
+    renderer.setMarkArt({ set, atlas: {} as TexImageSource });
+    renderer.setTransparentKey({ rect: { x: 0, y: 0, width: 4, height: 4 }, rgb565: KEY });
+    const frame = { ...picture(), stateFrame: 30 };
+    frame.rgb565![9] = 0x07e0; // a bar pixel below the mark (x 1, y 2)
+    const region = { anchorX: 1, anchorY: 1, left: -1, top: -1, right: 3, bottom: 3, dx: 1, dy: 1 };
+    renderer.setRegionShift({ stateFrame: 30, regions: [region] });
+    renderer.draw(frame, 10, 10);
+    const shifted = gl.uploads.at(-1)?.at(-1) as Uint16Array;
+    expect(shifted[9]).toBe(KEY);
+    expect(shifted[14]).toBe(0x07e0);
+    // The art quad moves one picture pixel right and down: clip x from (1/4*2-1) to (2/4*2-1).
+    expect(uploaded.at(-1)![0]).toBeCloseTo(0);
+    expect(uploaded.at(-1)![1]).toBeCloseTo(0);
+    // The next shift of the same picture uploads only the rectangle the two shifts touched.
+    renderer.setRegionShift({ stateFrame: 30, regions: [{ ...region, dx: 0, dy: 1 }] });
+    renderer.draw(frame, 10, 10);
+    const partial = gl.uploads.at(-1)!;
+    expect(partial.slice(2, 6)).toEqual([0, 0, 4, 4]);
+    expect((partial.at(-1) as Uint16Array)[13]).toBe(0x07e0);
+    expect((partial.at(-1) as Uint16Array)[14]).toBe(KEY);
+    // Another state frame's picture keeps its marks where the game drew them.
+    renderer.draw({ ...picture(), stateFrame: 31 }, 10, 10);
+    expect((gl.uploads.at(-1)?.at(-1) as Uint16Array)[5]).toBe(KEY);
+    expect(uploaded.at(-1)![0]).toBeCloseTo(-0.5);
+    renderer.setRegionShift(null);
+    renderer.draw(frame, 10, 10);
+    expect((gl.uploads.at(-1)?.at(-1) as Uint16Array)[9]).toBe(0x07e0);
+    renderer.destroy();
+  });
+
   it('darkens the mark art with the light at its box corners and re-prepares the picture when the light changes', () => {
     const gl = new FakeWebGl();
     const uploaded: Float32Array[] = [];

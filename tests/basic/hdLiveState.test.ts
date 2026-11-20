@@ -67,6 +67,7 @@ function view(makeFrames = 25): ViewState {
     effectDriver: {},
     hd: { setSceneLighting() {} },
     liveBeams: { update() {} },
+    projectileTrails: { update() {} },
     cellsFromEngine: true,
     root: { add() {}, remove() {} },
     library: {

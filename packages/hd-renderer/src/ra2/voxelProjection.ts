@@ -1,22 +1,29 @@
 import {
   ClampToEdgeWrapping,
   DataTexture,
+  DataArrayTexture,
   FloatType,
   LinearFilter,
   LinearMipmapLinearFilter,
   NearestFilter,
   NoColorSpace,
   RGBAFormat,
+  RedFormat,
   Texture,
+  UnsignedByteType,
   Vector2,
   Vector3,
+  Vector4,
 } from 'three/webgpu';
 import { uniform } from 'three/tsl';
 import { DEFAULT_ATMOSPHERE_NODES, type AtmosphereNodes } from '../atmosphere';
 import { textureSlot } from '../materialSlots';
 import {
+  chargeEmissionLevel,
+  houseToneCoefficients,
   parseVoxelProjectionIndex,
   parseVoxelProjectionManifest,
+  turretChargeVariantCandidates,
   type ProjectionPartManifest,
   type ProjectionPartName,
   type VoxelProjectionManifest,
@@ -34,6 +41,8 @@ export interface VoxelProjectionPart {
   spec: ProjectionPartManifest;
   colour: Texture;
   paint: Texture;
+  shadow?: DataArrayTexture;
+  emission?: Texture;
   /**
    * Frame table, read with texel loads: column k is bake frame k, row 0 its pivot (x, y), row 1 its rect (x, y,
    * width, height), in atlas pixels. PROJECTION_TABLE_FRAMES columns whatever the manifest's frame count.
@@ -48,7 +57,11 @@ export interface VoxelProjectionPart {
 export class VoxelProjectionInputs {
   readonly colour = textureSlot('filtered');
   readonly paint = textureSlot('filtered');
+  readonly shadow = textureSlot(emptyShadow());
+  readonly emission = textureSlot(emptyEmission());
   readonly frameTable = textureSlot(emptyFrameTable());
+  /** Linear RGB tint of `emission` (zeros when the bound part has no active emission mask). */
+  readonly emissionTint = uniform(new Vector3(0, 0, 0));
   /** Rows of the bake's screen Jacobian (atlas pixels per world unit). */
   readonly jacobianX = uniform(new Vector3());
   readonly jacobianY = uniform(new Vector3());
@@ -56,6 +69,18 @@ export class VoxelProjectionInputs {
   readonly atlasSize = uniform(new Vector2(1, 1));
   /** Page exposure (see VoxelProjectionManifest.exposure); 1 for pages stored without headroom. */
   readonly exposure = uniform(1);
+  /** Zero disables discarding, including samples outside a page rect. */
+  readonly cutout = uniform(0);
+  /** 1 for pages with baked form light (VoxelProjectionManifest.shading), which skip the mesh form terms. */
+  readonly baked = uniform(0);
+  /** Per-part paint encoding and OKLab tone; values never specialise the shared shader graph. */
+  readonly toneEnabled = uniform(0);
+  /** OKLab lightness a + b * L**p as (a, b, p) and chroma factor c0 + c1 * L' as (c0, c1). */
+  readonly toneLightness = uniform(new Vector3(0, 1, 1));
+  readonly toneChroma = uniform(new Vector2(1, 0));
+  readonly toneGamma = uniform(1);
+  /** Hue band (centre, half width, shift) in radians and lightness factor; shift 0 and factor 1 = no band. */
+  readonly toneHue = uniform(new Vector4(0, Math.PI / 2, 0, 1));
   /** Bake frames per turn, facing units (of 256) between two frames, and the same step in radians. */
   readonly frameCount = uniform(16);
   readonly facingStep = uniform(16);
@@ -65,11 +90,30 @@ export class VoxelProjectionInputs {
     const { manifest, spec } = part;
     this.colour.value = part.colour;
     this.paint.value = part.paint;
+    this.shadow.value = part.shadow ?? emptyShadow();
+    this.emission.value = part.emission ?? emptyEmission();
     this.frameTable.value = part.frameTable;
+    const emissionTint = part.emission && spec.emission ? spec.emission.tint : [0, 0, 0];
+    (this.emissionTint.value as Vector3).fromArray(emissionTint);
     (this.jacobianX.value as Vector3).fromArray(manifest.jacobian[0]);
     (this.jacobianY.value as Vector3).fromArray(manifest.jacobian[1]);
     (this.atlasSize.value as Vector2).fromArray(spec.size);
     this.exposure.value = manifest.exposure ?? 1;
+    this.cutout.value = manifest.cutout ?? 0;
+    this.baked.value = manifest.shading === 'baked' ? 1 : 0;
+    const tone = manifest.house?.tone;
+    this.toneEnabled.value = tone ? 1 : 0;
+    const coefficients = tone ? houseToneCoefficients(tone) : { lightness: [0, 1, 1], chroma: [1, 0] };
+    (this.toneLightness.value as Vector3).fromArray(coefficients.lightness);
+    (this.toneChroma.value as Vector2).fromArray(coefficients.chroma);
+    this.toneGamma.value = tone?.gamma ?? 1;
+    const hue = tone?.hue ?? [0, 90, 0, 1];
+    (this.toneHue.value as Vector4).set(
+      (hue[0] * Math.PI) / 180,
+      (hue[1] * Math.PI) / 180,
+      (hue[2] * Math.PI) / 180,
+      hue[3],
+    );
     this.frameCount.value = manifest.frames;
     this.facingStep.value = manifest.facingStep;
     this.frameAngle.value = (manifest.facingStep * 2 * Math.PI) / 256;
@@ -128,10 +172,20 @@ export function createVoxelProjectionPart(
   name: ProjectionPartName,
   colour: Texture,
   paint: Texture,
+  shadow?: DataArrayTexture,
+  emission?: Texture,
 ): VoxelProjectionPart {
   const spec = manifest.parts[name];
   if (!spec) throw new Error(`Missing projection part: ${name}`);
-  return { manifest, spec, colour, paint, frameTable: projectionFrameTable(spec) };
+  return {
+    manifest,
+    spec,
+    colour,
+    paint,
+    shadow,
+    ...(emission ? { emission } : {}),
+    frameTable: projectionFrameTable(spec),
+  };
 }
 
 /** Object light level of the XMP29U2 noon bakes (see VoxelProjectionState.levelRef). */
@@ -220,12 +274,89 @@ async function loadAtlas(url: string, size: readonly number[], signal: AbortSign
   return texture;
 }
 
+/** Array binding type is identical for absent and enabled assets; white preserves the old look exactly. */
+let neutralShadow: DataArrayTexture | undefined;
+function emptyShadow(): DataArrayTexture {
+  if (!neutralShadow) neutralShadow = shadowTexture(new Uint8Array(8).fill(255), 1, 1);
+  return neutralShadow;
+}
+
+let neutralEmission: DataTexture | undefined;
+function emptyEmission(): DataTexture {
+  if (!neutralEmission) {
+    neutralEmission = new DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1, RGBAFormat, UnsignedByteType);
+    neutralEmission.colorSpace = NoColorSpace;
+    neutralEmission.flipY = false;
+    neutralEmission.wrapS = neutralEmission.wrapT = ClampToEdgeWrapping;
+    neutralEmission.magFilter = LinearFilter;
+    neutralEmission.minFilter = LinearFilter;
+    neutralEmission.generateMipmaps = false;
+    neutralEmission.needsUpdate = true;
+  }
+  return neutralEmission;
+}
+
+function shadowTexture(data: Uint8Array, width: number, height: number): DataArrayTexture {
+  const texture = new DataArrayTexture(data, width, height, 8);
+  texture.format = RedFormat;
+  texture.colorSpace = NoColorSpace;
+  texture.flipY = false;
+  texture.wrapS = texture.wrapT = ClampToEdgeWrapping;
+  texture.magFilter = LinearFilter;
+  texture.minFilter = LinearMipmapLinearFilter;
+  texture.generateMipmaps = true;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+/** Decode atomically, retaining CPU pixels for context reuploads and releasing every temporary bitmap. */
+async function loadShadow(
+  directory: string,
+  size: readonly [number, number],
+  layers: readonly string[],
+  signal: AbortSignal,
+): Promise<DataArrayTexture> {
+  const results = await Promise.allSettled(
+    layers.map(async (file) => {
+      const response = await fetch(directory + file, { signal });
+      if (!response.ok) throw new Error(`${file}: HTTP ${response.status}`);
+      return createImageBitmap(await response.blob(), {
+        colorSpaceConversion: 'none',
+        premultiplyAlpha: 'none',
+        imageOrientation: 'none',
+      });
+    }),
+  );
+  const bitmaps = results.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []));
+  try {
+    const failure = results.find((result) => result.status === 'rejected');
+    if (failure) throw failure.reason;
+    if (signal.aborted || bitmaps.some((bitmap) => bitmap.width !== size[0] || bitmap.height !== size[1]))
+      throw new Error('cancelled or shadow atlas dimensions differ from manifest');
+    const [width, height] = size;
+    const canvas = new OffscreenCanvas(width, height);
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    if (!context) throw new Error('Cannot decode projection shadow pixels');
+    const data = new Uint8Array(width * height * 8);
+    bitmaps.forEach((bitmap, layer) => {
+      context.clearRect(0, 0, width, height);
+      context.drawImage(bitmap, 0, 0);
+      const rgba = context.getImageData(0, 0, width, height).data;
+      for (let pixel = 0; pixel < width * height; pixel++) data[layer * width * height + pixel] = rgba[pixel * 4]!;
+    });
+    return shadowTexture(data, width, height);
+  } finally {
+    for (const bitmap of bitmaps) bitmap.close();
+  }
+}
+
 /** Lazy, shared per-context assets. Failed/absent types settle once and preserve the caller's current material. */
 export class VoxelProjectionLibrary {
   private readonly abort = new AbortController();
   private readonly warnings = new Set<string>();
   private readonly pending = new Map<string, Promise<VoxelProjectionAsset | null>>();
   private readonly loaded = new Map<string, VoxelProjectionAsset>();
+  private readonly settled = new Set<string>();
   private readonly textures = new Set<Texture>();
   private disposed = false;
   private readonly index: Promise<Record<string, string> | null>;
@@ -271,6 +402,41 @@ export class VoxelProjectionLibrary {
     return !!variant && !!this.loaded.get(type)?.variants?.has(variant);
   }
 
+  /** Whether `type` has loaded its base projection asset. */
+  hasType(type: string): boolean {
+    return !this.disposed && this.loaded.has(type);
+  }
+
+  /** Whether `type` was already requested and settled as absent or failed (never true while still loading). */
+  settledAbsent(type: string): boolean {
+    return this.disposed || (this.settled.has(type) && !this.loaded.has(type));
+  }
+
+  /** Resolved baked turret variant (`charge-N` or `turret-N`) for `turretIndex`, or `''` when absent. */
+  turretVariant(type: string, turretIndex: number | undefined): string {
+    const asset = this.loaded.get(type);
+    const declared = asset?.manifest.parts.turret?.variants;
+    if (!asset || !declared) return '';
+    for (const candidate of turretChargeVariantCandidates(turretIndex)) {
+      if (Object.hasOwn(declared, candidate) && asset.variants?.has(candidate)) return candidate;
+    }
+    return '';
+  }
+
+  /** Interim shader emission intensity for `turretIndex`; `0` when a baked turret variant overrides it or absent. */
+  turretEmissionLevel(type: string, turretIndex: number | undefined, activeVariant = ''): number {
+    const asset = this.loaded.get(type);
+    const turret = asset?.parts.turret;
+    if (!asset || !turret?.emission) return 0;
+    if (
+      activeVariant &&
+      Object.hasOwn(asset.manifest.parts.turret?.variants ?? {}, activeVariant) &&
+      asset.variants?.has(activeVariant)
+    )
+      return 0;
+    return chargeEmissionLevel(turret.spec.emission, turretIndex);
+  }
+
   async loadType(
     type: string,
     required: readonly ProjectionPartName[] = ['body'],
@@ -300,25 +466,49 @@ export class VoxelProjectionLibrary {
       const directory = `${this.base}/${file.slice(0, file.lastIndexOf('/') + 1)}`;
       const names = Object.keys(manifest.parts) as ProjectionPartName[];
       // Wait for every in-flight texture, including failures, before publishing or cleaning up a partial load.
-      const results = await Promise.allSettled(
-        names.flatMap((name) => {
-          const part = manifest.parts[name]!;
-          return [
-            loadAtlas(directory + part.colour, part.size, this.abort.signal),
-            loadAtlas(directory + part.paint, part.size, this.abort.signal),
-          ];
-        }),
-      );
+      const requests = names.map((name) => {
+        const part = manifest.parts[name]!;
+        return {
+          name,
+          colour: loadAtlas(directory + part.colour, part.size, this.abort.signal),
+          paint: loadAtlas(directory + part.paint, part.size, this.abort.signal),
+          shadow: part.shadow ? loadShadow(directory, part.size, part.shadow.layers, this.abort.signal) : undefined,
+          emission: part.emission ? loadAtlas(directory + part.emission.mask, part.size, this.abort.signal) : undefined,
+        };
+      });
+      const [results, emissionResults] = await Promise.all([
+        Promise.allSettled(requests.flatMap((r) => [r.colour, r.paint, ...(r.shadow ? [r.shadow] : [])])),
+        Promise.allSettled(requests.map((r) => r.emission ?? Promise.resolve(undefined))),
+      ]);
       const textures = results.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []));
+      const emissionTextures = emissionResults.map((result) =>
+        result.status === 'fulfilled' ? result.value : undefined,
+      );
       const failure = results.find((result) => result.status === 'rejected');
       if (failure || this.disposed) {
         for (const texture of textures) texture.dispose();
+        for (const texture of emissionTextures) texture?.dispose();
         if (failure) throw failure.reason;
         return null;
       }
       const parts: VoxelProjectionAsset['parts'] = {};
-      names.forEach((name, i) => {
-        parts[name] = createVoxelProjectionPart(manifest, name, textures[i * 2]!, textures[i * 2 + 1]!);
+      let offset = 0;
+      requests.forEach((request, index) => {
+        const emissionResult = emissionResults[index]!;
+        if (emissionResult.status === 'rejected') {
+          const mask = manifest.parts[request.name]?.emission?.mask ?? 'emission';
+          this.warn(`${type}@${request.name}-emission`, `${mask}: ${String(emissionResult.reason)}`);
+        }
+        const emission = emissionTextures[index];
+        if (emission) this.textures.add(emission);
+        parts[request.name] = createVoxelProjectionPart(
+          manifest,
+          request.name,
+          textures[offset++]!,
+          textures[offset++]!,
+          request.shadow ? (textures[offset++] as DataArrayTexture) : undefined,
+          emission,
+        );
       });
       for (const texture of textures) this.textures.add(texture);
       for (const part of Object.values(parts)) this.textures.add(part.frameTable);
@@ -331,6 +521,8 @@ export class VoxelProjectionLibrary {
     } catch (error) {
       this.warn(type, error);
       return null;
+    } finally {
+      this.settled.add(type);
     }
   }
 
@@ -344,14 +536,46 @@ export class VoxelProjectionLibrary {
     directory: string,
     base: VoxelProjectionAsset,
   ): Promise<Map<string, VoxelProjectionAsset>> {
-    const wanted: { variant: string; name: ProjectionPartName; file: string }[] = [];
-    for (const name of Object.keys(base.parts) as ProjectionPartName[])
-      for (const [variant, file] of Object.entries(base.manifest.parts[name]?.variants ?? {}))
-        wanted.push({ variant, name, file });
+    const wanted: {
+      variant: string;
+      name: ProjectionPartName;
+      file: string;
+      paintFile?: string;
+      shadowLayers?: string[];
+    }[] = [];
+    for (const name of Object.keys(base.parts) as ProjectionPartName[]) {
+      const spec = base.manifest.parts[name];
+      for (const [variant, file] of Object.entries(spec?.variants ?? {})) {
+        wanted.push({
+          variant,
+          name,
+          file,
+          paintFile: spec?.variantPaint?.[variant],
+          shadowLayers: spec?.variantShadows?.[variant],
+        });
+      }
+    }
     const variants = new Map<string, VoxelProjectionAsset>();
     if (!wanted.length) return variants;
     const results = await Promise.allSettled(
-      wanted.map(({ name, file }) => loadAtlas(directory + file, base.manifest.parts[name]!.size, this.abort.signal)),
+      wanted.map(async ({ name, file, paintFile, shadowLayers }) => {
+        const size = base.manifest.parts[name]!.size;
+        const settled = await Promise.allSettled([
+          loadAtlas(directory + file, size, this.abort.signal),
+          paintFile ? loadAtlas(directory + paintFile, size, this.abort.signal) : Promise.resolve(undefined),
+          shadowLayers ? loadShadow(directory, size, shadowLayers, this.abort.signal) : Promise.resolve(undefined),
+        ]);
+        const failure = settled.find((item) => item.status === 'rejected');
+        if (failure) {
+          for (const item of settled) if (item.status === 'fulfilled') item.value?.dispose();
+          throw failure.reason;
+        }
+        return {
+          colour: (settled[0] as PromiseFulfilledResult<Texture>).value,
+          paint: (settled[1] as PromiseFulfilledResult<Texture | undefined>).value,
+          shadow: (settled[2] as PromiseFulfilledResult<DataArrayTexture | undefined>).value,
+        };
+      }),
     );
     results.forEach((result, i) => {
       const { variant, name, file } = wanted[i]!;
@@ -359,15 +583,26 @@ export class VoxelProjectionLibrary {
         this.warn(`${type}@${variant}`, `${file}: ${String(result.reason)}`);
         return;
       }
+      const { colour, paint, shadow } = result.value;
       if (this.disposed) {
-        result.value.dispose();
+        colour.dispose();
+        paint?.dispose();
+        shadow?.dispose();
         return;
       }
-      this.textures.add(result.value);
+      this.textures.add(colour);
+      if (paint) this.textures.add(paint);
+      if (shadow) this.textures.add(shadow);
       let asset = variants.get(variant);
       if (!asset) variants.set(variant, (asset = { manifest: base.manifest, parts: { ...base.parts } }));
-      // Same frames and paint page: only the colour page differs, so the frame table is the base part's own.
-      asset.parts[name] = { ...base.parts[name]!, colour: result.value };
+      // Same frames: the frame table is the base part's own; baked variants carry their own glow so interim emission is omitted.
+      asset.parts[name] = {
+        ...base.parts[name]!,
+        colour,
+        ...(paint ? { paint } : {}),
+        ...(shadow ? { shadow } : {}),
+        emission: undefined,
+      };
     });
     return variants;
   }
@@ -379,6 +614,7 @@ export class VoxelProjectionLibrary {
     for (const texture of this.textures) texture.dispose();
     this.textures.clear();
     this.loaded.clear();
+    this.settled.clear();
     this.pending.clear();
   }
 }

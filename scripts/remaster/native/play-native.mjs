@@ -67,7 +67,8 @@ requires that user click for fullscreen.
 launch only (off by default). Stop with Ctrl-C and launch without it to turn them off.
 --hd-option key=value adds one experimental HD page option for this launch only, e.g.
 --hd-option hd-sprite=1 for a look pilot and its tuning panel. Keys must start with
-hd- and cannot replace the shared play look; repeat it for several options.
+hd- and cannot replace the shared play look, except hd-fx=faithful to select native-art
+effects for this launch; repeat it for several options. Unspecified defaults stay unchanged.
 --owner keeps the terminal to short Chinese progress lines: Wine, build and page
 output go to the run folder, the tokened page address is written to play-url.txt
 there instead of the terminal, and the game runs with WINEDEBUG=-all unless
@@ -662,12 +663,12 @@ export async function runLauncher(arguments_, environment = process.env) {
     else if (argument === '--hd-marks') hdMarks = true;
     else if (argument === '--hd-option') {
       const match = /^(hd-[a-z0-9-]+)=([A-Za-z0-9._-]+)$/.exec(arguments_[++index] ?? '');
-      // Pilot flags only: the shared look in HD_PLAY_OPTIONS stays the owner's approved default.
-      if (!match || Object.hasOwn(HD_PLAY_OPTIONS, match[1]))
+      // Only the explicit native-art calibration may override a shared look key.
+      const faithfulEffects = match?.[1] === 'hd-fx' && match[2] === 'faithful';
+      if (!match || (Object.hasOwn(HD_PLAY_OPTIONS, match[1]) && !faithfulEffects))
         throw new Error('--hd-option 请写成 hd-名称=值（例如 hd-sprite=1），且不能改动默认画面设置。');
       hdOptions[match[1]] = match[2];
-    }
-    else if (argument === '--size') requestedSize = parseNativeSize(arguments_[++index]);
+    } else if (argument === '--size') requestedSize = parseNativeSize(arguments_[++index]);
     else if (argument === '--view') {
       requestedView = arguments_[++index];
       if (!['classic', 'moderate', 'wide'].includes(requestedView))

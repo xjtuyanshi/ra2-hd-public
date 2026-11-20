@@ -300,6 +300,7 @@ function presentation(withLibrary = true, airless?: boolean) {
     },
     effectDriver: { frame: vi.fn(), skyFlash: () => 0, unknownTypes: new Set(), logicFps: 30 },
     volumetricBlasts: new VolumetricBlastLayer({ light: cellLayer.light, sunDirection: cellLayer.toCamera }),
+    projectileTrails: { update: vi.fn(), dispose: vi.fn() },
     liveBeams: { update: vi.fn(), displayScale: { value: 1 }, dispose: vi.fn() },
     effectStats: { drawn: 0, missing: 0 },
     cellsFromEngine: false,

@@ -14,7 +14,11 @@ import { le32 } from './bytes';
  *   return. The caller's return address is swapped for a shared trampoline and kept on a private return stack, so the
  *   stub needs no knowledge of the function's arguments or calling convention.
  * - `blit`: return at once only while the suppression depth is non-zero, i.e. while called (directly or indirectly) from
- *   inside a suppressed function. Used on low-level drawing primitives.
+ *   inside a suppressed function. Used on low-level drawing primitives. With a `record` spec the primitive also keeps
+ *   a bounded journal of its arguments while called from inside a `scope` (below): see `GateRecordSpec`.
+ * - `scope`: run the original with the high half of the depth word raised. It suppresses nothing by itself; only
+ *   `blit` gates that carry a `record` spec react, and each of them draws natively again whenever its record switch is
+ *   off, the shape filter does not match or the call is outside every scope.
  *
  * Switches can be written in two ways (`writeGateSwitches`): directly into the live bitmap the stubs test, or into a
  * pending bitmap that guest code copies into the live one at a point the game module chooses (`emitLatchSwitches`),
@@ -46,7 +50,28 @@ export type GateAction =
   | { readonly kind: 'skip'; readonly returnBytes: number; readonly returnValue?: number }
   | { readonly kind: 'suppress' }
   | { readonly kind: 'unsuppress' }
-  | { readonly kind: 'blit'; readonly returnBytes: number; readonly returnValue?: number };
+  | { readonly kind: 'scope' }
+  | {
+      readonly kind: 'blit';
+      readonly returnBytes: number;
+      readonly returnValue?: number;
+      readonly record?: GateRecordSpec;
+    };
+
+/**
+ * Journal of one drawing primitive's arguments. Each record is `GATE_JOURNAL.recordBytes` long: gate id, `ecx`, `edx`,
+ * the first `args` stack dwords (the dword after the return address first), then up to two blocks copied from
+ * pointer arguments (`deref`: stack dword index, size in dwords <= 4, slot 0 at +68 and slot 1 at +84), because those
+ * pointers usually target caller stack temporaries that are gone when the host reads. A null or implausible pointer
+ * leaves its block zero. `shapeFilter` records only calls whose stack argument equals the dword at a game global
+ * (for example one SHP); every other call is drawn natively.
+ */
+export interface GateRecordSpec {
+  readonly id: number;
+  readonly args: number;
+  readonly deref?: readonly { readonly arg: number; readonly dwords: number; readonly slot: 0 | 1 }[];
+  readonly shapeFilter?: { readonly arg: number; readonly address: number };
+}
 
 export interface GateSpec {
   /** Unique name; also the name of the switch that enables this gate. */
@@ -77,6 +102,31 @@ export const GATE_DATA = {
   size: 0x1000,
 } as const;
 export const GATE_MAGIC = 0x4554_4147; // 'GATE'
+
+/** Depth word: the low half counts suppressed calls, the high half counts `scope` calls. */
+export const GATE_DEPTH_SUPPRESS_MASK = 0xffff;
+export const GATE_DEPTH_SCOPE = 0x10000;
+
+/**
+ * Argument journal block (guest memory the game module reserves, 4 KiB aligned): a 64-byte header, then fixed-size
+ * records. `writePointer` is the next record address and is reset by `emitJournalFlip` at a frame boundary, which
+ * also advances `stamp`. A full journal counts `overflow` and drops further records of that frame.
+ */
+export const GATE_JOURNAL = {
+  magic: 0x00,
+  version: 0x04,
+  recordBytes: 0x08,
+  capacity: 0x0c,
+  stamp: 0x10,
+  overflow: 0x14,
+  writePointer: 0x20,
+  limit: 0x24,
+  records: 0x40,
+  recordSize: 128,
+  maxArgs: 14,
+  derefOffsets: [68, 84] as readonly number[],
+} as const;
+export const GATE_JOURNAL_MAGIC = 0x4c4e_524a; // 'JRNL'
 export const MAX_GATE_SWITCHES = 256;
 const MAX_GATES = (GATE_DATA.returnStack - GATE_DATA.counters) / 4;
 
@@ -150,6 +200,13 @@ export class GateAssembler {
   jae(target: Operand): this {
     return this.jcc(3, target);
   }
+  jb(target: Operand): this {
+    return this.jcc(2, target);
+  }
+  /** Unsigned above. */
+  ja(target: Operand): this {
+    return this.jcc(7, target);
+  }
   /** bt dword [address], bit (CF = bit). */
   btMem(address: number, bit: number): this {
     return this.raw(0x0f, 0xba, 0x25)
@@ -176,6 +233,18 @@ export class GateAssembler {
   }
   incMem(address: number): this {
     return this.raw(0xff, 0x05).u32(address);
+  }
+  /** test dword [address], imm32. */
+  testMemImm(address: number, value: number): this {
+    return this.raw(0xf7, 0x05).u32(address).u32(value);
+  }
+  /** mov eax, [esp + offset] (offset 0..127). */
+  movEaxEsp(offset: number): this {
+    return this.raw(0x8b, 0x44, 0x24, offset & 0x7f);
+  }
+  /** cmp eax, [address]. */
+  cmpEaxMem(address: number): this {
+    return this.raw(0x3b, 0x05).u32(address);
   }
   movMemImm(address: number, value: number): this {
     return this.raw(0xc7, 0x05).u32(address).u32(value);
@@ -256,6 +325,8 @@ export interface GuestGateOptions {
   readonly thread?:
     | { readonly currentAddress: number; readonly owner: number; readonly fsOffset?: never }
     | { readonly fsOffset: number; readonly owner: number; readonly currentAddress?: never };
+  /** Argument journal block for `record` gates; its header is written by `install`. */
+  readonly journal?: { readonly address: number; readonly size: number };
 }
 
 /**
@@ -342,6 +413,65 @@ export class GuestGateBuilder {
     asm.raw(0x58); // pop eax
   }
 
+  /**
+   * Append one journal record (see GateRecordSpec). Runs at the entry of a drawing primitive, so it may use eax, ecx
+   * and edx (the callee may clobber them) after saving the incoming ecx/edx into the record; ebx, esi and edi are
+   * preserved. The caller's stack arguments start at [esp + 16] after the three pushes.
+   */
+  private emitRecord(index: number, spec: GateRecordSpec): void {
+    const journal = this.options.journal;
+    if (!journal) throw new Error('record gates need a journal block');
+    if (!Number.isInteger(spec.args) || spec.args < 0 || spec.args > GATE_JOURNAL.maxArgs)
+      throw new Error('bad record argument count');
+    const { asm } = this;
+    const at = (offset: number) => journal.address + offset;
+    const overflow = `gate:${index}:journal-full`,
+      done = `gate:${index}:journal-done`;
+    asm.raw(0x56, 0x57, 0x53); // push esi; push edi; push ebx
+    asm.movEaxMem(at(GATE_JOURNAL.writePointer));
+    asm.cmpEaxMem(at(GATE_JOURNAL.limit)).ja(overflow);
+    asm.raw(0x8d, 0x98).u32(GATE_JOURNAL.recordSize); // lea ebx, [eax + recordSize]
+    asm.raw(0x89, 0x1d).u32(at(GATE_JOURNAL.writePointer)); // mov [writePointer], ebx
+    asm.raw(0x89, 0xc7); // mov edi, eax
+    asm.raw(0xc7, 0x07).u32(spec.id); // mov dword [edi], id
+    asm.raw(0x89, 0x4f, 0x04); // mov [edi + 4], ecx
+    asm.raw(0x89, 0x57, 0x08); // mov [edi + 8], edx
+    if (spec.args) {
+      asm.raw(0x8d, 0x74, 0x24, 0x10); // lea esi, [esp + 16]
+      asm.raw(0x83, 0xc7, 0x0c); // add edi, 12
+      asm.raw(0xb9).u32(spec.args).raw(0xf3, 0xa5); // mov ecx, args; rep movsd
+    }
+    (spec.deref ?? []).forEach((block, i) => {
+      if (!Number.isInteger(block.dwords) || block.dwords < 1 || block.dwords > 4 || block.arg >= spec.args)
+        throw new Error('bad record block');
+      const skip = `gate:${index}:deref:${i}`;
+      asm.raw(0x8b, 0x74, 0x24, (16 + 4 * block.arg) & 0x7f); // mov esi, [esp + 16 + 4 * arg]
+      asm.raw(0x81, 0xfe).u32(0x10000).jb(skip); // cmp esi, 0x10000; jb skip (null / implausible)
+      asm.raw(0x8d, 0xb8).u32(GATE_JOURNAL.derefOffsets[block.slot]!); // lea edi, [eax + offset]
+      asm.raw(0xb9).u32(block.dwords).raw(0xf3, 0xa5);
+      asm.label(skip);
+    });
+    asm.jmp(done);
+    asm.label(overflow);
+    asm.incMem(at(GATE_JOURNAL.overflow));
+    asm.label(done);
+    asm.raw(0x5b, 0x5f, 0x5e); // pop ebx; pop edi; pop esi
+  }
+
+  /**
+   * Start a new journal frame: advance the stamp, clear the overflow count and rewind the write pointer. Clobbers eax
+   * only. The game module places it at a frame boundary on the drawing thread.
+   */
+  emitJournalFlip(): void {
+    const journal = this.options.journal;
+    if (!journal) return;
+    const { asm } = this;
+    const at = (offset: number) => journal.address + offset;
+    asm.movEaxMem(at(GATE_JOURNAL.stamp)).raw(0x40).movMemEax(at(GATE_JOURNAL.stamp)); // inc eax
+    asm.movMemImm(at(GATE_JOURNAL.overflow), 0);
+    asm.raw(0xb8).u32(at(GATE_JOURNAL.records)).movMemEax(at(GATE_JOURNAL.writePointer));
+  }
+
   /** Queue a verified byte replacement owned by the game module (for sites the three attachment kinds cannot express). */
   patch(name: string, address: number, original: readonly number[], replacement: readonly number[]): void {
     if (replacement.length !== original.length) throw new Error(`${name}: patch length differs from original`);
@@ -362,7 +492,8 @@ export class GuestGateBuilder {
     const on = `gate:${index}:on`;
     const { action } = spec;
     if (action.kind === 'blit') {
-      asm.cmpMemImm8(this.depthAddress, 0).je(cont);
+      if (action.record) asm.cmpMemImm8(this.depthAddress, 0).je(cont);
+      else asm.testMemImm(this.depthAddress, GATE_DEPTH_SUPPRESS_MASK).je(cont);
     }
     const own = this.switchWord(spec.name);
     if (spec.alternate) {
@@ -377,6 +508,22 @@ export class GuestGateBuilder {
     }
     asm.label(on);
     this.emitOwnerThreadCheck(cont);
+    if (action.kind === 'blit' && action.record) {
+      const plain = `gate:${index}:plain`;
+      asm.testMemImm(this.depthAddress, GATE_DEPTH_SUPPRESS_MASK).jne(plain);
+      const recording = this.switchWord('overlay:record');
+      asm.btMem(recording.address, recording.bit).jnc(cont);
+      const filter = action.record.shapeFilter;
+      if (filter)
+        asm
+          .movEaxEsp(4 + 4 * filter.arg)
+          .cmpEaxMem(filter.address)
+          .jne(cont);
+      asm.incMem(counter);
+      this.emitRecord(index, action.record);
+      asm.movEaxImm(action.returnValue ?? 0).ret(action.returnBytes);
+      asm.label(plain);
+    }
     asm.incMem(counter);
     if (action.kind === 'skip' || action.kind === 'blit') {
       asm.movEaxImm(action.returnValue ?? 0).ret(action.returnBytes);
@@ -395,6 +542,7 @@ export class GuestGateBuilder {
       asm.movMemEax(stack);
       asm.raw(0xc7, 0x44, 0x24, 0x08).abs32(this.post); // mov dword [esp+8], post
       if (action.kind === 'suppress') asm.incMem(this.depthAddress);
+      else if (action.kind === 'scope') asm.raw(0x81, 0x05).u32(this.depthAddress).u32(GATE_DEPTH_SCOPE);
       else asm.movMemImm(this.depthAddress, 0);
       asm.label(full);
       asm.raw(0x59, 0x58); // pop ecx; pop eax
@@ -420,6 +568,23 @@ export class GuestGateBuilder {
     view.setUint32(GATE_DATA.returnStackPointer, this.data + GATE_DATA.returnStack, true);
     this.memory.write_memory(page, this.data);
     this.memory.write_memory(code, this.code);
+    const journal = this.options.journal;
+    if (journal) {
+      const header = new Uint8Array(GATE_JOURNAL.records);
+      const view = new DataView(header.buffer);
+      const capacity = Math.floor((journal.size - GATE_JOURNAL.records) / GATE_JOURNAL.recordSize);
+      view.setUint32(GATE_JOURNAL.magic, GATE_JOURNAL_MAGIC, true);
+      view.setUint32(GATE_JOURNAL.version, 1, true);
+      view.setUint32(GATE_JOURNAL.recordBytes, GATE_JOURNAL.recordSize, true);
+      view.setUint32(GATE_JOURNAL.capacity, capacity, true);
+      view.setUint32(GATE_JOURNAL.writePointer, journal.address + GATE_JOURNAL.records, true);
+      view.setUint32(
+        GATE_JOURNAL.limit,
+        journal.address + GATE_JOURNAL.records + (capacity - 1) * GATE_JOURNAL.recordSize,
+        true,
+      );
+      this.memory.write_memory(header, journal.address);
+    }
     // Patch sites last: until then nothing reaches the stubs.
     for (const patch of this.patches) this.memory.write_memory(new Uint8Array(patch.replacement), patch.address);
     return {

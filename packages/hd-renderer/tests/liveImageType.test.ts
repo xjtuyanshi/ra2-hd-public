@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { Group } from 'three/webgpu';
+import { Group, Vector3 } from 'three/webgpu';
 import type { LibraryType } from '../../ra2-assets/src/library';
-import type { VoxelModel } from '../../ra2-assets/src/manifest';
+import type { SpriteEntry, SpriteFrame, VoxelModel } from '../../ra2-assets/src/manifest';
 import { LiveView, type LiveObject } from '../src/live/liveView';
+import { LEVEL_HEIGHT } from '../src/world';
 
 interface TestVisual {
   type: string;
@@ -17,6 +18,7 @@ interface TestVisual {
   lastMoveFrame?: number;
   firedFrame?: number;
   deadFrame?: number;
+  motion?: unknown;
 }
 
 /** Exercise the real visual selection/cache methods with GPU construction replaced by a scene group. */
@@ -37,6 +39,7 @@ function visualView() {
   const failed = new Set<string>();
   const state = {
     library: {
+      library: { terrains: {} as Record<string, { sprite: string }>, sprites: {} as Record<string, SpriteEntry> },
       type: vi.fn((id: string) => types.get(id)),
       voxel: vi.fn((id: string) => models.get(id) ?? null),
       voxelType: vi.fn((voxel: string) => [...types].find(([, type]) => type.voxel === voxel)?.[0]),
@@ -44,7 +47,7 @@ function visualView() {
     },
     cache: {
       voxels: new Map<string, VoxelModel>(),
-      manifest: { sprites: {} as Record<string, { frames: unknown[] }> },
+      manifest: { sprites: {} as Record<string, SpriteEntry> },
       paletteRow: new Map([
         ['lib:unit@house0', 0],
         ['lib:unit@house1', 1],
@@ -68,10 +71,28 @@ function visualView() {
     libraryPaletteKeys: new Map<string, string>(),
     warnedTypes: new Set<string>(),
     options: {},
+    spritePool: {
+      anchor: () => new Vector3(),
+      take: (anchor: Vector3, frame: SpriteFrame, palette: string, push: number, shadow: boolean, flat?: boolean) => ({
+        anchor,
+        frame,
+        palette,
+        push,
+        shadow,
+        flat,
+      }),
+    },
+    aheadPages: new Set<number>(),
   };
   const view = Object.assign(Object.create(LiveView.prototype), state) as {
     visualFor(object: LiveObject, colorIndex: number, frame: number): TestVisual;
     buildVisual(object: LiveObject, paletteKey: string, firstFrame: number): TestVisual;
+    terrainDisguiseSprites(
+      object: LiveObject,
+      pose: LiveObject,
+      visual: TestVisual,
+      batch: Map<string, unknown[]>,
+    ): void;
   };
   const object: LiveObject = {
     id: 1,
@@ -90,6 +111,98 @@ function visualView() {
 }
 
 describe('live engine-selected draw images', () => {
+  it('switches a native terrain disguise on the publication frame without changing identity or presentation motion', () => {
+    const h = visualView();
+    const motion = { shown: { x: 260, y: 515, z: 0 } };
+    h.object.disguise = { kind: 'terrain', type: 'TREE03', active: false };
+    const body = h.view.visualFor(h.object, 0, 10);
+    Object.assign(body, { motion, lastMoveFrame: 7, firedFrame: 8 });
+    h.object.disguise.active = true;
+    const tree = h.view.visualFor(h.object, 0, 11);
+    expect(tree).toMatchObject({ type: 'tree:TREE03', mode: 'terrain-sprite', firstFrame: 10 });
+    expect(tree.motion).toBe(motion);
+    expect(body.root.parent).toBeNull();
+    expect(h.state.voxelUnits.dispose).toHaveBeenCalledWith(body);
+    h.object.disguise.active = false; // Movement/firing or native controlled-owner blink.
+    const restored = h.view.visualFor(h.object, 0, 12);
+    expect(restored).toMatchObject({ type: 'HARV', mode: 'voxel', lastMoveFrame: 7, firedFrame: 8 });
+    expect(restored.motion).toBe(motion);
+    expect(tree.root.parent).toBeNull();
+    expect(h.object).toMatchObject({ uid: 1, type: 'HARV', owner: 0 });
+  });
+
+  it.each([
+    ['TREE03', 'iso', 'full', true],
+    ['TIBTRE01', 'unit', 'none', true],
+    ['ROCK01', 'iso', 'full', false],
+  ] as const)('renders disguise %s like the corresponding HD terrain class', (type, palette, lighting, windSway) => {
+    const h = visualView();
+    const frame: SpriteFrame = { rect: [0, 0, 33, 78], offset: [-16, -76] };
+    const shadow: SpriteFrame = { rect: [40, 0, 74, 36], offset: [2, -34] };
+    h.state.cache.manifest.sprites[`tree:${type}`] = {
+      palette,
+      remap: false,
+      canvas: [155, 155],
+      frames: [frame],
+      shadows: [shadow],
+    };
+    h.object.disguise = { kind: 'terrain', type, active: true };
+    const tree = h.view.visualFor(h.object, 0, 11);
+    const batch = new Map<string, unknown[]>();
+    h.view.terrainDisguiseSprites(h.object, { ...h.object, x: 384, y: 640, z: 104 }, tree, batch);
+    expect(batch.get('map')).toEqual([
+      expect.objectContaining({ frame: shadow, palette, shadow: true, flat: true, terrainShadow: true }),
+      expect.objectContaining({
+        frame,
+        palette,
+        shadow: false,
+        houseConverter: false,
+        lighting,
+        windSway,
+      }),
+    ]);
+    const cards = batch.get('map') as { anchor: Vector3 }[];
+    expect(cards[0]!.anchor.toArray()).toEqual([1.5, LEVEL_HEIGHT, 2.5]);
+    expect(cards[1]!.anchor.toArray()).toEqual(cards[0]!.anchor.toArray());
+    expect(h.state.voxelUnits.build).not.toHaveBeenCalled();
+  });
+  it.each(['V3ROCKET', 'DMISL', 'CMISL'])(
+    'house-remaps voxel aircraft %s even when its art records Remapable=no',
+    (type) => {
+      const h = visualView();
+      const model: VoxelModel = { id: type, palette: 'unit', normalsMode: 4, parts: [] };
+      h.types.set(type, {
+        kind: 'aircraft',
+        image: type,
+        voxel: type,
+        drawOffset: [0, 0],
+        lighting: 'ambient',
+        remap: false,
+      });
+      h.models.set(type, model);
+      Object.assign(h.object, { type, kind: 'aircraft' });
+      const first = h.view.visualFor(h.object, 0, 10);
+      expect(h.state.voxelUnits.build).toHaveBeenLastCalledWith(
+        model,
+        'lib:unit@house0',
+        `${type}@lib:unit@house0`,
+        '',
+      );
+      h.object.owner = 1;
+      const second = h.view.visualFor(h.object, 1, 11);
+      expect(second).not.toBe(first);
+      expect(h.state.voxelUnits.build).toHaveBeenLastCalledWith(
+        model,
+        'lib:unit@house1',
+        `${type}@lib:unit@house1`,
+        '',
+      );
+      // Missing owner data keeps the base palette rather than borrowing another house's cached geometry.
+      h.view.buildVisual(h.object, '', 12);
+      expect(h.state.voxelUnits.build).toHaveBeenLastCalledWith(model, 'lib:unit', `${type}@lib:unit`, '');
+    },
+  );
+
   it.each([
     ['HARV', 'HORV'],
     ['CMIN', 'CMON'],
@@ -287,5 +400,139 @@ describe('live engine-selected draw images', () => {
       mode: 'map-sprite',
       sprite: 'building:HORV',
     });
+  });
+
+  it('switches V3 and DRED to their spawn-away empty rack on the unprojected/original-art path, leaving BSUB intact', () => {
+    const h = visualView();
+    for (const [id, wo] of [
+      ['V3', 'V3WO'],
+      ['DRED', 'DREDWO'],
+    ] as const) {
+      h.types.set(id, {
+        kind: 'vehicle',
+        image: id,
+        voxel: id,
+        spawnAwayVoxel: wo,
+        drawOffset: [0, 0],
+        lighting: 'ambient',
+        remap: true,
+      });
+      h.models.set(id, { id, palette: 'unit', normalsMode: 4, parts: [] });
+      h.models.set(wo, { id: wo, palette: 'unit', normalsMode: 4, parts: [] });
+    }
+    h.types.set('BSUB', {
+      kind: 'vehicle',
+      image: 'BSUB',
+      voxel: 'BSUB',
+      drawOffset: [0, 0],
+      lighting: 'ambient',
+      remap: true,
+    });
+    h.models.set('BSUB', { id: 'BSUB', palette: 'unit', normalsMode: 4, parts: [] });
+
+    Object.assign(h.object, { type: 'V3', spawnAway: false });
+    const docked = h.view.visualFor(h.object, 0, 10);
+    expect(h.state.voxelUnits.build).toHaveBeenLastCalledWith(
+      h.models.get('V3'),
+      'lib:unit@house0',
+      'V3@lib:unit@house0',
+      '',
+    );
+    // Subsequent docked frame warms V3WO ahead of launch.
+    expect(h.view.visualFor(h.object, 0, 11)).toBe(docked);
+    expect(h.state.voxelUnits.prepare).toHaveBeenLastCalledWith(
+      h.models.get('V3WO'),
+      'lib:unit@house0',
+      'V3WO@lib:unit@house0',
+    );
+    expect(docked.alternateWarm).toBe(true);
+
+    // Rocket launches: V3 swaps to V3WO; once reloaded, restores V3.
+    h.object.spawnAway = true;
+    const launched = h.view.visualFor(h.object, 0, 12);
+    expect(launched).not.toBe(docked);
+    expect(h.state.voxelUnits.build).toHaveBeenLastCalledWith(
+      h.models.get('V3WO'),
+      'lib:unit@house0',
+      'V3WO@lib:unit@house0',
+      '',
+    );
+    h.object.spawnAway = false;
+    const reloaded = h.view.visualFor(h.object, 0, 13);
+    expect(reloaded).not.toBe(launched);
+    expect(h.state.voxelUnits.build).toHaveBeenLastCalledWith(
+      h.models.get('V3'),
+      'lib:unit@house0',
+      'V3@lib:unit@house0',
+      '',
+    );
+
+    // DRED uses the same binary spawnAway switch; BSUB has no NoSpawnAlt/spawnAwayVoxel and never swaps.
+    Object.assign(h.object, { uid: 2, type: 'DRED', spawnAway: true });
+    h.view.visualFor(h.object, 0, 14);
+    expect(h.state.voxelUnits.build).toHaveBeenLastCalledWith(
+      h.models.get('DREDWO'),
+      'lib:unit@house0',
+      'DREDWO@lib:unit@house0',
+      '',
+    );
+    Object.assign(h.object, { uid: 3, type: 'BSUB', spawnAway: undefined });
+    const bsub = h.view.visualFor(h.object, 0, 15);
+    expect(h.view.visualFor(h.object, 0, 16)).toBe(bsub);
+    expect(h.state.voxelUnits.build).toHaveBeenLastCalledWith(
+      h.models.get('BSUB'),
+      'lib:unit@house0',
+      'BSUB@lib:unit@house0',
+      '',
+    );
+  });
+
+  it('falls back to the normal 3D page when spawn-away is unbaked, and binds spawn-away + V3WO geometry when baked', () => {
+    const h = visualView();
+    h.types.set('V3', {
+      kind: 'vehicle',
+      image: 'V3',
+      voxel: 'V3',
+      spawnAwayVoxel: 'V3WO',
+      drawOffset: [0, 0],
+      lighting: 'ambient',
+      remap: true,
+    });
+    const v3Parts = [{ role: 'body' as const, sections: [] }];
+    const v3woParts = [{ role: 'body' as const, sections: [] }];
+    h.models.set('V3', { id: 'V3', palette: 'unit', normalsMode: 4, parts: v3Parts });
+    h.models.set('V3WO', { id: 'V3WO', palette: 'unit', normalsMode: 4, parts: v3woParts });
+
+    let hasSpawnVariant = false;
+    Object.assign(h.state.voxelUnits, {
+      hasProjectionCandidate: vi.fn((type: string) => type === 'V3'),
+      hasProjection: vi.fn((type: string) => type === 'V3'),
+      hasVariantByType: vi.fn(
+        (type: string, variant: string) => type === 'V3' && variant === 'spawn-away' && hasSpawnVariant,
+      ),
+    });
+
+    // Unbaked spawn-away on a page-based V3: stays on normal V3 page instead of popping to unpainted V3WO voxels.
+    Object.assign(h.object, { type: 'V3', spawnAway: false });
+    const normal = h.view.visualFor(h.object, 0, 10);
+    h.object.spawnAway = true;
+    expect(h.view.visualFor(h.object, 0, 11)).toBe(normal);
+    expect(h.state.voxelUnits.build).toHaveBeenCalledTimes(1);
+
+    // Once V3's spawn-away page variant exists: switches to variant 'spawn-away' and wraps V3WO's missile-free geometry.
+    hasSpawnVariant = true;
+    const emptyRack = h.view.visualFor(h.object, 0, 12);
+    expect(emptyRack).not.toBe(normal);
+    const [builtModel, builtPal, builtKey, builtVariant] = h.state.voxelUnits.build.mock.calls.at(-1)! as unknown as [
+      VoxelModel,
+      string,
+      string,
+      string,
+    ];
+    expect(builtModel.id).toBe('V3');
+    expect(builtModel.parts).toBe(v3woParts);
+    expect(builtPal).toBe('lib:unit@house0');
+    expect(builtKey).toBe('V3@lib:unit@house0:spawn-away#spawn-away');
+    expect(builtVariant).toBe('spawn-away');
   });
 });

@@ -219,13 +219,26 @@ const beam = (length: number, seed = 7, bolt = true): BeamSpec => ({
 });
 
 describe('bounded beam geometry', () => {
-  it('matches the previous builder exactly, including the visible capacity prefix and white first strands', () => {
+  it('keeps supplied red and green straight-beam colours in both styles without changing electric strands', () => {
+    const buffer = new BeamSegmentBuffer();
+    const red = { ...beam(4, 1, false), colour: new Vector3(0.9, 0, 0) };
+    const green = { ...beam(4, 2, false), colour: new Vector3(0, 0.8, 0) };
+    for (const enhanced of [false, true]) {
+      buffer.set([red, green, beam(1)], enhanced);
+      expect(Array.from(buffer.colour.array.slice(0, 6))).toEqual([Math.fround(0.9), 0, 0, 0, Math.fround(0.8), 0]);
+      expect(buffer.enhanced.getX(0)).toBe(0);
+      expect(buffer.enhanced.getX(1)).toBe(0);
+      if (!enhanced) expect(Array.from(buffer.colour.array.slice(6, 9))).toEqual([1, 1, 1]);
+    }
+  });
+
+  it('matches the previous builder exactly, including the visible capacity prefix and white first bolt strands', () => {
     const beams = [beam(0.5, 11, false), beam(4.7), beam(300, 12), beam(100, 19)];
     const expected: number[][] = [[], [], []];
     let count = 0;
     for (const spec of beams) {
       const segments = beamSegments(spec.from, spec.to, spec.bolt, spec.seed);
-      const white = spec.bolt ? segments.length / 3 : Infinity;
+      const white = spec.bolt ? segments.length / 3 : 0;
       for (let i = 0; i < segments.length && count < BEAM_SEGMENTS; i++, count++) {
         const [from, to] = segments[i]!;
         expected[0]!.push(from.x, from.y, from.z);

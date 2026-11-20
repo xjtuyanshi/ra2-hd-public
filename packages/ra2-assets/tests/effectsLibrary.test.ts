@@ -231,7 +231,12 @@ describe('effect sidecar collection', () => {
   });
 
   it('records projectiles, particles, SHP unit rates and ore storage buildings', () => {
-    expect(lib.bullets['SHELL']).toMatchObject({ sprite: 'bullet:SHELL', frames: 32, palette: 'anim' });
+    expect(lib.bullets['SHELL']).toMatchObject({
+      sprite: 'bullet:SHELL',
+      frames: 32,
+      palette: 'palette',
+      rotates: true,
+    });
     expect(lib.particles['SmokeP']).toMatchObject({ sprite: 'anim:PUFF' });
     expect(lib.shpUnits).toEqual({ DRON: { walkRate: 2 } });
     expect(lib.storageBuildings).toEqual(['PROC']);
@@ -239,6 +244,7 @@ describe('effect sidecar collection', () => {
       'anim',
       'iso.snow',
       'iso.temperate',
+      'palette',
       'theater.snow',
       'theater.temperate',
       'unit.snow',

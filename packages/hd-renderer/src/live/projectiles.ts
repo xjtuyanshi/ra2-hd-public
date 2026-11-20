@@ -87,18 +87,30 @@ export class Projectiles {
       if (!frame || frame.rect[2] <= 0) continue;
       // FirersPalette projectiles (the nuclear missiles) are painted objects in the firing house's unit colours: a
       // solid body like a unit's, never a glowing effect. In the effect palette they came out as coloured noise.
-      const owned = !!bullet.ownerPalette;
+      const owned = !!bullet.ownerPalette && bullet.palette !== 'anim';
+      // DrawIt selects PALETTE.PAL by default (0x46837F; initialized from that file at 0x52BF21).
+      // AnimPalette overrides both the default and FirersPalette; ordinary missile/shell bodies are painted.
+      const palette =
+        bullet.palette === 'anim'
+          ? 'fx:anim'
+          : owned
+            ? this.voxelPalette(bullet.owner)
+            : bullet.palette === 'default' || found.art.palette === 'palette'
+              ? 'fx:palette'
+              : found.art.palette === 'unit'
+                ? this.voxelPalette(undefined)
+                : 'fx:anim';
       out.push({
         anchor: engineAnchor(bullet.x, bullet.y, bullet.z),
         frame,
-        palette: owned ? this.voxelPalette(bullet.owner) : 'fx:anim',
+        palette,
         alpha: found.art.translucent ? 0.5 : 1,
         push: cardPush(frame),
         draw: 'card',
         pass: 'air',
         depth: engineDepth(bullet.x, bullet.y, bullet.z),
         // Translucent shells mix like the engine's; only opaque ones may glow.
-        glow: !found.art.translucent && !owned,
+        glow: !found.art.translucent && !owned && palette === 'fx:anim',
       });
     }
     for (const piece of debris) {

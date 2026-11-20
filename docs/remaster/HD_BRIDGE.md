@@ -252,7 +252,20 @@ reachable (and checks what it imports); only a build shows that the bridge itsel
    particle's ParticleType, the SHP frame the engine draws and its current translucency (a dissipating cloud drops
    to 25/50) reach the view, which draws the type's original frames at the particle's position by day and night.
    Fire systems add a small HD flame; spark systems draw nothing. Projectiles with known art are drawn natively
-   (`live/projectiles.ts`), others as small grey dots. Lasers and electric bolts are rebuilt for changed logic frames or beam publications, including same-frame
+   (`live/projectiles.ts`), others as small grey dots. Directional projectile art reads `Rotates` from art metadata
+   (retaining legacy rules overrides); existing sidecars must be regenerated into a new output directory to gain
+   that metadata. Bullet snapshots carry the native converter flag: ordinary SHP shells/missiles use `PALETTE.PAL`;
+   `AnimPalette` selects the animation palette, and `FirersPalette` selects the firing house's palette when
+   `AnimPalette` is clear. New effect sidecars include the independent `palette` RGB row. Older sidecars need regeneration
+   into a new directory; existing farm directories must not be overwritten.
+   The live converter flag takes precedence over stale sidecar labels; painted default bodies do not receive animation glow.
+   Native `LineTrail` instances are separate from SHP smoke animations: `yr/lineTrailReader.ts`
+   reads the engine's 32-point ring, RGB and per-segment brightness, including detached tails after impact.
+   The bridge forwards `lineTrails` to `live/projectileTrails.ts`, which uses the generic depth-tested, normal-alpha
+   `lineStrokes.ts` pool at one engine pixel instead of the additive energy-beam shader. It never invents positions,
+   advances fade clocks or bypasses shroud. Native draw suppression still lets the engine update and free its rings.
+   Straight laser strands retain the supplied native colour instead of substituting white; their impact light is separate.
+   Lasers and electric bolts are rebuilt for changed logic frames or beam publications, including same-frame
    expiration, as soft-edged segments in the bolt's own colour. Zero-lifetime native bolts are omitted.
    The live view never shakes the camera, so the HD picture stays aligned with the game's own selection boxes, health
    bars and cursor. Atlas pages are single-channel R8 textures (they hold palette indices), uploaded from the decoded
@@ -829,6 +842,19 @@ overrides the tactical rectangle (default: the frame minus YR's 168 px sidebar a
 choice of rate, and `hd-pipelines=sync` switches the asynchronous pipeline compiles off (see "Frame rate" and
 "Match start").
 
+## Baked vehicle pages
+
+The optional `hd-veh=pages` switch selects `vehicles-pages` instead of `hd-vproj`'s directory. It does not change
+owner look defaults or UI resources. The page index and per-type manifests use the existing projection contract;
+`shading: "baked"` prevents applying form light a second time. Optional `smooth` fields refine only the successfully
+loaded type, with option-keyed meshes and in-place adoption on both main-thread and Worker paths. Optional `cutout`,
+articulated receiver-shadow pages, `house.tone`, and `contactAO.cast` are validated by `voxelProjectionMath.ts`.
+
+Vehicle contact casts retain building/tree shadow direction, avoid darkening an existing SHP shadow twice, and
+receive a bounded share of that shadow through the existing object tint. Sprite layers expose read-only ground
+shadow probes; they retain the owner's sprite drawing and look settings. The existing lush2 ground-contact path
+remains available for non-page fallback vehicles. Page files and game-derived art stay outside Git.
+
 ## Display scale
 
 The view choice controls framing independently of HD rendering resolution. **经典** (`resolution=classic`) uses
@@ -1005,6 +1031,23 @@ console holds the last 240 records.
 Native-host sessions use `endpoint: null` to keep these records and toolbar rates local without requesting the
 optional emulator log route. The default endpoint and server-log behavior remain unchanged for emulator sessions.
 
+### Frame-rate readout and log (`hd-hud=1`)
+
+Off unless the page option `hd-hud=1` is given (launcher: `--hd-option hd-hud=1`; development only, like the
+telemetry above). `src/ui/pages/game/hdHud.ts` reuses the presented-frame callbacks of the session feel telemetry
+(`SessionFeelHost.onFrame`, after its HD/original filter) and the logic rate and target of the speed telemetry. A small
+monospace readout sits at the top right of the tactical view, left of the 168 px sidebar (the main menu's button
+column has the same width), refreshed twice a second with one `textContent` write: mode (HD or ORIGINAL), frames presented in the last
+second and the 1 %-low (rate of the 99th-percentile frame gap over 10 s), logic rate / target, the display refresh
+(10th-percentile animation-frame interval, measured continuously) and the worst gap of the last 5 s. The rate is red in a
+battle when it is more than 15 % below min(logic target, refresh). F8 shows or hides it (reserved from the game only
+while the readout exists). Per frame it costs two typed-array stores; percentiles are computed at 2 Hz.
+Every 5 s one `"kind":"hud"` line (window, mode, map, objects, logic and target rate, render fps, 1 %-low,
+p95/p99/max gap, stalls over 50 and 100 ms, refresh; texture memory is always null: the HD view does not expose it
+cheaply) is posted to `POST /__perf/hud`, which appends to `hud-<server start>.jsonl` in the folder of `RA2_PERF_LOG`
+(the launcher's run folder, beside `session-feel.jsonl`). The last 10 minutes stay in memory (`__hdHud.records()`); one
+summary line is printed to the page console when the page goes away.
+
 ## HD interface layer (`hd-ui=1`)
 
 In development, `?hd=1&hd-ui=1` adds a separate Canvas 2D interface controller (`hdUi.ts`). It consumes the optional
@@ -1178,9 +1221,28 @@ rules type. YR publishes a validated `CurrentTurretNumber` for non-gattling mult
 unavailable fields remain absent. The map/type-library voxel model can contain optional `turretVariants` with
 alternate turret/barrel parts. LiveView keeps the shared hull, replaces those parts, and caches geometry by turret
 selection and owner palette. Older caches or unavailable variants retain the default model. Alternate turrets keep
-their own voxel material; only the hull receives the default HD projection, whose turret paint fits another shape.
+their own voxel material unless the projected turret explicitly supplies a matching `charge-N` (or `turret-N`)
+variant or an emission driver; otherwise only the hull receives the default HD projection, whose turret paint fits
+another shape.
 Boarding, unloading, repair and weapons remain original-engine behavior. See
 [numbered vehicle turret evidence](research/yr-unit-turrets.md).
+
+Projection parts can declare `emission: { mask, format: 'r8-linear', channel: 'r', tint, levels,
+driver: 'charge-turret-index' }`. The mask shares the part's size/frame layout and stores linear coverage in red;
+the runtime currently uploads it as an ordinary RGBA texture, so the format label does not promise R8 GPU storage.
+An optional mask failing to load leaves the base art usable. Each object's actual turret index selects its level;
+a loaded baked charge variant suppresses the interim boost. Without a mask or variant, rendering is unchanged.
+
+Optional object `spawnAway` publishes YR 1.001's validated NoSpawnAlt/SpawnManager condition: no nodes with status
+Idle (0) or Reloading (6). Unknown reads omit the field. DRED remains loaded while either missile is docked; stock
+BSUB and CARRIER do not use NoSpawnAlt. `LibraryType.spawnAwayVoxel` names the extracted auxiliary `<image>wo.vxl`.
+The renderer selects the body's `spawn-away` page variant, or an explicitly preloaded standalone auxiliary projection.
+The live normal-page path does not discover standalone companions from index membership alone; bake delivery uses
+the body part variant.
+Part variants share the base frame layout and may override paint with `variantPaint` and eight receiver-shadow
+layers with `variantShadows`. The auxiliary geometry must also be supplied for a missile-free geometry/shadow proxy.
+If a normal page exists without an empty page, it remains the fallback, including its visible missile. The unprojected
+path uses the auxiliary voxel when ready. The same cached normal geometry returns when the engine reports docked.
 
 Optional object `underlay { art, frame, x, y, z }` is one frame of effect-library art the engine draws inside the
 object's own picture, right before its body: the art's canvas centre goes to the projection of the lepton point, the
@@ -1223,8 +1285,29 @@ Optional object `tilt` is the unit up vector the game draws a vehicle's body wit
 is level). YR reads it for Drive locomotors from the locomotor's current and previous ramp, its slope timer and the
 engine's own ramp matrix table (`src/games/yr/unitTilt.ts`: `Draw_Matrix` `0x4AFF60`, table `0xB45188`; 29.31 degrees
 on edge ramps, 21.36 on corner ramps, a three-frame blend between ramps); locomotors that draw with the base matrix
-report level, the others nothing. LiveView tilts the voxel body with it, blends it between logic frames and lays the
-contact shadow in the same plane; without the field the body follows the renderer's terrain normal as before.
+report level, the others nothing. Aircraft with a RocketLocomotion (V3 rocket, Dreadnought and Boomer missiles) report
+the attitude of that locomotor's `Draw_Matrix` `0x663470`: the 32-direction heading turned up by `CurrentPitch`
+(float at the ILocomotion interface `+0x50`, vtable `0x7F0B1C`), so a climbing rocket points its nose up and a diving
+one down (`readYrRocketTilt`). LiveView tilts the voxel body with it and blends it between logic frames; without
+the field the body follows the renderer's terrain normal as before.
+
+Optional `shadow: { kind: 'footprint', normal }` describes a native ground footprint, not a height-dependent light
+cast. Its normal uses object axes (z up), independently of body tilt. For validated ground locomotors YR reads
+`Shadow_Matrix`'s actual cell ramp, without the body's slope timer (`readYrUnitShadowTilt`). The renderer keeps its
+existing contact-footprint/depth-clearance machinery but excludes the art's optional directional geometry cast,
+analytic AO replacement and extra soft-contact ellipse for this explicit policy. Without the field the existing
+enhanced contact/cast settings remain available. Water, physical shadow origins and flight retain precedence.
+
+Optional `disguise: { kind: 'terrain', type, active }` identifies the native engine-selected terrain art. YR's
+read-only, instruction-validated selector (`src/games/yr/unitDisguise.ts`) evaluates the disguise pointer/flag,
+reveal timer, cell detection and controlled-owner blink branch; parking alone is not sufficient. `active` is a
+discrete publication-frame choice, not an interpolated movement heuristic. LiveView retains unit identity and
+motion/fire/death clocks while replacing only the visual with the terrain sprite and its own shadow/palette.
+The body uses the same terrain lighting and living-tree sway as an ordinary map tree; unit-palette tiberium
+trees retain their ungraded palette. Shadows use the normal HD terrain-tree profile, not a voxel contact shadow.
+The theater library's optional `terrains` table maps type IDs to `tree:<type>` sprites; older libraries can use
+matching map-cache terrain art. Library extraction includes terrain registry entries even when the map has not
+placed them. This contract does not infer an alternate tree when native state is unavailable.
 
 Optional `translucent` is body opacity: YR emits 0.5 while BeingWarpedOut or WarpingOut is nonzero. SHP and voxel
 body parts use 50% opacity and do not write depth while shadows retain their normal opacity. The chrono bytes
@@ -1383,3 +1466,17 @@ frame median L* falls from 66 to 43 (the owner's reference 40), lit patches are 
 the reference), clear water stays within dE 0.6 of the current look, and the night base frame goes from L* 30.5 to
 24 without turning yellow. The first tuning cost about 0.5-0.6 ms at 1920x1080 on the development Mac. Not yet seen
 live in a match on the owner's display.
+
+### Explicit faithful effect preset
+
+`hd-fx=faithful` selects the renderer's `native` effect style. Omitted or unknown values
+retain the historical `faithful` style with its bounded garnish; `hd-fx=enhanced` is unchanged.
+The explicit preset retains published SHP frames, offsets, alpha and native projectiles,
+debris and trails. It disables replacement flipbooks, animation garnish, merged blasts,
+volumes, card glow, added continuous fire, missing-art projectile dots, building source
+lights and decorative beams. Native laser/bolt geometry stays present without added impact
+light. This is a native-art calibration baseline, not newly repainted HD art. Reconstructed
+beam paths and smoke without published particle positions still require native pixel review.
+No owner entry, farm or default is changed by adding the option.
+
+Vehicle page acceptance also requires the [fixed-anchor body gate](VEHICLE_BODY_ALIGNMENT.md).

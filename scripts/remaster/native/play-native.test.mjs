@@ -161,11 +161,22 @@ test('missing game configuration produces a useful error before any startup', as
   await assert.rejects(runLauncher([], {}), /RA2_NATIVE_GAME_DIR/);
 });
 
-test('--hd-option accepts only hd- pilot flags and never replaces the shared play look', async () => {
-  for (const bad of [[], ['sr=1'], ['hd-water=classic'], ['hd-sprite'], ['hd-sprite=1&x=2']])
+test('--hd-option protects the shared play look except explicit native-art effects', async () => {
+  for (const bad of [
+    [],
+    ['sr=1'],
+    ['hd-water=classic'],
+    ['hd-fx=enhanced'],
+    ['hd-fx=native'],
+    ['hd-fx=unknown'],
+    ['hd-fx=faithful&hd-water=classic'],
+    ['hd-sprite'],
+    ['hd-sprite=1&x=2'],
+  ])
     await assert.rejects(runLauncher(['--hd-option', ...bad], {}), /--hd-option/);
-  // A valid pilot flag passes argument parsing and stops at the missing game copy.
+  // Admitted options pass parsing but still require the actual owned game copy.
   await assert.rejects(runLauncher(['--hd-option', 'hd-sprite=1'], {}), /RA2_NATIVE_GAME_DIR/);
+  await assert.rejects(runLauncher(['--hd-option', 'hd-fx=faithful'], {}), /RA2_NATIVE_GAME_DIR/);
 });
 
 test('missing HD library is reported in Chinese without changing the game copy', async (t) => {

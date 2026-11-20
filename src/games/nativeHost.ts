@@ -31,9 +31,16 @@ export interface NativeHostMetadata {
 export interface NativeGamePolicy {
   readonly ranges: readonly NativeHostRange[];
   readonly rules: readonly NativeHostFollowRule[];
+  /**
+   * Render-state frame shown by a battle picture, relative to the frame counter the host tags the picture with at
+   * presentation (VmFrame.stateFrame). Absent: unknown, and no picture claims a state frame.
+   */
+  readonly pictureStateFrameOffset?: number;
   /** Returning from a different video mode to this game-owned menu surface ends the battle publication epoch. */
   readonly menuSurface?: { width: number; height: number };
   additionalRanges?(): readonly NativeHostRange[];
+  /** The installed passthrough control (null: none), given again whenever the core rebuilds the policy. */
+  attachPassthrough?(control: RenderPassthroughControl | null): void;
   /** Bounded direct reads during menus/loading, before the first logic-boundary mirror exists. */
   readRenderPreparation?(
     read: (address: number, length: number) => Promise<Uint8Array>,

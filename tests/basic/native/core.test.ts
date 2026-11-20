@@ -1289,6 +1289,24 @@ describe('native core session and presenter lifecycle', () => {
       expect(frames.mock.calls[1]![0].menuGeneration).toBeUndefined();
     },
   );
+  it.each([
+    [undefined, undefined],
+    [-1, 79],
+  ])('tags a picture with the render-state frame it shows (policy offset %s)', async (offset, expected) => {
+    const frames = vi.fn();
+    const { core, agent, policyFactory, scheduled } = setup({ onFrame: frames });
+    const base = vi.mocked(policyFactory).getMockImplementation()!;
+    vi.mocked(policyFactory).mockImplementation((...args) => ({
+      ...base(...args),
+      ...(offset !== undefined ? { pictureStateFrameOffset: offset } : {}),
+    }));
+    const start = core.start();
+    agent.hello();
+    await start;
+    agent.picture(80);
+    scheduled.shift()!();
+    expect((frames.mock.calls[0]![0] as VmFrame).stateFrame).toBe(expected);
+  });
   it('attaches pictures and protocol input at a menu, then prepares readers only from a real battle mirror', async () => {
     const statuses = vi.fn(),
       frames = vi.fn();

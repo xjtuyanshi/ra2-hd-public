@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createByteViewAccessor } from '../../src/games/shared/memoryAccessor';
-import { YR_UNIT_TILT as T, readYrUnitTilt } from '../../src/games/yr/unitTilt';
+import { YR_ROCKET_ATTITUDE, YR_UNIT_TILT as T, readYrRocketTilt, readYrUnitTilt } from '../../src/games/yr/unitTilt';
 
 const FRAME = 5000;
 const UNIT = 0x20_0000;
@@ -143,5 +143,46 @@ describe('YR unit draw tilt', () => {
     expect(Math.acos(m.read()!.z)).toBeCloseTo(EDGE, 4);
     expect(readYrUnitTilt(createByteViewAccessor(m.bytes), 0, FRAME)).toBeUndefined();
     expect(readYrUnitTilt(createByteViewAccessor(m.bytes.subarray(0, UNIT + 0x100)), UNIT, FRAME)).toBeUndefined();
+  });
+});
+
+describe('YR rocket draw attitude', () => {
+  const R = YR_ROCKET_ATTITUDE;
+  function rocket(pitch: number, vtable: number = R.rocketVtable) {
+    const bytes = new Uint8Array(0x40_0000);
+    const view = new DataView(bytes.buffer);
+    view.setUint32(UNIT + R.locomotor, LOCO, true);
+    view.setUint32(LOCO, vtable, true);
+    view.setUint32(LOCO + R.linkedTo, UNIT, true);
+    view.setFloat32(LOCO + R.currentPitch, pitch, true);
+    return (facingRaw: number) => readYrRocketTilt(createByteViewAccessor(bytes), UNIT, facingRaw);
+  }
+
+  it('tips the body up vector back along the heading by the locomotor pitch (nose up while climbing)', () => {
+    const pitch = Math.PI / 4;
+    // Facing 0x4000 is east (+x): the nose rises towards +x, so the up vector leans to -x.
+    const east = rocket(pitch)(0x4000)!;
+    expect(east.x).toBeCloseTo(-Math.sin(pitch), 5);
+    expect(east.y).toBeCloseTo(0, 5);
+    expect(east.z).toBeCloseTo(Math.cos(pitch), 5);
+    // Facing 0x8000 is south (+y in game axes): the up vector leans north (-y).
+    const south = rocket(pitch)(0x8000)!;
+    expect(south.x).toBeCloseTo(0, 5);
+    expect(south.y).toBeCloseTo(-Math.sin(pitch), 5);
+    // Diving (negative pitch) leans it forward.
+    expect(rocket(-0.3)(0x4000)!.x).toBeCloseTo(Math.sin(0.3), 5);
+  });
+
+  it('rounds the heading to the 32 directions the engine draws with', () => {
+    const at = (raw: number) => rocket(0.5)(raw)!;
+    // 0x4000 + 0x3ff stays in direction 8 (east); 0x4000 + 0x400 rounds to 9.
+    expect(at(0x43ff).y).toBeCloseTo(0, 6);
+    expect(at(0x4400).y).toBeCloseTo(-Math.sin(0.5) * Math.sin(Math.PI / 16), 5);
+  });
+
+  it('reports a level body at zero pitch and nothing for other locomotors or broken links', () => {
+    expect(rocket(0)(0x4000)).toEqual({ x: 0, y: 0, z: 1 });
+    expect(rocket(0.4, T.driveVtable)(0x4000)).toBeUndefined();
+    expect(rocket(Number.NaN)(0x4000)).toBeUndefined();
   });
 });

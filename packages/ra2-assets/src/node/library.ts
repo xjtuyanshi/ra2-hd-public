@@ -114,6 +114,7 @@ export interface CollectedLibrary {
   types: Record<string, LibraryType>;
   overlays: Record<string, LibraryOverlay>;
   smudges: Record<string, LibrarySmudge>;
+  terrains: NonNullable<TypeLibrary['terrains']>;
   voxelModels: Map<string, VoxelModel>;
   colorSchemes: ColorSchemeEntry[];
   colorSchemesByName: Record<string, number>;
@@ -617,6 +618,15 @@ export function createTypeBuilder(
       if (v) type.unloadingVoxel = v;
       else warn(`${kind} ${id}: UnloadingClass ${unloading} has no voxel model`);
     }
+    if (type.voxel && src.rulesBool(id, 'NoSpawnAlt')) {
+      const turretOffset = Number.parseInt(sec?.getString('TurretOffset', '0') ?? '0', 10) || 0;
+      const specs = unitVoxelParts(image, src.rulesBool(id, 'Turret'), src.rulesGet(id, 'TurretCount'), warn).map(
+        (spec) => (spec.role === 'body' ? { ...spec, stem: `${image.toLowerCase()}wo` } : spec),
+      );
+      const v = voxelOf(`${image.toUpperCase()}WO`, specs, turretOffset);
+      if (v) type.spawnAwayVoxel = v;
+      else warn(`${kind} ${id}: NoSpawnAlt ${image.toLowerCase()}wo.vxl did not load`);
+    }
     const deploying = (src.rulesGet(id, 'DeployingAnim') ?? '').trim();
     if (deploying) {
       const a = src.animArt(deploying);
@@ -695,12 +705,24 @@ export function collectTypeLibrary(inst: InstallView, theaterId: TheaterId): Col
   const av = rules.getSection('AudioVisual');
   const overlays = collectOverlays(src, collector, counts);
   const smudges = collectSmudges(src, collector, counts);
+  const terrains: NonNullable<TypeLibrary['terrains']> = {};
+  for (const id of new Set(
+    src.rules
+      .readRegistry('TerrainTypes')
+      .map((value) => value.trim())
+      .filter(Boolean),
+  )) {
+    const { image, sec } = src.artOf(id);
+    const sprite = `tree:${id}`;
+    if (collector.addShp(sprite, src.shpCandidates(image, sec), 'iso', false)) terrains[id] = { sprite };
+  }
   return {
     src,
     collector,
     types,
     overlays,
     smudges,
+    terrains,
     voxelModels,
     colorSchemes,
     colorSchemesByName,
@@ -794,6 +816,7 @@ export function writeTypeLibrary(
     types,
     overlays: lib.overlays,
     smudges: lib.smudges,
+    terrains: lib.terrains,
     colorSchemes: lib.colorSchemes,
     colorSchemesByName: lib.colorSchemesByName,
     conditionYellow: lib.conditionYellow,

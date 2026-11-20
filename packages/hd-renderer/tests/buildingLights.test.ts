@@ -103,15 +103,30 @@ describe('building light policy', () => {
     expect(light.hole).toBeUndefined();
     expect(light.holeOffset).toBeUndefined();
     const spec = BUILDING_LIGHTS.NAPOWR![0]!;
+    expect(light.headX).toBeCloseTo(5 + spec.at[0] * 3);
+    expect(light.headZ).toBeCloseTo(7 + spec.at[1] * 2);
+    expect(light.groundY).toBeCloseTo(2 * LEVEL_HEIGHT);
     expect(light.headPosition.x).toBeCloseTo(5 + spec.at[0] * 3);
     expect(light.headPosition.z).toBeCloseTo(7 + spec.at[1] * 2);
     expect(light.headPosition.y).toBeCloseTo(2 * LEVEL_HEIGHT + (spec.height / 15) * LEVEL_HEIGHT);
     expect(light.push).toBeGreaterThan(0.15);
     expect(buildingLightPlacements('UNKNOWN', reactor, [3, 2])).toEqual([]);
   });
-  it('preserves the refinery rectangle and factory/Tesla specs', () => {
+  it('places the Tesla coil corona on the NATSLA ball centroid and preserves refinery/factory specs', () => {
     const light = buildingLightPlacements('NAREFN', reactor, [4, 2])[0]!;
     expect(light).toMatchObject({ x: 7, z: 8, hole: [2, 1], holeOffset: [0, 0], groundOnly: 1 });
+    const tesla = buildingLightPlacements('TESLA', { ...reactor, x: 5 * 256 + 128, y: 7 * 256 + 128 }, [1, 1])[0]!;
+    const topCorner = new Vector3(5, 2 * LEVEL_HEIGHT, 7);
+    const delta = tesla.headPosition.clone().sub(topCorner);
+    const screenX = delta.dot(camera.right) * PIXELS_PER_CELL_EDGE;
+    const screenY = -delta.dot(camera.up) * PIXELS_PER_CELL_EDGE;
+    // NATSLA ball centroid on 1x and @2x atlases is (-1.21, -49.21) engine px from the foundation top corner.
+    expect(screenX).toBeCloseTo(-1.2, 2);
+    expect(screenY).toBeCloseTo(-49, 2);
+    expect(Math.hypot(screenX - -1.21, screenY - -49.21)).toBeLessThan(0.25);
+    expect(tesla.headX).toBeCloseTo(tesla.headPosition.x);
+    expect(tesla.headZ).toBeCloseTo(tesla.headPosition.z);
+    expect(tesla.groundY).toBeCloseTo(2 * LEVEL_HEIGHT);
     expect(BUILDING_LIGHTS.TESLA![0]!.colour).toEqual([0.3, 1.4, 7]);
     expect(BUILDING_LIGHTS.NAWEAP![0]!.colour).toEqual([2.6, 1.5, 0.55]);
     expect(BUILDING_LIGHTS.GAWEAP![0]!.colour).toEqual([2.3, 1.7, 1]);

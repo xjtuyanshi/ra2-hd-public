@@ -1,3 +1,14 @@
+import {
+  contactAOCoverage,
+  contactAOCastCoverage,
+  contactAOOpacity,
+  contactAOExtent,
+  contactAOPartsCoverage,
+  contactAOPartsOpacity,
+  contactAOBarrelTransmission,
+  contactAOBlendAmount,
+  type ContactAOParts,
+} from '../src/ra2/voxelContactAO';
 import { describe, expect, it, vi } from 'vitest';
 import {
   BackSide,
@@ -25,6 +36,9 @@ import { instantiateVoxel, updateVoxelNativeDepth, VoxelUnit } from '../src/ra2/
 import { registerVoxelReflectionColour, voxelReflectionColour } from '../src/ra2/voxelReflectionColour';
 import {
   AIRBORNE_HEIGHT,
+  receivedShadowLight,
+  sceneShpShadowOpacity,
+  voxelShadowOverlapScale,
   CONTACT_SHADOW_OFFSET,
   CONTACT_SHADOW_OFFSET_PX,
   CONTACT_SHADOW_OPACITY,
@@ -54,10 +68,12 @@ import {
   WATER_REFLECTION_OPACITY,
   applyVoxelShadowParams,
   setShadowContact,
+  registerContactAO,
   setShadowGround,
   setShadowOrigin,
   shadowOriginProjection,
   shadowProjection,
+  shadowShear,
   shadowCopyOpacity,
   shadowPlaneDepth,
   voxelShadowFor,
@@ -80,7 +96,7 @@ function graphNodes(root: ShaderNode): Set<ShaderNode> {
 }
 
 /** Evaluate the material's actual alpha graph at a source vertex; shader compilation is covered by vertexBuffers. */
-function sampleWaterAlpha(mesh: VoxelWaterMesh, local: Vector3): number {
+function sampleWaterAlpha(mesh: VoxelWaterMesh | VoxelShadowMesh, local: Vector3): number {
   const frame = new NodeFrame();
   frame.object = mesh;
   const alpha = (mesh.material as MeshBasicNodeMaterial).opacityNode!;
@@ -108,7 +124,8 @@ function sampleWaterAlpha(mesh: VoxelWaterMesh, local: Vector3): number {
       const c = node.cNode ? evaluate(node.cNode) : [];
       if (node.op === '*' && a.length === 16) {
         result = [0, 1, 2, 3].map((row) => b.reduce((sum, v, col) => sum + a[col * 4 + row]! * v, 0));
-      } else if (node.method === 'dot') result = [a.reduce((sum, v, i) => sum + v * b[i]!, 0)];
+      } else if (node.method === 'length') result = [Math.hypot(...a)];
+      else if (node.method === 'dot') result = [a.reduce((sum, v, i) => sum + v * b[i]!, 0)];
       else
         result = Array.from({ length: Math.max(a.length, b.length, c.length) }, (_, i) => {
           const x = a[i % a.length]!,
@@ -123,10 +140,25 @@ function sampleWaterAlpha(mesh: VoxelWaterMesh, local: Vector3): number {
               return x * y;
             case '/':
               return x / y;
+            case 'max':
+              return Math.max(x, y);
+            case 'min':
+              return Math.min(x, y);
             case 'abs':
               return Math.abs(x);
+            case 'negate':
+              return -x;
+            // No screen derivatives on the CPU: the authored edge width alone applies.
+            case 'fwidth':
+            case 'dFdx':
+            case 'dFdy':
+              return 0;
             case 'sin':
               return Math.sin(x);
+            case 'exp':
+              return Math.exp(x);
+            case 'log':
+              return Math.log(x);
             case 'floor':
               return Math.floor(x);
             case 'fract':
@@ -819,6 +851,636 @@ describe('voxel contact shadow of a grounded unit', () => {
     return { nodes, scene, root: placed.root, body, turret };
   }
 
+  it('replaces the contact stack with one soft footprint and restores flight, water and defaults', () => {
+    const geometry = new BoxGeometry(0.8, 0.25, 0.45);
+    const u = unit(() => 0, geometry);
+    const material = u.body[0]!.source.material as MeshStandardNodeMaterial;
+    try {
+      setShadowContact(u.root, true, undefined, true);
+      u.scene.updateMatrixWorld(true);
+      const legacy = u.body[0]!.matrixWorld.clone();
+      registerContactAO(material, { transmission: 0.6, softness: 0.055, offset: 0.4 });
+      u.root.rotation.y = 0.8;
+      u.scene.updateMatrixWorld(true);
+      expect(u.body.filter((t) => t.visible)).toHaveLength(1);
+      expect(u.turret.every((t) => !t.visible)).toBe(true);
+      const twin = u.body[0]!;
+      expect(twin.geometry.getAttribute('position').count).toBe(4);
+      expect(twin.geometry.index!.count).toBe(6);
+      expect(twin.ao?.transmission).toBe(0.6);
+      expect(sampleWaterAlpha(twin, new Vector3())).toBeCloseTo(1 - 0.6 ** 2.2, 12);
+      expect(sampleWaterAlpha(twin, new Vector3(0.4 + 0.055, 0, 0))).toBeCloseTo(0, 12);
+      const halfway = sampleWaterAlpha(twin, new Vector3(0.4 + 0.055 / 2, 0, 0));
+      expect(halfway).toBeCloseTo((1 - 0.6 ** 2.2) / 2, 6);
+      expect(twin.matrixWorld.elements[0]).toBeCloseTo(Math.cos(0.8), 12);
+      expect(twin.matrixWorld.elements[12]).toBeCloseTo(CONTACT_SHADOW_OFFSET * 0.4, 12);
+      expect(twin.planeConstant).toBeCloseTo(SHADOW_LIFT, 12);
+      for (let i = 0; i <= 10; i++) {
+        const d = (i * 0.055) / 10;
+        const alpha = sampleWaterAlpha(twin, new Vector3(0.4 + d, 0, 0));
+        expect(alpha).toBeCloseTo((1 - 0.6 ** 2.2) * contactAOCoverage(0.4 + d, 0, 0.4, 0.225, 0.055), 5);
+      }
+      updateVoxelNativeDepth(u.root, new Vector3(), 0, true);
+      u.scene.updateMatrixWorld(true);
+      expect(twin.ao?.transmission).toBe(0.6);
+      u.root.setOpacity(0.5);
+      u.scene.updateMatrixWorld(true);
+      expect(twin.ao?.transmission).toBe(0.6);
+      u.root.setOpacity(1);
+      updateVoxelNativeDepth(u.root, new Vector3(), 0, false);
+      u.scene.updateMatrixWorld(true);
+      const quad = twin.geometry;
+      const disposed = vi.fn();
+      quad.addEventListener('dispose', disposed);
+      registerContactAO(material);
+      u.root.rotation.y = 0;
+      u.scene.updateMatrixWorld(true);
+      expect(u.body.every((t) => t.visible)).toBe(true);
+      expect(twin.matrixWorld.elements).toEqual(legacy.elements);
+      expect(twin.geometry).toBe(geometry);
+      registerContactAO(material, { transmission: 0.6, softness: 0.055, offset: 0.4 });
+      setShadowOrigin(u.root, new Vector3(0, 1, 0));
+      u.scene.updateMatrixWorld(true);
+      expect(twin.ao).toBeUndefined();
+      expect(twin.contact).toBe(false);
+      setShadowOrigin(u.root);
+      setShadowGround(u.scene, { height: () => 0, waterHeight: () => 0 });
+      u.scene.updateMatrixWorld(true);
+      expect(twin.onWater).toBe(true);
+      expect(twin.ao).toBeUndefined();
+      geometry.dispose();
+      expect(disposed).toHaveBeenCalledOnce();
+    } finally {
+      u.nodes.dispose();
+    }
+  });
+
+  it('takes a building shadow under it in the enhanced look: body light and darken-once contact', () => {
+    const geometry = new BoxGeometry(0.8, 0.25, 0.45);
+    let cover = 1;
+    const u = unit({ height: () => 0, shadeAt: () => cover }, geometry);
+    const material = u.body[0]!.source.material as MeshStandardNodeMaterial;
+    const look = spriteLookFor(u.nodes);
+    try {
+      registerContactAO(material, { transmission: 0.6, softness: 0.055, offset: 0 });
+      u.scene.updateMatrixWorld(true);
+      const twin = u.body[0]!;
+      const core = 1 - 0.6 ** 2.2;
+      // Faithful look: the original's fully lit vehicle and its own contact shadow, whatever lies under it.
+      expect(u.root.userData.groundShade).toBeUndefined();
+      expect(twin.groundCover).toBe(0);
+      expect(sampleWaterAlpha(twin, new Vector3())).toBeCloseTo(core, 12);
+      look.enabled.value = 1;
+      look.shadowDarkness.value = 1.15;
+      const shp = sceneShpShadowOpacity(true, 1.15);
+      for (const c of [1, 0.4]) {
+        cover = c;
+        u.scene.updateMatrixWorld(true);
+        expect(twin.groundCover).toBe(c);
+        expect(u.root.userData.groundShade).toBeCloseTo(receivedShadowLight(c, shp), 12);
+        expect(sampleWaterAlpha(twin, new Vector3())).toBeCloseTo(core * voxelShadowOverlapScale(core, c, shp), 12);
+      }
+      // The run-time override of the receive share (live comparisons) applies on the next frame and clears back.
+      look.vehicleShadowReceive = 0.6;
+      u.scene.updateMatrixWorld(true);
+      expect(u.root.userData.groundShade).toBeCloseTo(receivedShadowLight(0.4, shp, 0.6), 12);
+      look.vehicleShadowReceive = undefined;
+      u.scene.updateMatrixWorld(true);
+      expect(u.root.userData.groundShade).toBeCloseTo(receivedShadowLight(0.4, shp), 12);
+      // Out of the shadow (and off the ground) nothing is left behind on the unit.
+      cover = 0;
+      u.scene.updateMatrixWorld(true);
+      expect(u.root.userData.groundShade).toBeUndefined();
+      expect(sampleWaterAlpha(twin, new Vector3())).toBeCloseTo(core, 12);
+      // A darker page setting is held at the building shadows' darkness.
+      registerContactAO(material, { transmission: 0.3, softness: 0.055, offset: 0 });
+      u.scene.updateMatrixWorld(true);
+      expect(1 - 0.3 ** 2.2).toBeGreaterThan(shp);
+      expect(sampleWaterAlpha(twin, new Vector3())).toBeCloseTo(shp, 12);
+      look.enabled.value = 0;
+      expect(sampleWaterAlpha(twin, new Vector3())).toBeCloseTo(1 - 0.3 ** 2.2, 12);
+      look.enabled.value = 1;
+      registerContactAO(material, { transmission: 0.6, softness: 0.055, offset: 0 });
+      cover = 1;
+      u.root.position.y = 1;
+      u.scene.updateMatrixWorld(true);
+      expect(u.root.userData.groundShade).toBeUndefined();
+      expect(u.root.userData.groundShadow).toBeUndefined();
+    } finally {
+      look.enabled.value = 0;
+      look.shadowDarkness.value = 1;
+      registerContactAO(material);
+      u.nodes.dispose();
+    }
+  });
+
+  it('sweeps one cached quad in a constant world direction across hull facings and light shares', () => {
+    const geometry = new BoxGeometry(0.8, 0.25, 0.45);
+    const u = unit(() => 0, geometry);
+    const twin = u.body[0]!;
+    const material = twin.source.material as MeshStandardNodeMaterial;
+    const ao = { transmission: 0.6, softness: 0.055, offset: 0.4 };
+    const cast = { transmission: 0.45, length: 0.25, spread: 1.5, fade: 0.5 };
+    const options = { ...ao, cast };
+    const oldShear = { ...shadowShear };
+    try {
+      registerContactAO(material, ao);
+      u.scene.updateMatrixWorld(true);
+      const legacyQuad = twin.geometry;
+      for (const local of [new Vector3(), new Vector3(0.42, 0, 0), new Vector3(0.6, 0, 0)]) {
+        const core = contactAOCoverage(local.x, local.z, 0.4, 0.225, ao.softness);
+        expect(contactAOCastCoverage(local.x, local.z, 0.4, 0.225, ao.softness, [1, 0])).toBe(0);
+        expect(contactAOOpacity(core, 1, ao)).toBe((1 - ao.transmission ** 2.2) * core);
+        expect(sampleWaterAlpha(twin, local)).toBeCloseTo(contactAOOpacity(core, 0, ao), 6);
+      }
+      registerContactAO(material, options);
+      u.scene.updateMatrixWorld(true);
+      const castQuad = twin.geometry;
+      expect(castQuad).not.toBe(legacyQuad);
+      const extent = contactAOExtent(options);
+      for (const axis of ['x', 'z'] as const) {
+        expect(castQuad.boundingBox!.min[axis]).toBeCloseTo(geometry.boundingBox!.min[axis] - extent, 6);
+        expect(castQuad.boundingBox!.max[axis]).toBeCloseTo(geometry.boundingBox!.max[axis] + extent, 6);
+      }
+      expect(u.body.filter((t) => t.visible)).toHaveLength(1);
+      for (const shear of [
+        { x: 0.4, z: -0.07 },
+        { x: -0.3, z: 0.9 },
+        { x: 0, z: 0 },
+      ]) {
+        Object.assign(shadowShear, shear);
+        const direction = new Vector3(shear.x, 0, shear.z).normalize();
+        for (const facing of [0, 0.8, Math.PI / 2, Math.PI, 5.9]) {
+          u.root.rotation.y = facing;
+          u.scene.updateMatrixWorld(true);
+          expect(twin.geometry).toBe(castQuad);
+          const [dx, dz] = twin.aoDirection.toArray();
+          const world = new Vector3(dx, 0, dz).transformDirection(twin.matrixWorld);
+          expect(world.distanceTo(direction)).toBeLessThan(1e-12);
+          // The corresponding world direction stays fixed; local coordinates counter-rotate with the hull.
+          const local = new Vector3(dx * 0.6, 0, dz * 0.6);
+          const core = contactAOCoverage(local.x, local.z, 0.4, 0.225, ao.softness);
+          const swept = contactAOCastCoverage(local.x, local.z, 0.4, 0.225, ao.softness, [dx, dz], cast);
+          if (direction.lengthSq()) {
+            expect(core).toBe(0);
+            expect(swept).toBeGreaterThan(0);
+          }
+          for (const share of [1, 0.4, 0]) {
+            u.nodes.weatherSunShare.value = share;
+            u.nodes.sceneSunShadow.value = 0.7;
+            for (const point of [new Vector3(), local]) {
+              const c = contactAOCoverage(point.x, point.z, 0.4, 0.225, ao.softness);
+              const s = contactAOCastCoverage(point.x, point.z, 0.4, 0.225, ao.softness, [dx, dz], cast);
+              expect(sampleWaterAlpha(twin, point)).toBeCloseTo(contactAOOpacity(c, s, options, share * 0.7), 6);
+            }
+          }
+        }
+      }
+      registerContactAO(material, { ...options, cast: { ...cast, length: 0.5 } });
+      u.scene.updateMatrixWorld(true);
+      expect(twin.geometry).not.toBe(castQuad);
+      registerContactAO(material, options);
+      u.scene.updateMatrixWorld(true);
+      expect(twin.geometry).toBe(castQuad);
+      registerContactAO(material, ao);
+      u.scene.updateMatrixWorld(true);
+      expect(twin.geometry).toBe(legacyQuad);
+    } finally {
+      Object.assign(shadowShear, oldShear);
+      geometry.dispose();
+      u.nodes.dispose();
+    }
+  });
+
+  it('honours a native footprint without an art-side cast, and restores the enhanced cast when that policy clears', () => {
+    const geometry = new BoxGeometry(0.8, 0.25, 0.45);
+    const up = new Vector3(-0.4, 1, 0).normalize();
+    const u = unit({ height: () => 0, normal: (_x, _z, out) => out.copy(up) }, geometry);
+    const options = {
+      transmission: 0.5,
+      softness: 0.07,
+      cast: { transmission: 0.6, length: 0.25, spread: 2.5, fade: 0.6, shape: 'geometry' as const, stretch: 3 },
+    };
+    try {
+      for (const t of [...u.body, ...u.turret])
+        registerContactAO(t.source.material as MeshStandardNodeMaterial, options);
+      u.root.quaternion.setFromUnitVectors(new Vector3(0, 1, 0), up);
+      setShadowContact(u.root, true, up, true, true);
+      u.scene.updateMatrixWorld(true);
+      expect(u.body.every((t) => t.contact && !t.ao && !t.castProjected && t.geometry === geometry)).toBe(true);
+      expect(u.turret.every((t) => !t.visible && !t.castProjected)).toBe(true);
+      setShadowContact(u.root, true, up, true);
+      u.scene.updateMatrixWorld(true);
+      expect(u.body[0]!.ao).toEqual(options);
+      expect(u.body.slice(1).every((t) => t.castProjected === options.cast || t.castProjected?.stretch === 3)).toBe(
+        true,
+      );
+    } finally {
+      geometry.dispose();
+      u.nodes.dispose();
+    }
+  });
+
+  it('casts every part as a sheared ground projection for a geometry cast, turning with the turret', () => {
+    const geometry = new BoxGeometry(0.8, 0.25, 0.45);
+    const u = unit(() => 0, geometry);
+    const ao = { transmission: 0.5, softness: 0.07, offset: 0 };
+    const cast = {
+      transmission: 0.6,
+      length: 0.25,
+      spread: 2.5,
+      fade: 0.6,
+      shape: 'geometry' as const,
+      stretch: 3,
+      penumbra: 0.012,
+    };
+    const options = { ...ao, cast };
+    try {
+      for (const t of [...u.body, ...u.turret])
+        registerContactAO(t.source.material as MeshStandardNodeMaterial, options);
+      setShadowContact(u.root, true, undefined, true);
+      u.root.rotation.y = 0.8;
+      u.scene.updateMatrixWorld(true);
+      const core = u.body[0]!;
+      // Twin 0 of the body keeps the contact core only: the quad is not enlarged and nothing is swept.
+      expect(core.ao).toEqual(options);
+      expect(contactAOExtent(options)).toBe(ao.softness);
+      expect(core.geometry.boundingBox!.max.x).toBeCloseTo(0.4 + ao.softness, 6);
+      expect(sampleWaterAlpha(core, new Vector3())).toBeCloseTo(1 - ao.transmission ** 2.2, 6);
+      expect(sampleWaterAlpha(core, new Vector3(0.4 + ao.softness, 0, 0))).toBeCloseTo(0, 6);
+      expect(contactAOCastCoverage(0.5, 0, 0.4, 0.225, ao.softness, [1, 0], cast)).toBe(0);
+      // Twins 1-4 of every part, turret included, draw the projection; the turret's twin 0 rests.
+      expect(u.turret[0]!.visible).toBe(false);
+      const projected = [...u.body.slice(1), ...u.turret.slice(1)];
+      expect(projected.every((t) => t.visible && !t.ao && !t.contact)).toBe(true);
+      for (const t of projected) expect(t.castProjected).toEqual(cast);
+      const opacity = 1 - (1 - (1 - cast.transmission ** 2.2) * 0.7) ** (1 / 4);
+      u.nodes.weatherSunShare.value = 1;
+      u.nodes.sceneSunShadow.value = 0.7;
+      expect(sampleWaterAlpha(u.body[1]!, new Vector3())).toBeCloseTo(opacity, 6);
+      // A point h above the ground lands along the scene's shadow direction, stretched, offset by the scaled penumbra.
+      const h = 0.25;
+      for (const twin of u.body.slice(1)) {
+        const copy = SHADOW_COPIES[twin.copyIndex]!;
+        const top = new Vector3(0, h, 0).applyMatrix4(twin.source.matrixWorld);
+        const landed = new Vector3(0, h, 0).applyMatrix4(twin.matrixWorld);
+        const scale = cast.penumbra / SHADOW_PENUMBRA;
+        expect(landed.x).toBeCloseTo(top.x + SHADOW_SHEAR_X * cast.stretch * h + copy.x * scale, 6);
+        expect(landed.z).toBeCloseTo(top.z + SHADOW_SHEAR_Z * cast.stretch * h + copy.z * scale, 6);
+        expect(landed.y).toBeCloseTo(SHADOW_LIFT + copy.lift, 6);
+      }
+      // The turret's projection follows the turret's own yaw.
+      const turretTwin = u.turret[1]!;
+      const tip = new Vector3(0.6, 0.3, 0);
+      const before = tip.clone().applyMatrix4(turretTwin.matrixWorld);
+      turretTwin.source.parent!.rotation.y += Math.PI / 2;
+      u.scene.updateMatrixWorld(true);
+      const after = tip.clone().applyMatrix4(turretTwin.matrixWorld);
+      expect(after.distanceTo(before)).toBeGreaterThan(0.5);
+      expect(after.y).toBeCloseTo(before.y, 6);
+      // The default sweep shape returns to the single contact quad: turret twins rest again.
+      for (const t of [...u.body, ...u.turret])
+        registerContactAO(t.source.material as MeshStandardNodeMaterial, { ...ao, cast: { ...cast, shape: 'sweep' } });
+      u.scene.updateMatrixWorld(true);
+      expect(u.turret.every((t) => !t.visible)).toBe(true);
+      expect(u.body.filter((t) => t.visible)).toHaveLength(1);
+      expect(u.body.every((t) => !t.castProjected)).toBe(true);
+    } finally {
+      geometry.dispose();
+      u.nodes.dispose();
+    }
+  });
+
+  it('casts the projected hull at the building shadows darkness for a parts cast that matches the scene', () => {
+    // Owner, live 2026-11-17: the Grizzlies' soft swept blob read as pasted on beside the crisp bus-stop shadow.
+    const nodes = new AtmosphereNodes();
+    const body = new BoxGeometry(0.8, 0.25, 0.45).translate(0, 0.125, 0);
+    const turretGeometry = new BoxGeometry(0.3, 0.12, 0.26).translate(0, 0.31, 0);
+    const barrelGeometry = new BoxGeometry(0.4, 0.04, 0.04).translate(0.3, 0.32, 0);
+    const placed = instantiateVoxel(
+      [
+        { role: 'body', turretOffset: 0, geometry: body },
+        { role: 'turret', turretOffset: 0, geometry: turretGeometry },
+        { role: 'barrel', turretOffset: 0, geometry: barrelGeometry },
+      ],
+      new MeshStandardNodeMaterial(),
+      nodes,
+    );
+    const scene = new Group();
+    scene.add(placed.root);
+    setShadowGround(scene, () => 0);
+    const twins = placed.root.children.filter((o): o is VoxelShadowMesh => o instanceof VoxelShadowMesh);
+    const core = twins.find((t) => t.source.parent === placed.root && t.copyIndex === 0)!;
+    const ao = { transmission: 0.6, softness: 0.03, offset: 0 };
+    const cast = {
+      transmission: 0.6,
+      length: 0.25,
+      spread: 0,
+      fade: 0,
+      shape: 'parts' as const,
+      penumbra: 0.02,
+      blend: 0,
+    };
+    const use = (c: typeof cast & { scene?: boolean }) => {
+      for (const t of twins) registerContactAO(t.source.material as MeshStandardNodeMaterial, { ...ao, cast: c });
+      scene.updateMatrixWorld(true);
+    };
+    try {
+      setShadowContact(placed.root, true, undefined, true);
+      placed.root.rotation.y = 0.8;
+      use(cast);
+      expect(core.partsHullReach).toBe(0);
+      use({ ...cast, scene: true });
+      // The hull's cast reaches as far as its top projects along the engine shear (not the manifest's 0.25).
+      const reach = 0.25 * Math.hypot(SHADOW_SHEAR_X, SHADOW_SHEAR_Z);
+      expect(core.partsHullReach).toBeCloseTo(reach, 6);
+      // The quad holds the whole projected hull and its edge.
+      const d = core.aoDirection;
+      const quad = core.geometry.boundingBox!;
+      expect(quad.max.x - 0.4).toBeGreaterThanOrEqual(Math.abs(d.x) * reach + cast.penumbra - 1e-6);
+      nodes.weatherSunShare.value = 1;
+      nodes.sceneSunShadow.value = 0.7;
+      // Just past the hull's footprint along the shadow direction: the cast alone, at the scene's SHP shadow
+      // darkness (faithful look here: the engine's half shadow), not the manifest's transmission.
+      const dir = new Vector3(d.x, 0, d.y).normalize();
+      const edgeDistance = Math.min(0.4 / Math.abs(dir.x || 1e-9), 0.225 / Math.abs(dir.z || 1e-9));
+      const inCast = dir.clone().multiplyScalar(edgeDistance + ao.softness + 0.3 * reach);
+      const shp = sceneShpShadowOpacity(false, 1, 0.7);
+      expect(sampleWaterAlpha(core, inCast)).toBeCloseTo(shp, 4);
+      // Beyond the projected top: nothing (the old fixed 0.25 sweep reached here).
+      const beyond = dir.clone().multiplyScalar(edgeDistance + reach + 0.08);
+      expect(sampleWaterAlpha(core, beyond)).toBeCloseTo(0, 6);
+      use({ ...cast });
+      expect(sampleWaterAlpha(core, inCast)).toBeCloseTo((1 - cast.transmission ** 2.2) * 0.7, 4);
+      expect(sampleWaterAlpha(core, beyond)).toBeGreaterThan(0.1);
+    } finally {
+      nodes.dispose();
+    }
+  });
+
+  it('adds the turret and barrel as smooth projected shapes inside one contact quad for a parts cast', () => {
+    const nodes = new AtmosphereNodes();
+    const body = new BoxGeometry(0.8, 0.25, 0.45).translate(0, 0.125, 0);
+    const turretGeometry = new BoxGeometry(0.3, 0.12, 0.26).translate(0, 0.31, 0);
+    const barrelGeometry = new BoxGeometry(0.4, 0.04, 0.04).translate(0.3, 0.32, 0);
+    const placed = instantiateVoxel(
+      [
+        { role: 'body', turretOffset: 0, geometry: body },
+        { role: 'turret', turretOffset: 0, geometry: turretGeometry },
+        { role: 'barrel', turretOffset: 0, geometry: barrelGeometry },
+      ],
+      new MeshStandardNodeMaterial(),
+      nodes,
+    );
+    const scene = new Group();
+    scene.add(placed.root);
+    setShadowGround(scene, () => 0);
+    const twins = placed.root.children.filter((o): o is VoxelShadowMesh => o instanceof VoxelShadowMesh);
+    const core = twins.find((t) => t.source.parent === placed.root && t.copyIndex === 0)!;
+    const ao = { transmission: 0.5, softness: 0.07, offset: 0 };
+    const cast = {
+      transmission: 0.6,
+      length: 0.25,
+      spread: 2.5,
+      fade: 0.6,
+      shape: 'parts' as const,
+      penumbra: 0.025,
+      barrel: 0.35,
+    };
+    const options = { ...ao, cast };
+    try {
+      for (const t of twins) registerContactAO(t.source.material as MeshStandardNodeMaterial, options);
+      setShadowContact(placed.root, true, undefined, true);
+      placed.root.rotation.y = 0.8;
+      placed.turret!.rotation.y = Math.PI / 2;
+      scene.updateMatrixWorld(true);
+      // One quad draws everything: every other twin rests, so nothing darkens twice.
+      expect(twins.filter((t) => t.visible)).toEqual([core]);
+      expect(core.geometry.getAttribute('position').count).toBe(4);
+      // The barrel's ends land along the scene's shadow direction, in the quad's local frame.
+      const groundY = body.boundingBox!.min.y;
+      const project = (v: Vector3): Vector3 => {
+        const w = v.clone().applyMatrix4(placed.turret!.children[1]!.matrixWorld);
+        const landed = new Vector3(w.x + SHADOW_SHEAR_X * (w.y - groundY), 0, w.z + SHADOW_SHEAR_Z * (w.y - groundY));
+        // The drawn matrix is flat (no y column): invert its ground basis alone.
+        const m = core.matrixWorld.elements;
+        const det = m[0]! * m[10]! - m[8]! * m[2]!;
+        const X = landed.x - m[12]!,
+          Z = landed.z - m[14]!;
+        return new Vector3((X * m[10]! - Z * m[8]!) / det, 0, (m[0]! * Z - m[2]! * X) / det);
+      };
+      const tip = project(new Vector3(0.5, 0.32, 0));
+      expect(core.partsBarrel.z).toBeCloseTo(tip.x, 5);
+      expect(core.partsBarrel.w).toBeCloseTo(tip.z, 5);
+      expect(core.partsBarrelRadius).toBeCloseTo(0.02, 5);
+      expect(core.partsTurretOn).toBe(true);
+      // The quad grows to hold the sideways barrel and its edge.
+      const quad = core.geometry.boundingBox!;
+      expect(quad.max.z).toBeGreaterThan(Math.max(tip.z, -tip.z) + 0.02);
+      expect(quad.min.z).toBeLessThan(-(Math.max(tip.z, -tip.z) + 0.02));
+      nodes.weatherSunShare.value = 1;
+      nodes.sceneSunShadow.value = 0.7;
+      const parts: ContactAOParts = {
+        turret: core.partsTurret.toArray() as [number, number, number, number],
+        turretBox: core.partsTurretBox.toArray() as [number, number, number, number],
+        barrel: core.partsBarrel.toArray() as [number, number, number, number],
+        barrelRadius: core.partsBarrelRadius,
+      };
+      const expected = (x: number, z: number): number => {
+        const sweep = contactAOCastCoverage(
+          x,
+          z,
+          0.4,
+          0.225,
+          ao.softness,
+          [core.aoDirection.x, core.aoDirection.y],
+          cast,
+        );
+        return contactAOPartsOpacity(
+          contactAOCoverage(x, z, 0.4, 0.225, ao.softness),
+          sweep,
+          contactAOPartsCoverage(x, z, parts, cast.penumbra),
+          options,
+          0.7,
+        );
+      };
+      // Near the barrel's tip, off the hull: the barrel line alone, at its own (denser) darkness.
+      const near = new Vector3(tip.x - core.partsBarrel.z + core.partsBarrel.x, 0, tip.z).lerp(tip, 0.8);
+      const line = sampleWaterAlpha(core, near);
+      expect(line).toBeCloseTo(expected(near.x, near.z), 6);
+      expect(line).toBeCloseTo((1 - cast.barrel ** 2.2) * 0.7, 2);
+      // Smooth edge: half way out of the capsule edge it is about half, and gone one edge width out.
+      const across = new Vector3(-(tip.z - core.partsBarrel.y), 0, tip.x - core.partsBarrel.x).normalize();
+      const at = (d: number) =>
+        sampleWaterAlpha(core, near.clone().addScaledVector(across, core.partsBarrelRadius + d));
+      expect(at(0)).toBeCloseTo(line / 2, 2);
+      expect(at(cast.penumbra)).toBeCloseTo(0, 6);
+      // Where hull sweep and barrel overlap, the stronger darkens once (never their composition).
+      for (const p of [new Vector3(0.1, 0, 0.05), new Vector3(0.3, 0, -0.1), new Vector3(0.45, 0, 0.2)])
+        expect(sampleWaterAlpha(core, p)).toBeCloseTo(expected(p.x, p.z), 6);
+      // The barrel's shadow turns with the turret.
+      placed.turret!.rotation.y = 0;
+      scene.updateMatrixWorld(true);
+      expect(Math.hypot(core.partsBarrel.z - tip.x, core.partsBarrel.w - tip.z)).toBeGreaterThan(0.3);
+      expect(sampleWaterAlpha(core, near)).toBeLessThan(line / 10);
+      // 'blend': turret and barrel take the hull cast's own edge, fade and darkness, joining it as one shadow.
+      const blended = { ...cast, blend: true };
+      for (const t of twins) registerContactAO(t.source.material as MeshStandardNodeMaterial, { ...ao, cast: blended });
+      placed.turret!.rotation.y = Math.PI / 2;
+      scene.updateMatrixWorld(true);
+      const blendParts: ContactAOParts = {
+        turret: core.partsTurret.toArray() as [number, number, number, number],
+        turretBox: core.partsTurretBox.toArray() as [number, number, number, number],
+        barrel: core.partsBarrel.toArray() as [number, number, number, number],
+        barrelRadius: core.partsBarrelRadius,
+      };
+      const blendOptions = { ...ao, cast: blended };
+      const blendExpected = (x: number, z: number): number =>
+        contactAOPartsOpacity(
+          contactAOCoverage(x, z, 0.4, 0.225, ao.softness),
+          contactAOCastCoverage(x, z, 0.4, 0.225, ao.softness, [core.aoDirection.x, core.aoDirection.y], blended),
+          contactAOPartsCoverage(x, z, blendParts, cast.penumbra, {
+            hx: 0.4,
+            hz: 0.225,
+            softness: ao.softness,
+            cast: blended,
+            direction: [core.aoDirection.x, core.aoDirection.y],
+          }),
+          blendOptions,
+          0.7,
+        );
+      const blendLine = sampleWaterAlpha(core, near);
+      expect(blendLine).toBeCloseTo(blendExpected(near.x, near.z), 5);
+      // Never darker than the hull cast's own full strength, and lighter than the dense barrel line.
+      expect(blendLine).toBeLessThanOrEqual((1 - cast.transmission ** 2.2) * 0.7 + 1e-6);
+      expect(blendLine).toBeLessThan(line);
+      // The edge is the hull's soft outward falloff, far wider than the narrow penumbra.
+      const blendAt = (d: number) =>
+        sampleWaterAlpha(core, near.clone().addScaledVector(across, core.partsBarrelRadius + d));
+      expect(blendAt(cast.penumbra)).toBeGreaterThan(blendLine * 0.5);
+      for (const p of [new Vector3(0.1, 0, 0.05), new Vector3(0.3, 0, -0.1), new Vector3(0.45, 0, 0.2), near])
+        expect(sampleWaterAlpha(core, p)).toBeCloseTo(blendExpected(p.x, p.z), 5);
+      // A fractional 'blend' sits between the separate line and the whole sweep profile: a soft shadow that still
+      // reaches the barrel's tip, darker there than the fully blended one and lighter than the dense line.
+      const half = { ...cast, blend: 0.5 };
+      for (const t of twins) registerContactAO(t.source.material as MeshStandardNodeMaterial, { ...ao, cast: half });
+      scene.updateMatrixWorld(true);
+      const halfExpected = (x: number, z: number): number =>
+        contactAOPartsOpacity(
+          contactAOCoverage(x, z, 0.4, 0.225, ao.softness),
+          contactAOCastCoverage(x, z, 0.4, 0.225, ao.softness, [core.aoDirection.x, core.aoDirection.y], half),
+          contactAOPartsCoverage(x, z, blendParts, cast.penumbra, {
+            hx: 0.4,
+            hz: 0.225,
+            softness: ao.softness,
+            cast: half,
+            direction: [core.aoDirection.x, core.aoDirection.y],
+          }),
+          { ...ao, cast: half },
+          0.7,
+        );
+      const halfLine = sampleWaterAlpha(core, near);
+      expect(halfLine).toBeCloseTo(halfExpected(near.x, near.z), 5);
+      expect(halfLine).toBeGreaterThan(blendLine);
+      expect(halfLine).toBeLessThan(line);
+      expect(contactAOBarrelTransmission(half)).toBeCloseTo((cast.barrel + cast.transmission) / 2, 9);
+      // Its edge is wider than the separate line's and narrower than the sweep's.
+      const halfAt = (d: number) =>
+        sampleWaterAlpha(core, near.clone().addScaledVector(across, core.partsBarrelRadius + d));
+      expect(halfAt(cast.penumbra)).toBeGreaterThan(0.05 * halfLine);
+      for (const p of [new Vector3(0.1, 0, 0.05), new Vector3(0.3, 0, -0.1), new Vector3(0.45, 0, 0.2), near])
+        expect(sampleWaterAlpha(core, p)).toBeCloseTo(halfExpected(p.x, p.z), 5);
+      // The two ends are the existing profiles exactly.
+      expect(contactAOBlendAmount({ ...cast, blend: true })).toBe(1);
+      expect(contactAOBlendAmount({ ...cast, blend: false })).toBe(0);
+      expect(contactAOBlendAmount(cast)).toBe(0);
+      for (const [x, z] of [
+        [near.x, near.z],
+        [0.3, -0.1],
+      ] as const) {
+        const edgeOf = (b: boolean | number) =>
+          contactAOPartsCoverage(x, z, blendParts, cast.penumbra, {
+            hx: 0.4,
+            hz: 0.225,
+            softness: ao.softness,
+            cast: { ...cast, blend: b },
+            direction: [core.aoDirection.x, core.aoDirection.y],
+          });
+        expect(edgeOf(1)).toEqual(edgeOf(true));
+        expect(edgeOf(0)).toEqual(contactAOPartsCoverage(x, z, blendParts, cast.penumbra));
+      }
+      // A sweep cast keeps the earlier stack: no turret or barrel shapes.
+      for (const t of twins)
+        registerContactAO(t.source.material as MeshStandardNodeMaterial, { ...ao, cast: { ...cast, shape: 'sweep' } });
+      scene.updateMatrixWorld(true);
+      expect(core.partsExtent).toBe(0);
+      expect(sampleWaterAlpha(core, near)).toBeCloseTo(0, 6);
+    } finally {
+      for (const g of [body, turretGeometry, barrelGeometry]) g.dispose();
+      nodes.dispose();
+    }
+  });
+
+  it('enables configured placed-scene units only at ground height, respecting an explicit host opt-out', () => {
+    const u = unit(() => 0, new BoxGeometry(0.8, 0.2, 0.45));
+    try {
+      registerContactAO(u.body[0]!.source.material as MeshStandardNodeMaterial, {
+        transmission: 0.6,
+        softness: 0.055,
+        offset: 0.4,
+      });
+      u.scene.updateMatrixWorld(true);
+      expect(u.body[0]!.ao?.transmission).toBe(0.6);
+      u.root.position.y = 1;
+      u.scene.updateMatrixWorld(true);
+      expect(u.body[0]!.ao).toBeUndefined();
+      expect(u.body[0]!.airborne).toBe(true);
+      u.root.position.y = 0;
+      setShadowContact(u.root, false);
+      u.scene.updateMatrixWorld(true);
+      expect(u.body[0]!.ao).toBeUndefined();
+      setShadowContact(u.root, true);
+      u.scene.updateMatrixWorld(true);
+      expect(u.body[0]!.ao?.transmission).toBe(0.6);
+    } finally {
+      u.nodes.dispose();
+    }
+  });
+
+  it.each([
+    { softness: 0.055, offset: 0.4 },
+    { softness: 0.075, offset: 0.75 },
+  ])('retains the bridge and tilted-ground depth plane for a soft footprint %j', ({ softness, offset }) => {
+    const u = unit(
+      { height: (x) => x * 0.12, normal: (_x, _z, out) => out.set(-0.12, 1, 0).normalize() },
+      new BoxGeometry(0.8, 0.2, 0.45),
+    );
+    try {
+      registerContactAO(u.body[0]!.source.material as MeshStandardNodeMaterial, {
+        transmission: 0.6,
+        softness,
+        offset,
+      });
+      setShadowContact(u.root, true);
+      u.scene.updateMatrixWorld(true);
+      expect(u.body[0]!.planeNormal.x).toBeLessThan(0);
+      expect(sampleWaterAlpha(u.body[0]!, new Vector3())).toBeCloseTo(1 - 0.6 ** 2.2, 12);
+      expect(sampleWaterAlpha(u.body[0]!, new Vector3(0.4 + softness, 0, 0))).toBeCloseTo(0, 12);
+      const displacement = new Vector3().applyMatrix4(u.body[0]!.matrixWorld).sub(u.root.position);
+      expect(displacement.dot(RIGHT) * PIXELS_PER_CELL_EDGE).toBeCloseTo(CONTACT_SHADOW_OFFSET_PX * offset, 10);
+      expect(u.body[0]!.planeConstant).toBeGreaterThan(SHADOW_LIFT);
+      u.root.position.y = 2;
+      u.scene.updateMatrixWorld(true);
+      expect(u.body[0]!.planeNormal.toArray()).toEqual([0, 1, 0]);
+      const softPlane = u.body[0]!.planeConstant;
+      registerContactAO(u.body[0]!.source.material as MeshStandardNodeMaterial);
+      u.scene.updateMatrixWorld(true);
+      expect(softPlane).toBeCloseTo(u.body[0]!.planeConstant, 12);
+    } finally {
+      u.nodes.dispose();
+    }
+  });
+
   it('draws the body footprint through the unit origin, three engine pixels to the right, without shear', () => {
     const g = 0.4;
     const u = unit(() => g);
@@ -1022,10 +1684,7 @@ describe('voxel contact shadow of a grounded unit', () => {
     const height = (x: number) => Math.max(0, 0.4 * (x - 10));
     const slope = new Vector3(-0.4, 1, 0).normalize();
     const body = new BoxGeometry(1, 0.4, 0.6);
-    const u = unit(
-      { height, normal: (x, _z, out) => (x > 10 ? out.copy(slope) : out.set(0, 1, 0)) },
-      body,
-    );
+    const u = unit({ height, normal: (x, _z, out) => (x > 10 ? out.copy(slope) : out.set(0, 1, 0)) }, body);
     try {
       u.root.position.set(10.2, height(10.2), 20);
       setShadowContact(u.root, true);

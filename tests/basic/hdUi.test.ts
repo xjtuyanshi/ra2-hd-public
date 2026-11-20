@@ -900,6 +900,36 @@ describe('HD sidebar drawing', () => {
     ]);
     expect(bands[0]?.style.globalAlpha).toBeCloseTo(0.8);
   });
+  it('draws the native power slot art in native order when it is available, keeping the procedural bar otherwise', () => {
+    const s = hdSidebar();
+    const frames = [0, 1, 2, 3, 4].map((id) => ({ id, width: 12, height: 2 }) as unknown as ImageBitmap);
+    const art = { width: 12, height: 2, frames };
+    const { ctx, calls } = recording();
+    drawSidebar(ctx, s, { ...fallback, power: () => art }, { scale: 1, time: 0 });
+    const slots = calls.filter((c) => c.name === 'drawImage' && frames.includes(c.args[0] as ImageBitmap));
+    expect(slots.length).toBe(s.layout.power.slots);
+    const used = s.power.used,
+      reserve = s.power.reserve,
+      surplus = s.power.surplus;
+    const order = slots.map((c) => frames.indexOf(c.args[0] as ImageBitmap));
+    expect(order).toEqual([
+      ...Array(s.layout.power.slots - used - reserve - surplus).fill(0),
+      ...Array(surplus).fill(1),
+      ...Array(reserve).fill(2),
+      ...Array(used).fill(3),
+    ]);
+    expect(slots[0]!.args.slice(1)).toEqual([s.layout.power.x, s.layout.power.y, 12, 2]);
+    expect(slots[1]!.args[2]).toBe(s.layout.power.y + s.layout.power.slotHeight);
+    s.power.flash = 2;
+    const flashed = recording();
+    drawSidebar(flashed.ctx, s, { ...fallback, power: () => art }, { scale: 1, time: 0 });
+    expect(flashed.calls.some((c) => c.name === 'drawImage' && c.args[0] === frames[4])).toBe(true);
+    const procedural = recording();
+    drawSidebar(procedural.ctx, s, { ...fallback, power: () => null }, { scale: 1, time: 0 });
+    expect(procedural.calls.some((c) => c.name === 'drawImage' && frames.includes(c.args[0] as ImageBitmap))).toBe(
+      false,
+    );
+  });
   it('chrome paints images at the anchors, clips radar, and replaces fallback tab plates', () => {
     const s = hdSidebar();
     const { ctx, calls } = recording();

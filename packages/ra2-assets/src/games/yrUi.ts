@@ -15,6 +15,10 @@ export const YR_UI = Object.freeze({
   sidebarArchiveNumbers: [1, 2, 2],
   tabShapes: ['tab00.shp', 'tab01.shp', 'tab02.shp', 'tab03.shp'],
   sidebarPalette: 'sidebar.pal',
+  /** Power bar slots: POWERP.SHP loaded at 0x63F7CA from the same per-side sidebar archive as the tabs. */
+  powerShape: 'powerp.shp',
+  /** Placement grid cells: CellClass 0x47EC90 draws [0x8A03FC] (loaded from this shape) with CC_Draw_Shape 0x4AED70. */
+  placeShape: 'place.shp',
   /**
    * Battlefield marks drawn from one shape with one palette. Rank: 0x70A990 draws [0xAC147C] (loaded from the pips
    * shape at 0x5F770A) frame 14 for veteran and 15 for elite at the bracket corner (0x70AA4F); frame 19, a 2x2
@@ -117,4 +121,20 @@ export function yrCameos(
       },
     },
   };
+}
+
+/** POWERP.SHP of each side's sidebar archive, with that archive's SIDEBAR.PAL (side 2 shares side 1's archive). */
+export function yrPowerShapes(
+  install: Pick<GameInstall, 'readArchive'>,
+): { side: number; shape: ShpFile; palette: Palette }[] {
+  return YR_UI.sidebarArchiveNumbers.map((number, side) => {
+    const stem = `sidec${String(number).padStart(2, '0')}`;
+    for (const mix of [`${stem}md.mix`, `${stem}.mix`]) {
+      const shape = install.readArchive(mix, YR_UI.powerShape),
+        palette = install.readArchive(mix, YR_UI.sidebarPalette);
+      if (shape !== undefined && palette !== undefined)
+        return { side, shape: ShpFile.parse(shape), palette: Palette.parse(palette) };
+    }
+    throw new Error(`Missing ${YR_UI.powerShape} for side ${side}`);
+  });
 }

@@ -11,6 +11,7 @@ import {
 } from '../../../games/renderPassthrough';
 import type { FrameRect, VmFrameRenderer } from './vmFrameRenderer';
 import type { HdUi } from './hdUi';
+import type { HdCommandOverlay } from './hdCommandOverlay';
 import type { HdStallMonitor, HdStallActivity } from './hdStallMonitor';
 import { devicePixelBox } from './devicePixelBox';
 import type { LookPreset } from '../../../../packages/hd-renderer/src/HdRenderer';
@@ -32,6 +33,9 @@ import { QualityGovernor } from '../../../../packages/hd-renderer/src/qualityGov
 import { FramePacer } from '../../../graphics/framePacer';
 import { createWebGpuFrameCapture } from '../../../graphics/webGpuFrameCapture';
 import { t } from '../../shared/i18n/translate';
+
+/** Farm directory selected by the optional baked-vehicle page path. */
+export const VEHICLE_PAGES_DIR = 'vehicles-pages';
 
 /**
  * HD remaster bridge (development only, `?hd=1`): draws the running match with the HD renderer on a canvas under the
@@ -68,6 +72,8 @@ export interface HdBridgeHost {
   frameRenderer: VmFrameRenderer;
   /** Redraw the game frame (the transparent rectangle changed). */
   invalidate(): void;
+  /** Draw the game picture again at once, in the same display frame (its marks moved), presenting a newer one if due. */
+  redrawPicture?(): void;
   /** Current guest frame size, or null before the first frame. */
   frameSize(): { width: number; height: number } | null;
   /** Read-only local input position; cursor shape always comes from the guest snapshot. */
@@ -373,7 +379,10 @@ export interface HdBridgeCombatState extends Pick<GameRenderState, 'frame' | 'vi
     layout: Pick<GameRenderSidebar['layout'], 'sidebar' | 'commandBar'>;
   } | null;
   effects:
-    | (Pick<GameRenderEffects, 'anims' | 'bullets' | 'lasers' | 'electricBolts' | 'radBeams' | 'waves'> & {
+    | (Pick<
+        GameRenderEffects,
+        'anims' | 'bullets' | 'lineTrails' | 'lasers' | 'electricBolts' | 'radBeams' | 'waves'
+      > & {
         /** Partial animation evidence must not establish complete combat observation. */
         animsTruncated: boolean;
       })
@@ -419,6 +428,7 @@ const combatSnapshot = (state: GameRenderState | null): HdBridgeCombatState | nu
           anims: effects.anims.slice(0, MAX_COMBAT_DIAGNOSTIC_ANIMS),
           animsTruncated: effects.anims.length > MAX_COMBAT_DIAGNOSTIC_ANIMS,
           bullets: effects.bullets,
+          lineTrails: effects.lineTrails,
           lasers: effects.lasers,
           electricBolts: effects.electricBolts,
           radBeams: effects.radBeams,
@@ -539,6 +549,25 @@ export type HdBridgeControl = (() => void) & {
   frame(frame: VmFrame): void;
 };
 
+/**
+ * Box (engine pixels around the object's position) holding the marks YR draws for a mobile object: health bar and
+ * bracket top about 30 px above, rank chevrons and pips down to about 20 px below, group number at the left. Larger
+ * than one object's marks; a neighbour's marks in it stay with the nearer object (frameShift.ts).
+ */
+const MOBILE_MARK_BOX = { left: -36, top: -46, right: 36, bottom: 26 } as const;
+/** A larger shift (engine pixels) is a teleport or a stale picture: those marks stay where the game drew them. */
+const MARK_SHIFT_LIMIT = 48;
+/** Received states kept for the marks' picture frames, and the longest gap (logic frames) interpolated across. */
+const MARK_STATE_HISTORY = 16;
+const MARK_STATE_GAP = 6;
+interface MarkPosition {
+  x: number;
+  y: number;
+  z: number;
+  sites?: readonly { x: number; y: number; width?: number; height?: number }[];
+  paintOrder?: readonly [number, number];
+}
+
 export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
   if (host.frameRenderer.backend !== 'WebGL2') {
     // Canvas 2D draws every frame opaque: neither the key nor the transparent rectangle could show the HD view.
@@ -595,6 +624,7 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
   let enabled = true;
   let menuSide: number | null = null;
   let ui: HdUi | null = null;
+  let commandLayer: HdCommandOverlay | null = null;
   let stallMonitor: HdStallMonitor | null = null;
   let uiEnabled = params.get('hd-ui') === '1';
   let latestState: GameRenderState | null = null;
@@ -685,8 +715,12 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
     publishedTier = tier;
     host.publishQuality?.(tier, live?.hd.qualityTiers ?? 0);
   };
-  const uiVisible = () => enabled && uiEnabled && revealed && !!hole && fadeFinished;
-  const syncUiVisibility = () => ui?.setEnabled(uiVisible());
+  const hdShowing = () => enabled && revealed && !!hole && fadeFinished;
+  const uiVisible = () => uiEnabled && hdShowing();
+  const syncUiVisibility = () => {
+    ui?.setEnabled(uiVisible());
+    commandLayer?.setEnabled(hdShowing());
+  };
   const storage = browserWarmStorage();
   /** Layout the view was last shown with (this page load or an earlier one), see `layout`. */
   let shownLayout: HdShownLayout | null = readShownLayout(storage);
@@ -941,6 +975,16 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
       })
       .catch((error) => console.warn('[HD] interface layer unavailable', error));
   }
+  if (import.meta.env.DEV && params.get('hd-cmd') === '1') {
+    void import('./hdCommandOverlay')
+      .then(({ startHdCommandOverlay }) => {
+        if (stopped) return;
+        commandLayer = startHdCommandOverlay(host);
+        commandLayer.setEnabled(hdShowing());
+        commandLayer.update(latestState?.commandOverlay ?? null);
+      })
+      .catch((error) => console.warn('[HD] command overlay layer unavailable', error));
+  }
   // The stall recorder and its development-server sink: like the interface layer, behind DEV so that neither the
   // recorder nor a request to the log route exists in a production build.
   if (import.meta.env.DEV) {
@@ -960,6 +1004,22 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
   let appliedBuffer: HdShownLayout | null = null;
   let pendingBuffer: { key: string; since: number } | null = null;
   const passthroughFlags = parsePassthroughFlags(params.get('hd-passthrough'));
+  /**
+   * `hd-cmd=1` (development): the HD view draws the command overlays (drag band, placement grid) from the game's draw
+   * journal and the game stops drawing them natively. The overlay flags are requested only while the journal reads
+   * back valid, so an unreadable journal leaves the original drawing in place.
+   */
+  const commandOverlayWanted = import.meta.env.DEV && params.get('hd-cmd') === '1';
+  let commandOverlayAlive = false;
+  const wantedFlags = () => {
+    const caps = commandOverlayAlive ? commandLayer?.capabilities() : null;
+    if (!caps) return passthroughFlags;
+    return (
+      passthroughFlags |
+      (caps.dragBand ? RENDER_PASSTHROUGH.dragBand : 0) |
+      (caps.placement ? RENDER_PASSTHROUGH.placement : 0)
+    );
+  };
   /** Only the terrain category fills the tactical view with the key colour; without it no pixel could be keyed. */
   const keyable = (passthroughFlags & RENDER_PASSTHROUGH.terrain) !== 0;
   /** Guest passthrough state: requested flags (0 = off) and whether the game accepted them. */
@@ -974,6 +1034,107 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
   /** Key rectangle kept for PASSTHROUGH_TRAIL_MS after switching off (see PASSTHROUGH_TRAIL_MS). */
   let keyRect: FrameRect | null = null;
   let keyUntil = 0;
+  /** Battle picture last handed to the page, and the key of the mark shift last set for it (see updateMarkShift). */
+  let shiftPicture: VmFrame | null = null;
+  let shiftKey = '';
+  /**
+   * Engine positions of mobile objects in the most recent received states, oldest first. A picture can show a frame the
+   * view has not been handed yet (nativeDrawQueue), so this follows every received state.
+   */
+  const markStates: {
+    frame: number;
+    view: { x: number; y: number };
+    objects: Map<number, MarkPosition>;
+    state?: GameRenderState;
+  }[] = [];
+  const noteMarkState = (state: GameRenderState) => {
+    const last = markStates.at(-1);
+    if (!state.view || last?.state === state) return;
+    if (last && state.frame < last.frame) markStates.length = 0;
+    const objects = new Map<number, MarkPosition>();
+    for (const object of state.objects)
+      if (object.kind !== 'building')
+        objects.set(object.uid, {
+          x: object.x,
+          y: object.y,
+          z: object.z,
+          sites: object.markSites,
+          paintOrder: object.renderOrder ? [object.renderOrder.layer, object.renderOrder.index] : undefined,
+        });
+    const entry = { frame: state.frame, view: { x: state.view.x, y: state.view.y }, objects, state };
+    if (last?.frame === state.frame) markStates[markStates.length - 1] = entry;
+    else markStates.push(entry);
+    if (markStates.length > MARK_STATE_HISTORY) markStates.shift();
+  };
+  /** Engine positions and view at logic `frame`, linear between two received states; null when not covered. */
+  const depictedAt = (frame: number) => {
+    const after = markStates.findIndex((entry) => entry.frame >= frame);
+    if (after < 0) return null;
+    const b = markStates[after]!;
+    if (b.frame === frame) return b;
+    const a = after > 0 ? markStates[after - 1]! : null;
+    if (!a || b.frame - a.frame > MARK_STATE_GAP) return null;
+    const w = (frame - a.frame) / (b.frame - a.frame);
+    const objects = new Map<number, MarkPosition>();
+    for (const [uid, pa] of a.objects) {
+      const pb = b.objects.get(uid);
+      if (pb)
+        objects.set(uid, {
+          x: pa.x + (pb.x - pa.x) * w,
+          y: pa.y + (pb.y - pa.y) * w,
+          z: pa.z + (pb.z - pa.z) * w,
+          sites: pa.sites,
+          paintOrder: w < 0.5 ? pa.paintOrder : pb.paintOrder,
+        });
+    }
+    return { view: { x: a.view.x + (b.view.x - a.view.x) * w, y: a.view.y + (b.view.y - a.view.y) * w }, objects };
+  };
+  /**
+   * The game draws the marks of a mobile object (selection bracket, health bar, pips, rank, group number) around the
+   * object's position in its own picture, which shows an older logic frame than the HD view presents (measured on
+   * stage-1 test-bed tanks: the marks trailed the hull by 1.1 to 1.8 logic frames, up to 23 engine pixels on a cruising
+   * Apocalypse tank, more while the camera scrolled). Each mark is moved by the distance between the object in that
+   * picture's frame and the object as presented now (LiveView.presentedShifts), so marks and hull move as one, as in
+   * the original picture. Called for every new picture before it is painted and after every HD frame; the picture is
+   * drawn again at once when the shift changed, in the same display frame as the HD view. `?hd-mark-follow=0` keeps
+   * every mark where the game drew it (A/B comparison).
+   */
+  const markFollow = params.get('hd-mark-follow') !== '0';
+  const updateMarkShift = (redraw: boolean) => {
+    const picture = shiftPicture;
+    const depicted =
+      markFollow && live && hole && keyRect && picture?.stateFrame !== undefined
+        ? depictedAt(picture.stateFrame)
+        : null;
+    const shifts = depicted ? live!.presentedShifts(depicted) : null;
+    const rect = keyRect;
+    const regions =
+      shifts && rect
+        ? shifts
+            .filter((shift) => Math.hypot(shift.dx, shift.dy) <= MARK_SHIFT_LIMIT)
+            .map((shift) => ({
+              anchorX: shift.x + rect.x,
+              anchorY: shift.y + rect.y,
+              ...MOBILE_MARK_BOX,
+              sites: depicted?.objects.get(shift.uid)?.sites,
+              paintOrder: depicted?.objects.get(shift.uid)?.paintOrder,
+              dx: shift.dx,
+              dy: shift.dy,
+            }))
+        : [];
+    const key = regions.length
+      ? `${picture!.stateFrame}:${regions
+          .map(
+            (r) =>
+              `${r.anchorX},${r.anchorY},${Math.round(r.dx)},${Math.round(r.dy)}:${r.paintOrder?.join(',') ?? ''}:${r.sites?.map((s) => `${s.x},${s.y},${s.width ?? 1},${s.height ?? 1}`).join('/') ?? ''}`,
+          )
+          .join(';')}`
+      : '';
+    if (key === shiftKey) return;
+    shiftKey = key;
+    host.frameRenderer.setRegionShift(regions.length ? { stateFrame: picture!.stateFrame!, regions } : null);
+    if (redraw) host.redrawPicture?.();
+  };
 
   // The key programs are compiled now, not inside the frame that first shows the HD view.
   if (keyable && !passthroughUnsupported) host.frameRenderer.prepareTransparentKey();
@@ -1104,7 +1265,7 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
       timeline.fadeStartedAt = fadeStartedAt;
     }
     setHole(rect, reason);
-    if (fadeFinished) requestPassthrough(passthroughFlags);
+    if (fadeFinished) requestPassthrough(wantedFlags());
     return true;
   };
   const hideForUnavailableState = (reason: string) => {
@@ -1379,6 +1540,8 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
       syncPreparationNotice();
     }
     if (!picture.rgb565) return;
+    shiftPicture = picture;
+    updateMarkShift(false);
     const rect = tacticalRect();
     if (!rect) return;
     // Both runtimes acknowledge the configuration write before a rendered frame applies it. Keep the full HD
@@ -1423,8 +1586,7 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
     const look = params.get('hd-look');
     const preset: LookPreset | undefined =
       look === 'faithful' || look === 'golden' || look === 'cinematic' ? look : undefined;
-    const projectionDir = params
-      .get('hd-vproj')
+    const projectionDir = (params.get('hd-veh') === 'pages' ? VEHICLE_PAGES_DIR : params.get('hd-vproj'))
       ?.trim()
       .replace(/^\/+|\/+$/g, '');
     let tuningModule: typeof import('../../../../packages/hd-renderer/src/ra2/lush2Tuning') | null = null;
@@ -1452,8 +1614,13 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
           ...(timeOfDay !== undefined ? { timeOfDay } : {}),
           ...(dayHour !== undefined ? { dayHour } : {}),
           ...parseWeatherParams(params, { weather: 'hd-weather', intensity: 'hd-weather-intensity' }),
-          // hd-fx=enhanced: the remaster's modern effects around the engine's own anims (default: faithful).
-          effects: params.get('hd-fx') === 'enhanced' ? 'enhanced' : 'faithful',
+          // Explicit faithful uses native envelopes. Omitted/unknown values keep the historical default garnish.
+          effects:
+            params.get('hd-fx') === 'enhanced'
+              ? 'enhanced'
+              : params.get('hd-fx') === 'faithful'
+                ? 'native'
+                : 'faithful',
           nativeDetail: params.get('hd-native-detail') === 'mirror' ? 'mirror' : 'ignore',
           // Development opt-in: retain the default effect cards unless explicitly selected.
           volumetricEffects: params.get('hd-fxvol') === 'ray' ? 'ray' : 'off',
@@ -1640,6 +1807,8 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
     latestState = state;
     inBattle = !!state?.map;
     ui?.update(state?.sidebar ?? null);
+    commandOverlayAlive = commandOverlayWanted && !!state?.commandOverlay;
+    commandLayer?.update(state?.commandOverlay ?? null);
     if (state?.sidebar && state.sidebar.side >= 0) menuSide = state.sidebar.side;
     const mapName = state?.map?.fileName?.replace(/\.[^.]+$/, '') ?? null;
     const mapId = mapName?.toLowerCase() ?? null;
@@ -1712,6 +1881,7 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
       return;
     }
     hidePending = null;
+    noteMarkState(state);
     if (liveMap !== mapId || !live) {
       setHole(null, 'view-preparing');
       load(mapId, mapName);
@@ -2033,10 +2203,10 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
         fadeFinished = true;
         timeline.fadeFinishedAt = now;
         syncUiVisibility();
-        requestPassthrough(passthroughFlags);
+        requestPassthrough(wantedFlags());
       }
       present();
-    } else if (hole && fadeFinished) requestPassthrough(passthroughFlags);
+    } else if (hole && fadeFinished) requestPassthrough(wantedFlags());
     else if (passthroughEverRequested && passthroughRequest === 0 && passthroughConfirmed !== 0) requestPassthrough(0);
     // Take a due native request before drawing can delay its timer. The independent timer still delivers states
     // without display callbacks or ready art; both paths share the same minimum interval and outstanding request.
@@ -2082,6 +2252,7 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
           }
         }
         live.render();
+        updateMarkShift(true);
         diagnostics?.draw(enabled && revealed && !!hole);
         shownFrames++;
         if (enabled && revealed && hole) host.presented?.(pushed?.frame ?? stateFrame);
@@ -2157,6 +2328,16 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
       return enabled;
     },
     ui: {
+      /** Last decoded command-overlay journal (`hd-cmd=1`) and whether its flags are being requested. */
+      get commandOverlay() {
+        return {
+          alive: commandOverlayAlive,
+          status: latestState?.commandOverlayStatus ?? null,
+          requested: passthroughRequest,
+          confirmed: passthroughConfirmed,
+          journal: latestState?.commandOverlay ? structuredClone(latestState.commandOverlay) : null,
+        };
+      },
       get state() {
         // Return a detached copy so console/test drivers cannot mutate the live bridge's retained snapshot.
         return latestState?.sidebar ? structuredClone(latestState.sidebar) : null;
@@ -2222,6 +2403,8 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
     publish(null);
     ui?.dispose();
     ui = null;
+    commandLayer?.dispose();
+    commandLayer = null;
     stallMonitor?.dispose();
     stallMonitor = null;
     latestState = null;
@@ -2243,6 +2426,7 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
     matchMap = null;
     matchTypes.clear();
     host.frameRenderer.setTransparentKey(null);
+    host.frameRenderer.setRegionShift(null);
     host.frameRenderer.setTransparentRect(null);
     host.frameRenderer.setOpacityRegion(null);
     tuningPanel?.dispose();
@@ -2303,7 +2487,7 @@ function toSnapshot(state: GameRenderState): LiveSnapshot {
       anims: state.effects.anims.filter((anim) => !anim.invisible && anim.frameCount > 0),
       bullets: state.effects.bullets
         .filter((bullet) => !bullet.inviso)
-        .map(({ id, uid, x, y, z, type, frame, velocity, owner, ownerPalette }) => ({
+        .map(({ id, uid, x, y, z, type, frame, velocity, owner, ownerPalette, palette }) => ({
           id,
           uid,
           x,
@@ -2314,7 +2498,9 @@ function toSnapshot(state: GameRenderState): LiveSnapshot {
           velocity,
           ...(owner !== undefined ? { owner } : {}),
           ...(ownerPalette ? { ownerPalette } : {}),
+          ...(palette ? { palette } : {}),
         })),
+      lineTrails: state.effects.lineTrails,
       beams: [
         ...state.effects.lasers.map(({ source, target, innerColor }) => ({
           source,
@@ -2349,6 +2535,7 @@ function toSnapshot(state: GameRenderState): LiveSnapshot {
       kind: object.kind,
       type: object.type,
       ...(object.imageType ? { imageType: object.imageType } : {}),
+      ...(object.disguise ? { disguise: { ...object.disguise } } : {}),
       ...(object.nativeHidden !== undefined ? { nativeHidden: object.nativeHidden } : {}),
       ...(object.translucent !== undefined ? { translucent: object.translucent } : {}),
       ...(object.tint !== undefined
@@ -2363,6 +2550,7 @@ function toSnapshot(state: GameRenderState): LiveSnapshot {
       facingRaw: object.facingRaw,
       ...(object.turretFacingRaw !== undefined ? { turretFacingRaw: object.turretFacingRaw } : {}),
       ...(object.turretIndex !== undefined ? { turretIndex: object.turretIndex } : {}),
+      ...(object.spawnAway !== undefined ? { spawnAway: object.spawnAway } : {}),
       ...(object.buildState !== undefined ? { buildState: object.buildState } : {}),
       ...(object.buildupFrame !== undefined ? { buildupFrame: object.buildupFrame } : {}),
       ...(object.buildingFrame !== undefined ? { buildingFrame: object.buildingFrame } : {}),
@@ -2376,6 +2564,7 @@ function toSnapshot(state: GameRenderState): LiveSnapshot {
       ...(object.infantryDrawFacingRaw !== undefined ? { infantryDrawFacingRaw: object.infantryDrawFacingRaw } : {}),
       ...(object.renderOrder !== undefined ? { renderOrder: object.renderOrder } : {}),
       ...(object.tilt !== undefined ? { tilt: object.tilt } : {}),
+      ...(object.shadow !== undefined ? { shadow: { ...object.shadow, normal: { ...object.shadow.normal } } } : {}),
       health: object.health,
       isSelected: object.isSelected,
     })),

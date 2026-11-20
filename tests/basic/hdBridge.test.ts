@@ -228,6 +228,7 @@ function setup(
     setOpacityRegion: vi.fn(),
     prepareTransparentKey: vi.fn(),
     setMarkLight: vi.fn(),
+    setRegionShift: vi.fn(),
   };
   let state: GameRenderState | null = null;
   let frameSize = { width: 800, height: 600 };
@@ -248,11 +249,13 @@ function setup(
   const status = vi.fn((_text: string | null) => undefined);
   const quality = vi.fn((_tier: number | null, _tiers: number) => undefined);
   const stalls = vi.fn((_count: number, _longestMs: number) => undefined);
+  const redrawPicture = vi.fn();
   const stop = startHdBridge({
     vm: vm as unknown as VmShell,
     screen: screen as unknown as HTMLCanvasElement,
     frameRenderer: renderer as unknown as VmFrameRenderer,
     invalidate: vi.fn(),
+    redrawPicture,
     frameSize: () => frameSize,
     publishStatus: status,
     publishQuality: quality,
@@ -264,6 +267,7 @@ function setup(
     status,
     quality,
     stalls,
+    redrawPicture,
     vm,
     renderer,
     screen,
@@ -573,6 +577,7 @@ describe('HD bridge development measurement', () => {
       particleSystems: [],
       mindControlLinks: [],
       bullets: [{ id: 1, uid: 11, type: 'TEST', ...source, inviso: false }],
+      lineTrails: [{ id: 6, ownerId: 1, color: [216, 216, 255], segments: [{ source, target, intensity: 239 }] }],
       lasers: [{ source, target, innerColor: [255, 0, 0] }],
       electricBolts: [{ source, target, alternateColor: false }],
       radBeams: [
@@ -623,6 +628,7 @@ describe('HD bridge development measurement', () => {
       'bullets',
       'electricBolts',
       'lasers',
+      'lineTrails',
       'radBeams',
       'waves',
     ]);
@@ -634,6 +640,7 @@ describe('HD bridge development measurement', () => {
     copy.sidebar!.frame.width = 1;
     copy.sidebar!.layout.sidebar.x = -1;
     copy.sidebar!.layout.commandBar!.y = -1;
+    copy.effects!.lineTrails![0]!.segments[0]!.source.x = -1;
     copy.effects!.bullets[0]!.inviso = true;
     copy.effects!.anims[0]!.x = -1;
     copy.effects!.anims[0]!.type = 'DETACHED';
@@ -1114,6 +1121,16 @@ describe('HD bridge look parameters', () => {
     await goLive(harness, view);
     expect(view.hd.settings).toMatchObject({ tone: null });
     expect(view.hd.applySettings).toHaveBeenCalledTimes(1);
+    harness.stop();
+  });
+
+  it('hd-veh=pages loads the vehicles-pages projection library instead of hd-vproj', async () => {
+    const harness = setup('?hd=1&hd-vlook=remaster&hd-vproj=vehicles-hd&hd-veh=pages');
+    await goLive(harness, fakeLookView());
+    expect(liveView.create).toHaveBeenCalledWith(
+      harness.hdCanvas,
+      expect.objectContaining({ voxelProjection: '/hd-cache/vehicles-pages' }),
+    );
     harness.stop();
   });
 
@@ -1879,6 +1896,66 @@ describe('HD bridge fallback notice', () => {
     harness.nativeFrame();
     expect(harness.renderer.setTransparentKey).toHaveBeenLastCalledWith(KEY);
     expect(harness.status).not.toHaveBeenCalledWith(expect.any(String));
+    harness.stop();
+  });
+});
+
+describe('HD bridge native marks follow the presented objects', () => {
+  it('moves each object\'s marks of a picture by its presented shift and redraws the picture after an HD frame', async () => {
+    const harness = setup();
+    const view = Object.assign(fakeView(), {
+      presentedShifts: vi.fn((_depicted: { view: { x: number; y: number }; objects: ReadonlyMap<number, unknown> }) => [
+        { uid: 1, x: 100, y: 120, dx: 6.4, dy: -3 },
+        // A teleport-sized jump keeps the game's own marks.
+        { uid: 8, x: 300, y: 200, dx: 90, dy: 0 },
+      ]),
+    });
+    await goLive(harness, view);
+    // Two received states two frames apart: the picture of the frame between them is interpolated.
+    const moved = (frame: number, x: number) => {
+      const state = battle(frame);
+      Object.assign(state.objects[0]!, { x, y: 256, z: 0 });
+      state.view = { x: 100 + frame - 40, y: 200 };
+      return state;
+    };
+    harness.setState(moved(40, 1000));
+    await advance(17);
+    harness.setState(moved(42, 1100));
+    await advance(17);
+    const picture = (stateFrame?: number) =>
+      ({
+        ...{ width: 800, height: 600 },
+        rgb565: new Uint16Array(800 * 600).fill(0xf81f),
+        ...(stateFrame !== undefined ? { stateFrame } : {}),
+      }) as VmFrame;
+    harness.redrawPicture.mockClear();
+    harness.stop.frame(picture(41));
+    const depicted = view.presentedShifts.mock.calls.at(-1)![0];
+    expect(depicted.view).toEqual({ x: 101, y: 200 });
+    expect(depicted.objects.get(1)).toEqual({ x: 1050, y: 256, z: 0 });
+    expect(harness.renderer.setRegionShift).toHaveBeenLastCalledWith({
+      stateFrame: 41,
+      regions: [{ anchorX: 100, anchorY: 120, left: -36, top: -46, right: 36, bottom: 26, dx: 6.4, dy: -3 }],
+    });
+    // The picture is about to be painted with that shift: no extra redraw.
+    expect(harness.redrawPicture).not.toHaveBeenCalled();
+
+    // The next HD frame presents the object further on: the same picture is drawn again with the new shift.
+    view.presentedShifts.mockReturnValue([{ uid: 1, x: 100, y: 120, dx: 9.6, dy: -4.2 }]);
+    await advance(17);
+    expect(harness.renderer.setRegionShift).toHaveBeenLastCalledWith({
+      stateFrame: 41,
+      regions: [{ anchorX: 100, anchorY: 120, left: -36, top: -46, right: 36, bottom: 26, dx: 9.6, dy: -4.2 }],
+    });
+    expect(harness.redrawPicture).toHaveBeenCalled();
+
+    // A frame no received state covers, or a picture that does not say which frame it shows, keeps every mark where
+    // the game drew it.
+    harness.stop.frame(picture(30));
+    expect(harness.renderer.setRegionShift).toHaveBeenLastCalledWith(null);
+    harness.stop.frame(picture(41));
+    harness.stop.frame(picture());
+    expect(harness.renderer.setRegionShift).toHaveBeenLastCalledWith(null);
     harness.stop();
   });
 });

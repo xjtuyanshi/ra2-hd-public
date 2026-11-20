@@ -126,3 +126,26 @@ it('menu identity follows the displayed picture, including deferred enhancement,
   presenter.destroy();
   expect(presenter.displayedFrame).toBeNull();
 });
+it('redraw draws the frame on screen again at once without counting a presentation', () => {
+  const { presenter, output, hooks, flush } = fixture();
+  presenter.redraw();
+  expect(output.draw).not.toHaveBeenCalled();
+  const shown = frame();
+  presenter.submit(shown);
+  flush();
+  expect(output.draw).toHaveBeenCalledOnce();
+  presenter.redraw();
+  expect(output.draw).toHaveBeenCalledTimes(2);
+  expect(output.draw.mock.calls[1]![0]).toBe(shown);
+  expect(hooks.presented).toHaveBeenCalledOnce();
+  expect(presenter.presentedFrames).toBe(1);
+  // A newer submitted frame is presented at once, as a normal presentation; its scheduled draw then has nothing to do.
+  const newer = frame();
+  presenter.submit(newer);
+  presenter.redraw();
+  expect(output.draw).toHaveBeenCalledTimes(3);
+  expect(output.draw.mock.calls[2]![0]).toBe(newer);
+  expect(hooks.presented).toHaveBeenCalledTimes(2);
+  flush();
+  expect(output.draw).toHaveBeenCalledTimes(3);
+});

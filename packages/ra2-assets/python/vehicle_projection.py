@@ -196,6 +196,65 @@ def paint_channels(colour: np.ndarray, coverage: np.ndarray, source_colour: np.n
     return paint
 
 
+def srgb_from_linear(linear: np.ndarray) -> np.ndarray:
+    c = np.clip(np.asarray(linear, np.float64), 0, None)
+    return np.where(c <= 0.0031308, c * 12.92, 1.055 * c ** (1 / 2.4) - 0.055) * 255
+
+
+def shaded_paint_channels(colour: np.ndarray, house: np.ndarray, ramp: np.ndarray, level: float, strength: float,
+                          exposure: float = 1.0, min_area: int = MIN_PAINT_AREA) -> tuple[np.ndarray, np.ndarray]:
+    """House paint that multiplies a fully shaded redraw instead of replacing it (pages with baked form light).
+
+    `colour` is the page colour as stored (sRGB 0..255; the renderer multiplies it by `exposure` before decoding) and
+    `house` the redraw's own house-paint mask. Every painted texel points at one ramp position `level` (0 = remap index
+    16, 1 = index 31); the ratio channel carries the texel's luminance relative to that ramp entry, so the remapped
+    colour keeps the redraw's light and dark (rounded drums, hoops, bevel highlights) for any player colour. The
+    luminance-based ramp_position instead walks the ramp, whose bright entries turn shading into flat saturated paint.
+    `strength` below 1 leaves part of the texel to a neutral grey of the same luminance, which replaces the redraw's own
+    paint hue under the mask: every player colour is desaturated alike (a muted brick red for a bright red house) and no
+    hue of the redraw bleeds into another player's colour. Components smaller than `min_area` texels are dropped (specks
+    at mask borders). Returns the page colour (grey under the paint) and the paint channels."""
+    colour = np.asarray(colour, np.float32)
+    selected = np.asarray(house) > 0.5
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(selected.astype(np.uint8), connectivity=8)
+    small = np.flatnonzero(stats[:, cv2.CC_STAT_AREA] < min_area)
+    selected &= ~np.isin(labels, small[small > 0])
+    paint = np.zeros((*selected.shape, 3), np.float32)
+    out = colour.copy()
+    if not selected.any():
+        return out, paint
+    lum = luminance(np.clip(colour[selected] * exposure, 0, 255))
+    ramp_linear = linear_rgb(ramp)
+    position = float(np.clip(level, 0, 1)) * (len(ramp) - 1)
+    lower = int(min(math.floor(position), len(ramp) - 2))
+    entry = ramp_linear[lower] + (position - lower) * (ramp_linear[lower + 1] - ramp_linear[lower])
+    ratio = np.clip(lum / max(float(entry @ np.array([0.2126, 0.7152, 0.0722])), 1e-6), 0, 2)
+    paint[selected] = np.stack([np.full_like(ratio, strength), np.full_like(ratio, level), ratio / 2], -1)
+    out[selected] = (srgb_from_linear(lum) / exposure)[:, None]
+    return out, paint
+
+
+def toned_paint_channels(mask: np.ndarray, diffuse: np.ndarray, specular: np.ndarray,
+                         min_area: int = MIN_PAINT_AREA) -> np.ndarray:
+    """Normalised float RGB ready for uint8 packing: paint mask, white specular, diffuse / 2.
+
+    Drop the same <= 0.5 mask pixels and small 8-connected components as shaded_paint_channels.
+    Preserve the surviving mask weights; diffuse and specular never leak outside the paint.
+    """
+    mask = np.asarray(mask, np.float32)
+    diffuse = np.broadcast_to(np.asarray(diffuse, np.float32), mask.shape)
+    specular = np.broadcast_to(np.asarray(specular, np.float32), mask.shape)
+    selected = mask > 0.5
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(selected.astype(np.uint8), connectivity=8)
+    small = np.flatnonzero(stats[:, cv2.CC_STAT_AREA] < min_area)
+    selected &= ~np.isin(labels, small[small > 0])
+    paint = np.zeros((*mask.shape, 3), np.float32)
+    paint[selected] = np.stack([np.clip(mask[selected], 0, 1),
+                                np.clip(specular[selected], 0, 1),
+                                np.clip(diffuse[selected] / 2, 0, 1)], -1)
+    return paint
+
+
 def dilate_colour(colour: np.ndarray, alpha: np.ndarray) -> np.ndarray:
     """Nearest foreground colour everywhere in a frame's gutter, without changing alpha."""
     valid = alpha > 0.02
@@ -218,6 +277,7 @@ class Frame:
     pivot: np.ndarray
     outline: np.ndarray
     registration: Registration
+    shadow: np.ndarray | None = None  # Eight linear receiver factors, aligned to the untrimmed colour frame.
 
 
 def pack_frames(frames: list[Frame], padding: int = PADDING, max_width: int = 4096):
@@ -261,6 +321,31 @@ def pack_frames(frames: list[Frame], padding: int = PADDING, max_width: int = 40
         manifest_frames.append({'k': frame.k, 'facing': frame.facing, 'pivot': (frame.pivot + offset).tolist(),
                                 'rect': [px + padding, py + padding, x1 - x0, y1 - y0]})
     return colour_atlas, paint_atlas, manifest_frames
+
+
+def pack_shadow_frames(frames: list[Frame], packed: list[dict], size: tuple[int, int], padding: int = PADDING):
+    """Use the colour packer's exact crops, pivots and gutters for eight positive relative-yaw buckets."""
+    if padding < 12 or len(frames) != len(packed):
+        raise ValueError('Invalid shadow layout')
+    width, height = size
+    layers = np.full((8, height, width, 4), 255, np.uint8)
+    for frame, entry in zip(frames, packed):
+        factors = frame.shadow
+        if (factors is None or factors.shape != (8, *frame.alpha.shape)
+                or not np.isfinite(factors).all() or factors.min() < 0 or factors.max() > 1):
+            raise ValueError('Expected eight finite shadow factor frames in [0,1]')
+        x, y, w, h = entry['rect']
+        shift = np.asarray(entry['pivot']) - frame.pivot
+        x0, y0 = np.rint(np.array([x, y]) - shift).astype(int)
+        if entry['k'] != frame.k or x0 < 0 or y0 < 0 or x0+w > frame.alpha.shape[1] or y0+h > frame.alpha.shape[0]:
+            raise ValueError('Shadow layout differs from colour')
+        alpha = np.pad(frame.alpha[y0:y0+h, x0:x0+w], padding)
+        for layer in range(8):
+            factor = np.pad(factors[layer, y0:y0+h, x0:x0+w, None], ((padding,padding),(padding,padding),(0,0)))
+            filled = dilate_colour(factor, alpha)[..., 0]
+            pixels = np.rint(filled * 255).clip(0,255).astype(np.uint8)
+            layers[layer, y-padding:y+h+padding, x-padding:x+w+padding, :3] = pixels[..., None]
+    return layers
 
 
 def review_sheet(frames: list[Frame], path: Path):
@@ -456,6 +541,60 @@ def compose_sheet(bake: Path, part: str, out: Path, facings: list[int], cols: in
 
 def manifest_atlases(path: Path, spec: dict) -> list[Path]:
     """Validate the atlas references shared by index building and farm installation."""
+    cutout = spec.get('cutout')
+    if 'cutout' in spec and (isinstance(cutout, bool) or not isinstance(cutout, (int, float))
+                             or not math.isfinite(cutout) or not 0 < cutout <= 1):
+        raise ValueError(f'{path.name}: invalid projection page cutout')
+    if 'contactAO' in spec:
+        ao = spec['contactAO']
+        limits = {'transmission': (0.1, 1), 'softness': (0, 0.5), 'offset': (0, 1)}
+        if not isinstance(ao, dict) or any(
+            isinstance(ao.get(key), bool) or not isinstance(ao.get(key), (int, float))
+            or not math.isfinite(ao[key]) or not low <= ao[key] <= high
+            or (key == 'softness' and ao[key] == 0)
+            for key, (low, high) in limits.items()
+        ):
+            raise ValueError(f'{path.name}: invalid voxel contact AO')
+        if 'cast' in ao:
+            cast = ao['cast']
+            limits = {'transmission': (0.1, 1), 'length': (0, 1), 'spread': (0, 4), 'fade': (0, 1)}
+            if not isinstance(cast, dict) or any(
+                isinstance(cast.get(key), bool) or not isinstance(cast.get(key), (int, float))
+                or not math.isfinite(cast[key]) or not low <= cast[key] <= high
+                or (key == 'length' and cast[key] == 0)
+                for key, (low, high) in limits.items()
+            ):
+                raise ValueError(f'{path.name}: invalid voxel contact AO cast')
+            optional = {'penumbra': (0.04, 0, 0.25), 'stretch': (1, 0.5, 4), 'barrel': (1, 0.1, 1)}
+            blend = cast.get('blend', False)
+            if not isinstance(cast.get('scene', False), bool) or cast.get('shape', 'sweep') not in ('sweep', 'geometry', 'parts') or not (
+                isinstance(blend, bool)
+                or (isinstance(blend, (int, float)) and math.isfinite(blend) and 0 <= blend <= 1)
+            ) or any(
+                isinstance(cast.get(key, d), bool) or not isinstance(cast.get(key, d), (int, float))
+                or not math.isfinite(cast.get(key, d)) or not low <= cast.get(key, d) <= high
+                for key, (d, low, high) in optional.items()
+            ):
+                raise ValueError(f'{path.name}: invalid voxel contact AO cast')
+    house = spec.get('house')
+    if isinstance(house, dict) and 'tone' in house:
+        tone = house['tone']
+        def finite_range(value, low, high, positive=False):
+            return (not isinstance(value, bool) and isinstance(value, (int, float))
+                    and math.isfinite(value) and low <= value <= high and (not positive or value > 0))
+        lightness = tone.get('lightness') if isinstance(tone, dict) else None
+        chroma = tone.get('chroma') if isinstance(tone, dict) else None
+        chroma = chroma if isinstance(chroma, list) and len(chroma) == 2 else [chroma]
+        if (not isinstance(lightness, list) or len(lightness) not in (2, 3)
+                or not finite_range(lightness[0], -1, 1) or not finite_range(lightness[1], 0, 2, True)
+                or (len(lightness) == 3 and not finite_range(lightness[2], 0, 4, True))
+                or not all(finite_range(c, 0, 2) for c in chroma) or not finite_range(tone.get('gamma'), 0, 4, True)
+                or ('hue' in tone and not (isinstance(tone['hue'], list) and len(tone['hue']) == 4
+                                           and finite_range(tone['hue'][0], 0, 360)
+                                           and finite_range(tone['hue'][1], 0, 180, True) and tone['hue'][1] < 180
+                                           and finite_range(tone['hue'][2], -180, 180)
+                                           and finite_range(tone['hue'][3], 0, 2, True)))):
+            raise ValueError(f'{path.name}: invalid projection house tone')
     if not isinstance(spec.get('parts'), dict) or not spec['parts']:
         raise ValueError(f'{path.name}: missing atlas parts')
     atlases = set()
@@ -468,7 +607,52 @@ def manifest_atlases(path: Path, spec: dict) -> list[Path]:
             if not atlas.is_file():
                 raise ValueError(f'{path.name}: missing atlas {name}')
             atlases.add(atlas)
+        if 'shadow' in part:
+            shadow = part['shadow']
+            layers = shadow.get('layers') if isinstance(shadow, dict) else None
+            if not isinstance(layers, list) or len(layers) != 8:
+                raise ValueError(f'{path.name}: expected eight shadow layers')
+            size = part.get('size')
+            if not isinstance(size, list) or len(size) != 2 or any(type(n) is not int or n <= 0 for n in size):
+                raise ValueError(f'{path.name}: invalid shadow atlas size')
+            for name in layers:
+                if not isinstance(name, str) or Path(name).name != name or not name.endswith('.png'):
+                    raise ValueError(f'{path.name}: invalid shadow atlas name')
+                atlas = path.parent / name
+                if not atlas.is_file():
+                    raise ValueError(f'{path.name}: missing shadow atlas {name}')
+                with Image.open(atlas) as image:
+                    if list(image.size) != size:
+                        raise ValueError(f'{path.name}: shadow atlas dimensions differ')
+                atlases.add(atlas)
     return sorted(atlases)
+
+
+def dark_blob_frames(page: np.ndarray, frames: list[dict], level: float = 25.0, ratio: float = 4.0,
+                     floor: int = 600) -> list[dict]:
+    """Frames of a packed colour page whose largest opaque near-black blob breaks from its neighbouring facings.
+
+    A bake that loses a surface in one facing (a turret well rendered as a hole) leaves an opaque black patch that the
+    facings either side of it do not have. Each frame's largest 8-connected component of opaque pixels (alpha > 127)
+    with every channel below `level` is compared with the larger of its two neighbours' (frames are a full turn,
+    so the first and last are neighbours); a frame is flagged when that blob is at least `floor` pixels and `ratio`
+    times the neighbours'. Shade that grows with facing (a hull side turned from the light) changes smoothly from
+    frame to frame, and vents or track gaps are small, so neither trips it.
+    """
+    sizes = []
+    for frame in frames:
+        x, y, w, h = (int(v) for v in frame['rect'])
+        tile = page[y:y + h, x:x + w].astype(np.float32)
+        # Near black in every channel (the page's own 0-255 code values): deep reds have low luminance but are paint.
+        dark = (tile[..., 3] > 127) & (tile[..., :3].max(axis=-1) < level)
+        count, _, stats, _ = cv2.connectedComponentsWithStats(dark.astype(np.uint8), connectivity=8)
+        sizes.append(int(stats[1:, cv2.CC_STAT_AREA].max()) if count > 1 else 0)
+    flagged = []
+    for i, (frame, size) in enumerate(zip(frames, sizes)):
+        neighbours = max(sizes[i - 1], sizes[(i + 1) % len(sizes)]) if len(sizes) > 1 else 0
+        if size >= floor and size >= ratio * max(neighbours, 1):
+            flagged.append({'k': frame.get('k', i), 'blob': size, 'neighbours': neighbours})
+    return flagged
 
 
 def build_index(out: Path) -> dict:
@@ -772,6 +956,9 @@ def main(argv=None):
     lifter.add_argument('--out', type=Path, required=True)
     lifter.add_argument('--type', required=True)
     lifter.add_argument('--gamma', type=float, required=True, help='lightness exponent: < 1 lifts, > 1 darkens (0 < gamma <= 3)')
+    blobs = commands.add_parser('dark-blobs', help='flag frames of a built type with an out-of-family black blob')
+    blobs.add_argument('--build-dir', type=Path, required=True)
+    blobs.add_argument('--type', required=True)
     locker = commands.add_parser('lock', help='restore design colours and optionally camouflage on a redraw sheet')
     locker.add_argument('--design', type=Path, required=True, help='image-model input sheet (input.png)')
     locker.add_argument('--redraw', type=Path, required=True, help='image-model result (output.png)')
@@ -800,6 +987,16 @@ def main(argv=None):
             locked = chroma_lock(design, redraw, tuple(int(v) for v in design[0, 0]), args.sigma, args.strength)
         Image.fromarray(locked, mode).save(args.out)
         return
+    if args.command == 'dark-blobs':
+        spec = json.loads((args.build_dir / f'{file_stem(args.type)}.json').read_text())
+        flagged = {}
+        for part, info in spec['parts'].items():
+            with Image.open(args.build_dir / info['colour']) as im:
+                found = dark_blob_frames(np.asarray(im.convert('RGBA')), info['frames'])
+            if found:
+                flagged[part] = found
+        print(json.dumps(flagged, indent=2))
+        return 1 if flagged else 0
     if args.command == 'sheet':
         if '-' in args.facings:
             first, last = map(int, args.facings.split('-'))
@@ -838,4 +1035,4 @@ def main(argv=None):
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())

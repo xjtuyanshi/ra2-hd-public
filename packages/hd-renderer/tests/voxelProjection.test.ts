@@ -1,6 +1,9 @@
+import { setShadowGround, VoxelShadowMesh } from '../src/ra2/voxelShadow';
+import { voxelRelativeYaw, meshRelativeYaw } from '../src/ra2/voxelArticulation';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DataTexture,
+  DataArrayTexture,
   DirectionalLight,
   HemisphereLight,
   LinearFilter,
@@ -10,6 +13,7 @@ import {
   MeshBasicNodeMaterial,
   PerspectiveCamera,
   Quaternion,
+  RedFormat,
   Scene,
   Texture,
   Vector3,
@@ -19,11 +23,15 @@ import { lights, positionGeometry, uniform, vec3 } from 'three/tsl';
 import { AtmosphereNodes } from '../src/atmosphere';
 import { bindSlots, hasSlotBinder } from '../src/materialSlots';
 import {
+  toneHouseColour,
+  houseHueWeight,
   facingFromMatrix,
   parseVoxelProjectionIndex,
   parseVoxelProjectionManifest,
+  projectionSmoothVoxelOptions,
   projectVoxelPoint,
   projectionFramePair,
+  projectionYawPair,
   type VoxelProjectionManifest,
 } from '../src/ra2/voxelProjectionMath';
 import {
@@ -35,7 +43,13 @@ import {
   voxelProjectionFor,
   voxelProjectionLibrary,
 } from '../src/ra2/voxelProjection';
-import { voxelLightingFor, voxelMaterialFor, voxelProjectedMaterialFor } from '../src/ra2/vpl';
+import {
+  meshEmissionBoost,
+  voxelEmissionBoost,
+  voxelLightingFor,
+  voxelMaterialFor,
+  voxelProjectedMaterialFor,
+} from '../src/ra2/vpl';
 import { voxelPbrFor, voxelPbrMaterialFor } from '../src/ra2/voxelPbr';
 import {
   VOXEL_REFLECTION_AMBIENT,
@@ -44,6 +58,10 @@ import {
 } from '../src/ra2/voxelReflectionColour';
 import { buildVoxelGeometry, instantiateVoxel, projectVoxelMaterials, updateVoxelNativeDepth } from '../src/ra2/voxels';
 import { buildSmoothVoxelGeometry } from '../src/ra2/voxelSmoothGeometry';
+import { smoothVoxelOptions, buildSmoothSection, type SmoothMeshData } from '../src/ra2/voxelSmooth';
+import { smoothVoxelPartGeometries } from '../src/ra2/voxelSmoothGeometry';
+import type { SmoothSectionBuilder } from '../src/ra2/voxelSmoothPool';
+import { VoxelUnit as VoxelRoot } from '../src/ra2/voxels';
 import { syntheticSection } from './fixtures/syntheticVoxels';
 import type { VoxelModel } from '../../ra2-assets/src/manifest';
 import { VoxelUnits } from '../src/live/voxelUnits';
@@ -153,6 +171,329 @@ describe('voxel projection coordinate contract', () => {
 });
 
 describe('projection manifest validation', () => {
+  it('validates eight aligned relative-yaw layers and wraps positive local yaw independently of facing', () => {
+    const spec = manifest();
+    for (const shadow of [
+      null,
+      {},
+      { layers: [] },
+      { layers: Array(7).fill('x.png') },
+      { layers: [...Array(7).fill('x.png'), '../x.png'] },
+    ]) {
+      expect(() => parseVoxelProjectionManifest({ ...spec, parts: { body: { ...spec.parts.body!, shadow } } })).toThrow(
+        'shadow',
+      );
+    }
+    const layers = Array.from({ length: 8 }, (_, i) => `shadow_${i}.png`);
+    spec.parts.body!.shadow = { layers };
+    expect(parseVoxelProjectionManifest(spec).parts.body!.shadow!.layers).toEqual(layers);
+    expect(projectionYawPair(0)).toEqual({ k0: 0, k1: 1, w: 0 });
+    expect(projectionYawPair(Math.PI / 2)).toEqual({ k0: 2, k1: 3, w: 0 });
+    expect(projectionYawPair(-Math.PI / 8)).toEqual({ k0: 7, k1: 0, w: 0.5 });
+    expect(projectionYawPair(2 * Math.PI + Math.PI / 8).w).toBeCloseTo(0.5);
+  });
+  it('reads the root-owned joint on each draw, including direct Group turns, twins and separate instances', () => {
+    const nodes = new AtmosphereNodes();
+    const material = voxelMaterialFor(null, nodes);
+    const parts = buildVoxelGeometry(model, null, nodes);
+    const first = instantiateVoxel(parts, material, nodes),
+      second = instantiateVoxel(parts, material, nodes);
+    const body = first.root.partMeshes[0]!;
+    expect(first.root.articulation.joint).toBe(first.turret);
+    first.turret!.rotation.y = Math.PI / 2;
+    first.root.rotation.y = 1.7;
+    expect(voxelRelativeYaw(body)).toBe(Math.PI / 2);
+    expect(voxelRelativeYaw(second.root.partMeshes[0])).toBe(0);
+    const twin = new Mesh();
+    Object.assign(twin, { source: body });
+    expect(voxelRelativeYaw(twin)).toBe(Math.PI / 2);
+    // A notification-free turn is the shooter's path; the per-object uniform must read it again.
+    first.turret!.rotation.y = -Math.PI;
+    meshRelativeYaw.update({ object: twin });
+    expect(meshRelativeYaw.value).toBe(-Math.PI);
+    meshRelativeYaw.update({ object: second.root.partMeshes[0] });
+    expect(meshRelativeYaw.value).toBe(0);
+    first.root.replaceGeometry(new Map([[parts[0]!.geometry, parts[1]!.geometry]]));
+    expect(voxelRelativeYaw(body)).toBe(-Math.PI);
+    expect(voxelRelativeYaw(new Mesh())).toBe(0);
+    for (const part of parts) part.geometry.dispose();
+    nodes.dispose();
+  });
+  it('validates optional soft contact footprints without changing legacy manifests', () => {
+    const contactAO = { transmission: 0.6, softness: 0.055, offset: 0.4 };
+    expect(parseVoxelProjectionManifest(manifest()).contactAO).toBeUndefined();
+    expect(parseVoxelProjectionManifest({ ...manifest(), contactAO }).contactAO).toEqual(contactAO);
+    for (const bad of [
+      null,
+      true,
+      [],
+      {},
+      { ...contactAO, softness: 0 },
+      { ...contactAO, transmission: NaN },
+      { ...contactAO, offset: 2 },
+      { ...contactAO, softness: '0.05' },
+    ])
+      expect(() => parseVoxelProjectionManifest({ ...manifest(), contactAO: bad })).toThrow('contact AO');
+  });
+
+  it('validates optional cast fields, including every finite boundary', () => {
+    const ao = { transmission: 0.6, softness: 0.055, offset: 0.4 };
+    const cast = { transmission: 0.45, length: 0.25, spread: 1.5, fade: 0.5 };
+    for (const valid of [
+      cast,
+      { transmission: 0.1, length: 1, spread: 0, fade: 0 },
+      { transmission: 1, length: Number.MIN_VALUE, spread: 4, fade: 1 },
+      { ...cast, shape: 'geometry', stretch: 3, penumbra: 0.012 },
+      { ...cast, shape: 'sweep', stretch: 0.5, penumbra: 0 },
+      { ...cast, stretch: 4, penumbra: 0.25 },
+      { ...cast, shape: 'parts', stretch: 1, penumbra: 0.025, barrel: 0.35 },
+      { ...cast, shape: 'parts', barrel: 0.1 },
+      { ...cast, barrel: 1 },
+      { ...cast, shape: 'parts', blend: true },
+      { ...cast, shape: 'parts', penumbra: 0.025, barrel: 0.35, blend: 0.5 },
+      { ...cast, blend: 0 },
+      { ...cast, blend: 1 },
+      { ...cast, shape: 'parts', scene: true },
+      { ...cast, scene: false },
+    ])
+      expect(
+        parseVoxelProjectionManifest({ ...manifest(), contactAO: { ...ao, cast: valid } }).contactAO?.cast,
+      ).toEqual(valid);
+    const invalid: unknown[] = [null, true, [], {}, 'cast'];
+    for (const [key, values] of Object.entries({
+      transmission: [0.099, 1.01],
+      length: [0, -0.1, 1.01],
+      spread: [-0.1, 4.01],
+      fade: [-0.1, 1.01],
+    }))
+      for (const value of [...values, NaN, Infinity, -Infinity, null, true, '0.5', undefined])
+        invalid.push({ ...cast, [key]: value });
+    for (const [key, values] of Object.entries({
+      shape: ['projected', '', null, true, 1],
+      stretch: [0.49, 4.01, NaN, Infinity, null, true, '2'],
+      penumbra: [-0.01, 0.26, NaN, Infinity, null, true, '0.02'],
+      barrel: [0.099, 1.01, NaN, Infinity, null, true, '0.4'],
+      blend: [-0.01, 1.01, NaN, Infinity, null, 'true'],
+      scene: [null, 1, 0, 'true'],
+    }))
+      for (const value of values) invalid.push({ ...cast, [key]: value });
+    for (const bad of invalid)
+      expect(() => parseVoxelProjectionManifest({ ...manifest(), contactAO: { ...ao, cast: bad } })).toThrow(
+        'contact AO cast',
+      );
+  });
+
+  it('validates opt-in house tone and retains the legacy house contract', () => {
+    const house = { first: 16, count: 16 };
+    const tone = { lightness: [-0.08, 0.85], chroma: 0.6, gamma: 1 };
+    expect(parseVoxelProjectionManifest(manifest()).house).toEqual(house);
+    for (const valid of [
+      tone,
+      { lightness: [-1, 2], chroma: 0, gamma: 4 },
+      { lightness: [1, Number.MIN_VALUE], chroma: 2, gamma: Number.MIN_VALUE },
+    ])
+      expect(parseVoxelProjectionManifest({ ...manifest(), house: { ...house, tone: valid } }).house?.tone).toEqual(
+        valid,
+      );
+    const extended = { lightness: [0, 0.93, 1.64], chroma: [0.35, 0.57], gamma: 0.7 };
+    expect(parseVoxelProjectionManifest({ ...manifest(), house: { ...house, tone: extended } }).house?.tone).toEqual(
+      extended,
+    );
+    for (const hue of [
+      [108, 30, -40, 0.88],
+      [0, Number.MIN_VALUE, -180, 2],
+      [360, 179.9, 180, Number.MIN_VALUE],
+    ])
+      expect(
+        parseVoxelProjectionManifest({ ...manifest(), house: { ...house, tone: { ...tone, hue } } }).house?.tone,
+      ).toEqual({ ...tone, hue });
+    const invalid: unknown[] = [
+      null,
+      true,
+      [],
+      {},
+      { ...tone, lightness: [0] },
+      { ...tone, lightness: [0, 1, 0] },
+      { ...tone, lightness: [0, 1, 4.5] },
+      { ...tone, lightness: [0, 1, 1, 1] },
+      { ...tone, chroma: [0.5] },
+      { ...tone, chroma: [0.5, 2.5] },
+      { ...tone, chroma: [-0.1, 0.5] },
+      { ...tone, hue: [108, 30, -40] },
+      { ...tone, hue: [108, 30, -40, 0.88, 1] },
+      { ...tone, hue: [-1, 30, -40, 0.88] },
+      { ...tone, hue: [361, 30, -40, 0.88] },
+      { ...tone, hue: [108, 0, -40, 0.88] },
+      { ...tone, hue: [108, 180, -40, 0.88] },
+      { ...tone, hue: [108, 30, -181, 0.88] },
+      { ...tone, hue: [108, 30, 181, 0.88] },
+      { ...tone, hue: [108, 30, -40, 0] },
+      { ...tone, hue: [108, 30, -40, 2.01] },
+      { ...tone, hue: [108, 30, NaN, 0.88] },
+      { ...tone, hue: [108, 30, '-40', 0.88] },
+      { ...tone, hue: null },
+    ];
+    for (const bad of [-1.01, 1.01, NaN, Infinity, null, true, '0']) invalid.push({ ...tone, lightness: [bad, 1] });
+    for (const bad of [0, -0.1, 2.01, NaN, Infinity, null, true, '1']) invalid.push({ ...tone, lightness: [0, bad] });
+    for (const [key, values] of Object.entries({ chroma: [-0.1, 2.01], gamma: [0, -0.1, 4.01] }))
+      for (const value of [...values, NaN, Infinity, null, true, '1', undefined])
+        invalid.push({ ...tone, [key]: value });
+    for (const bad of invalid)
+      expect(() => parseVoxelProjectionManifest({ ...manifest(), house: { ...house, tone: bad } })).toThrow(
+        'house tone',
+      );
+  });
+
+  it('applies the lightness power and the lightness-dependent chroma factor', () => {
+    const tone = {
+      lightness: [0, 0.93, 1.64] as [number, number, number],
+      chroma: [0.35, 0.57] as [number, number],
+      gamma: 0.7,
+    };
+    const oklabL = (rgb: [number, number, number]) => {
+      const lms = [
+        0.4122214708 * rgb[0] + 0.5363325363 * rgb[1] + 0.0514459929 * rgb[2],
+        0.2119034982 * rgb[0] + 0.6806995451 * rgb[1] + 0.1073969566 * rgb[2],
+        0.0883024619 * rgb[0] + 0.2817188376 * rgb[1] + 0.6299787005 * rgb[2],
+      ].map(Math.cbrt);
+      return 0.2104542553 * lms[0]! + 0.793617785 * lms[1]! - 0.0040720468 * lms[2]!;
+    };
+    for (const rgb of [
+      [1, 0.01, 0.01],
+      [0.98, 1, 0.005],
+    ] as [number, number, number][]) {
+      const toned = toneHouseColour(rgb, tone);
+      expect(oklabL(toned)).toBeCloseTo(0.93 * Math.pow(oklabL(rgb), 1.64), 5);
+    }
+    // Same as the two-number form when p = 1 and c1 = 0.
+    const short = { lightness: [-0.08, 0.85] as [number, number], chroma: 0.6, gamma: 1 };
+    const long = {
+      lightness: [-0.08, 0.85, 1] as [number, number, number],
+      chroma: [0.6, 0] as [number, number],
+      gamma: 1,
+    };
+    toneHouseColour([0.7, 0.2, 0.1], long).forEach((n, i) =>
+      expect(n).toBeCloseTo(toneHouseColour([0.7, 0.2, 0.1], short)[i]!, 12),
+    );
+  });
+
+  it('turns only paints inside the hue band and fades the band out at its edge', () => {
+    const base = { lightness: [0, 1] as [number, number], chroma: 1, gamma: 1 };
+    const band = { ...base, hue: [108, 30, -40, 0.85] as [number, number, number, number] };
+    const lab = (rgb: [number, number, number]) => {
+      const lms = [
+        0.4122214708 * rgb[0] + 0.5363325363 * rgb[1] + 0.0514459929 * rgb[2],
+        0.2119034982 * rgb[0] + 0.6806995451 * rgb[1] + 0.1073969566 * rgb[2],
+        0.0883024619 * rgb[0] + 0.2817188376 * rgb[1] + 0.6299787005 * rgb[2],
+      ].map(Math.cbrt);
+      return [
+        0.2104542553 * lms[0]! + 0.793617785 * lms[1]! - 0.0040720468 * lms[2]!,
+        1.9779984951 * lms[0]! - 2.428592205 * lms[1]! + 0.4505937099 * lms[2]!,
+        0.0259040371 * lms[0]! + 0.7827717662 * lms[1]! - 0.808675766 * lms[2]!,
+      ];
+    };
+    const hueOf = (rgb: [number, number, number]) => {
+      const [, a, b] = lab(rgb);
+      return (Math.atan2(b!, a!) * 180) / Math.PI;
+    };
+    // Lemon yellow sits at the band centre: hue turns by the full shift toward orange, lightness by the full factor.
+    const lemon: [number, number, number] = [0.55, 0.52, 0.12]; // in gamut after the turn (no clamp)
+    const gold = toneHouseColour(lemon, band);
+    expect(Math.abs(hueOf(lemon) - 108)).toBeLessThan(3);
+    expect(hueOf(gold)).toBeCloseTo(hueOf(lemon) - 40 * houseHueWeight(lab(lemon)[1]!, lab(lemon)[2]!, band.hue), 3);
+    expect(lab(gold)[0]).toBeCloseTo(
+      lab(lemon)[0]! * (1 - 0.15 * houseHueWeight(lab(lemon)[1]!, lab(lemon)[2]!, band.hue)),
+      4,
+    );
+    expect(hueOf(gold)).toBeLessThan(hueOf(lemon) - 30);
+    // Red, green, blue and greys are outside the band and unchanged.
+    for (const rgb of [
+      [0.6, 0.02, 0.02],
+      [0.02, 0.5, 0.03],
+      [0.02, 0.05, 0.6],
+      [0.3, 0.3, 0.3],
+      [0, 0, 0],
+    ] as [number, number, number][])
+      toneHouseColour(rgb, band).forEach((n, i) => expect(n).toBeCloseTo(toneHouseColour(rgb, base)[i]!, 10));
+    // The weight is 1 at the centre, 0 at and past the edge, and smooth between.
+    const at = (deg: number) =>
+      houseHueWeight(Math.cos((deg * Math.PI) / 180), Math.sin((deg * Math.PI) / 180), band.hue);
+    expect(at(108)).toBeCloseTo(1, 12);
+    expect(at(138)).toBeCloseTo(0, 12);
+    expect(at(78)).toBeCloseTo(0, 12);
+    expect(at(150)).toBe(0);
+    expect(at(123)).toBeGreaterThan(0.5);
+    expect(at(123)).toBeLessThan(0.95);
+    expect(at(133)).toBeLessThan(at(123));
+    expect(houseHueWeight(0, 0, band.hue)).toBe(0);
+  });
+
+  it('round trips linear sRGB through OKLab and tones red and yellow independently', () => {
+    const identity = { lightness: [0, 1] as [number, number], chroma: 1, gamma: 1 };
+    for (const rgb of [
+      [0, 0, 0],
+      [1, 1, 1],
+      [1, 0, 0],
+      [1, 1, 0],
+      [0.1, 0.4, 0.8],
+    ] as [number, number, number][])
+      toneHouseColour(rgb, identity).forEach((n, i) => expect(n).toBeCloseTo(rgb[i]!, 6));
+    const tone = { lightness: [-0.08, 0.85] as [number, number], chroma: 0.6, gamma: 1 };
+    for (const [rgb, expected] of [
+      [
+        [1, 0, 0],
+        [0.3226905452, 0.0184456819, 0.0112349087],
+      ],
+      [
+        [1, 1, 0],
+        [0.4397655833, 0.4467652787, 0.0691557877],
+      ],
+    ] as [number[], number[]][])
+      toneHouseColour(rgb as [number, number, number], tone).forEach((n, i) => expect(n).toBeCloseTo(expected[i]!, 8));
+    expect(toneHouseColour([1, 0, 0], { lightness: [-1, 1], chroma: 0, gamma: 1 })).toEqual([0, 0, 0]);
+  });
+
+  it('keeps cutout opt-in and rejects ambiguous thresholds', () => {
+    expect(parseVoxelProjectionManifest(manifest()).cutout).toBeUndefined();
+    for (const cutout of [0.01, 0.5, 1])
+      expect(parseVoxelProjectionManifest({ ...manifest(), cutout }).cutout).toBe(cutout);
+    for (const cutout of [0, -1, 1.01, NaN, Infinity, null, true, '0.5'])
+      expect(() => parseVoxelProjectionManifest({ ...manifest(), cutout })).toThrow('cutout');
+  });
+  it('merges only validated partial mesh fields over session settings without changing the input', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const input = { ...manifest(), smooth: { shape: 'imls', aoRays: 0, supersample: 1, groundOcclusion: 0, typo: 1 } };
+    const parsed = parseVoxelProjectionManifest(input);
+    expect(parsed.smooth).toEqual({ shape: 'imls', aoRays: 0 });
+    expect(input.smooth).toHaveProperty('typo');
+    const session = smoothVoxelOptions({ bandOut: 0.1, aoRays: 8 });
+    expect(projectionSmoothVoxelOptions(session, parsed)).toEqual({ ...session, shape: 'imls', aoRays: 0 });
+    expect(session.shape).toBe('occupancy');
+    expect(warn).toHaveBeenCalledOnce();
+  });
+  it.each([null, [], 3, 'imls', { shape: 'other', bandIn: 0.5, aoRays: 257 }, { shape: false }])(
+    'ignores a fully invalid smooth block %j with one warning and retains the pages',
+    (smooth) => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const parsed = parseVoxelProjectionManifest({ ...manifest(), smooth });
+      expect(parsed.smooth).toBeUndefined();
+      expect(parsed.parts.body).toBeDefined();
+      expect(projectionSmoothVoxelOptions({ aoRays: 0 }, parsed)).toEqual(smoothVoxelOptions({ aoRays: 0 }));
+      expect(warn).toHaveBeenCalledOnce();
+    },
+  );
+  it('keeps absent and empty smooth blocks silent and preserves every session setting', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const original = manifest();
+    expect(parseVoxelProjectionManifest(original)).toBe(original);
+    for (const parsed of [original, parseVoxelProjectionManifest({ ...original, smooth: {} })]) {
+      expect(parsed.smooth).toBeUndefined();
+      expect(projectionSmoothVoxelOptions({ shape: 'imls', groundOcclusion: false }, parsed)).toEqual(
+        smoothVoxelOptions({ shape: 'imls', groundOcclusion: false }),
+      );
+    }
+    expect(warn).not.toHaveBeenCalled();
+  });
   it('accepts civilian and turreted sets with out-of-rect pivots', () => {
     expect(parseVoxelProjectionManifest(manifest(), ['body', 'turret']).frames).toBe(16);
     const civilian = manifest(false);
@@ -201,6 +542,13 @@ describe('projection manifest validation', () => {
     for (const exposure of [0.5, 4.5, NaN, '1.6', null])
       expect(() => parseVoxelProjectionManifest({ ...spec, exposure })).toThrow('exposure');
   });
+  it('accepts baked page shading and rejects other shading values', () => {
+    const spec = manifest();
+    expect(parseVoxelProjectionManifest(spec).shading).toBeUndefined();
+    expect(parseVoxelProjectionManifest({ ...spec, shading: 'baked' }).shading).toBe('baked');
+    for (const shading of ['lit', 1, null])
+      expect(() => parseVoxelProjectionManifest({ ...spec, shading })).toThrow('shading');
+  });
   it('rejects invalid dimensions, geometry values and escaping asset paths', () => {
     const bad = manifest();
     bad.parts.body!.frames[0]!.rect = [319, 0, 16, 16];
@@ -223,6 +571,36 @@ describe('projection manifest validation', () => {
 });
 
 describe('projected materials and shader compilation', () => {
+  it('carries manifest ground contact into placed, late-adopted and native-depth units', () => {
+    const nodes = new AtmosphereNodes();
+    const spec = { ...manifest(), contactAO: { transmission: 0.6, softness: 0.055, offset: 0.4 } };
+    const make = (name: 'body' | 'turret') =>
+      createVoxelProjectionPart(spec, name, nodes.own(new Texture()), nodes.own(new Texture()));
+    const parts = buildVoxelGeometry(model, new Uint8Array(768), nodes);
+    const placed = instantiateVoxel(parts, parts[0]!.material!, nodes);
+    const scene = new Scene();
+    scene.add(placed.root);
+    setShadowGround(scene, () => 0);
+    scene.updateMatrixWorld(true);
+    const twin = placed.root.children.find((o): o is VoxelShadowMesh => o instanceof VoxelShadowMesh)!;
+    expect(twin.ao).toBeUndefined();
+    expect(
+      projectVoxelMaterials(
+        parts,
+        new Uint8Array(768),
+        { manifest: spec, parts: { body: make('body'), turret: make('turret') } },
+        nodes,
+      ),
+    ).toBe(true);
+    placed.root.replacePartMaterials(parts.map((p) => p.material!));
+    updateVoxelNativeDepth(placed, new Vector3());
+    scene.updateMatrixWorld(true);
+    expect(twin.ao).toEqual(spec.contactAO);
+    expect(placed.root.children.filter((o) => o instanceof VoxelShadowMesh && o.visible)).toHaveLength(1);
+    parts.forEach((p) => p.geometry.dispose());
+    nodes.dispose();
+  });
+
   it('assigns a turret-only atlas material to both turret and barrel geometry', () => {
     const nodes = new AtmosphereNodes();
     const spec = turretManifest();
@@ -334,17 +712,33 @@ describe('projected materials and shader compilation', () => {
     nodes.dispose();
   });
   /** WebGPU (WGSL) or WebGL2 (GLSL) shaders of a projected body part and of its water reflection twin. */
-  const shaders = (spec: VoxelProjectionManifest, forceWebGL = false, turret = false) => {
+  const shaders = (
+    spec: VoxelProjectionManifest,
+    forceWebGL = false,
+    turret = false,
+    variant: 'main' | 'native' | 'opacity' = 'main',
+  ) => {
     const nodes = new AtmosphereNodes();
     const size = spec.parts.body!.size;
     const texture = () => nodes.own(new DataTexture(new Uint8Array(size[0] * size[1] * 4), size[0], size[1]));
-    const part = createVoxelProjectionPart(spec, turret ? 'turret' : 'body', texture(), texture());
+    const shadow = spec.parts[turret ? 'turret' : 'body']?.shadow
+      ? nodes.own(new DataArrayTexture(new Uint8Array(size[0] * size[1] * 8).fill(255), size[0], size[1], 8))
+      : undefined;
+    if (shadow) {
+      shadow.format = RedFormat;
+      shadow.magFilter = LinearFilter;
+      shadow.minFilter = LinearMipmapLinearFilter;
+      shadow.generateMipmaps = true;
+    }
+    const part = createVoxelProjectionPart(spec, turret ? 'turret' : 'body', texture(), texture(), shadow);
     const material = voxelProjectedMaterialFor(new Uint8Array(768), part, nodes);
     const parts = buildVoxelGeometry(model, null, nodes);
     parts[0]!.material = material;
     const unit = instantiateVoxel([parts[0]!], material, nodes);
     const mesh = unit.root.children.find((o) => o instanceof Mesh && o.material === material) as Mesh;
     const twin = unit.root.children.find((o) => o instanceof Mesh && o.name === 'voxel-reflection') as Mesh;
+    if (variant === 'native') updateVoxelNativeDepth(unit, unit.root.position);
+    if (variant === 'opacity') unit.root.setOpacity(0.5);
     const canvas = {
       width: 64,
       height: 64,
@@ -362,13 +756,55 @@ describe('projected materials and shader compilation', () => {
       builder.camera = new PerspectiveCamera();
       builder.lightsNode = lights([new DirectionalLight(), new HemisphereLight()]);
       builder.build();
-      return { vertex: builder.vertexShader as string, fragment: builder.fragmentShader as string };
+      const array = builder.uniforms.fragment.find(
+        (entry) => (entry.node as unknown as { value: DataArrayTexture }).value?.isDataArrayTexture,
+      );
+      expect(array).toBeDefined();
+      const reads = new RegExp(`\\b(?:texture|textureLod|textureSampleBias)\\(\\s*${array!.name}\\b`, 'g');
+      const shadowSamples = builder.fragmentShader.match(reads)?.length ?? 0;
+      const textureCount = builder
+        .getBindings()
+        .flatMap((group) =>
+          group.bindings.filter((binding) => (binding as unknown as { isSampledTexture: boolean }).isSampledTexture),
+        ).length;
+      return {
+        vertex: builder.vertexShader as string,
+        fragment: builder.fragmentShader as string,
+        shadowSamples,
+        textureCount,
+      };
     };
     const out = { main: build(mesh), reflection: build(twin), part };
+    unit.root.disposeOpacityMaterials();
     nodes.dispose();
     return out;
   };
 
+  it.each([false, true])('samples the array four times with per-object yaw in both passes: WebGL=%s', (webgl) => {
+    const spec = manifest();
+    spec.parts.body!.shadow = { layers: Array(8).fill('factor.png') };
+    const enabled = shaders(spec, webgl),
+      legacy = shaders(manifest(), webgl);
+    for (const pass of ['main', 'reflection'] as const) {
+      const shader = enabled[pass].fragment;
+      expect(shader).toBe(legacy[pass].fragment);
+      expect(shader).toContain('voxelRelativeYaw');
+      expect(shader).toMatch(webgl ? /sampler2DArray/ : /texture_2d_array/);
+      expect(enabled[pass].shadowSamples).toBe(4);
+      expect(enabled[pass].textureCount).toBeLessThanOrEqual(16);
+      expect(shader).not.toMatch(/\b(?:NaN|undefined)\b/);
+    }
+  });
+  it.each(['native', 'opacity'] as const)('retains yaw and the array binding in %s variants', (variant) => {
+    const spec = manifest();
+    spec.parts.body!.shadow = { layers: Array(8).fill('factor.png') };
+    const graph = shaders(spec, false, false, variant);
+    for (const pass of ['main', 'reflection'] as const) {
+      expect(graph[pass].fragment).toContain('voxelRelativeYaw');
+      expect(graph[pass].shadowSamples).toBe(4);
+      expect(graph[pass].textureCount).toBeLessThanOrEqual(16);
+    }
+  });
   it('keeps the page exposure in a slot: 1 for pages stored without headroom', () => {
     const exposed = shaders({ ...manifest(), exposure: 1.625 });
     const plain = shaders(manifest());
@@ -381,6 +817,76 @@ describe('projected materials and shader compilation', () => {
     expect(exposed.main.fragment).not.toContain('1.625');
     expect(exposed.main.fragment).toBe(plain.main.fragment);
     expect(exposed.main.fragment).not.toMatch(/\b(?:NaN|undefined)\b/);
+  });
+
+  it.each([false, true])('binds tone per part and shares main/reflection shaders: WebGL=%s', (webgl) => {
+    const tone = { lightness: [-0.08, 0.85] as [number, number], chroma: 0.6, gamma: 1.25 };
+    const toned = shaders({ ...manifest(), house: { first: 16, count: 16, tone } }, webgl);
+    const plain = shaders(manifest(), webgl);
+    const inputs = new VoxelProjectionInputs();
+    inputs.bind(toned.part);
+    expect(inputs.toneEnabled.value).toBe(1);
+    expect(inputs.toneLightness.value.toArray()).toEqual([...tone.lightness, 1]);
+    expect(inputs.toneChroma.value.toArray()).toEqual([0.6, 0]);
+    expect(inputs.toneGamma.value).toBe(1.25);
+    expect(inputs.toneHue.value.toArray()).toEqual([0, Math.PI / 2, 0, 1]);
+    const banded = shaders(
+      { ...manifest(), house: { first: 16, count: 16, tone: { ...tone, hue: [90, 45, -30, 0.9] } } },
+      webgl,
+    );
+    inputs.bind(banded.part);
+    inputs.toneHue.value
+      .toArray()
+      .forEach((n, i) => expect(n).toBeCloseTo([Math.PI / 2, Math.PI / 4, -Math.PI / 6, 0.9][i]!, 12));
+    expect(banded.main.fragment).toBe(toned.main.fragment);
+    inputs.bind(plain.part);
+    expect(inputs.toneEnabled.value).toBe(0);
+    expect(inputs.toneLightness.value.toArray()).toEqual([0, 1, 1]);
+    expect(inputs.toneChroma.value.toArray()).toEqual([1, 0]);
+    const extended = shaders(
+      {
+        ...manifest(),
+        house: { first: 16, count: 16, tone: { lightness: [0, 0.93, 1.64], chroma: [0.35, 0.57], gamma: 0.7 } },
+      },
+      webgl,
+    );
+    inputs.bind(extended.part);
+    expect(inputs.toneLightness.value.toArray()).toEqual([0, 0.93, 1.64]);
+    expect(inputs.toneChroma.value.toArray()).toEqual([0.35, 0.57]);
+    expect(extended.main.fragment).toBe(plain.main.fragment);
+    inputs.bind(plain.part);
+    expect(inputs.toneGamma.value).toBe(1);
+    for (const pass of ['main', 'reflection'] as const) {
+      expect(toned[pass].fragment).toBe(plain[pass].fragment);
+      expect(toned[pass].textureCount).toBe(plain[pass].textureCount);
+      expect(toned[pass].fragment).not.toMatch(/\b(?:NaN|undefined)\b/);
+    }
+  });
+
+  it('binds baked page shading as a slot value, not shader text', () => {
+    const baked = shaders({ ...manifest(), shading: 'baked' });
+    const plain = shaders(manifest());
+    const inputs = new VoxelProjectionInputs();
+    inputs.bind(baked.part);
+    expect(inputs.baked.value).toBe(1);
+    inputs.bind(plain.part);
+    expect(inputs.baked.value).toBe(0);
+    expect(baked.main.fragment).toBe(plain.main.fragment);
+  });
+
+  it.each([false, true])('discards cutout coverage in main/depth and water shaders: WebGL=%s', (webgl) => {
+    const cut = shaders({ ...manifest(), cutout: 0.625 }, webgl);
+    const legacy = shaders(manifest(), webgl);
+    const inputs = new VoxelProjectionInputs();
+    inputs.bind(cut.part);
+    expect(inputs.cutout.value).toBe(0.625);
+    inputs.bind(legacy.part);
+    expect(inputs.cutout.value).toBe(0);
+    expect(cut.main.fragment).toMatch(/(?:gl_FragDepth|frag_depth)/);
+    for (const pass of ['main', 'reflection'] as const) {
+      expect(cut[pass].fragment).toContain('discard');
+      expect(cut[pass].fragment).toBe(legacy[pass].fragment);
+    }
   });
 
   /** A second manifest with the numbers of a real library type: another Jacobian, atlas sizes and an exposure. */
@@ -667,7 +1173,15 @@ describe('voxel reflection source colour', () => {
   });
 });
 
-function mockAssets(options: { indexMissing?: boolean; missingPaint?: boolean; spec?: VoxelProjectionManifest } = {}) {
+function mockAssets(
+  options: {
+    indexMissing?: boolean;
+    missingPaint?: boolean;
+    spec?: VoxelProjectionManifest;
+    missingShadow?: string;
+    wrongShadow?: boolean;
+  } = {},
+) {
   const spec = options.spec ?? manifest();
   const bitmaps: { width: number; height: number; close: ReturnType<typeof vi.fn> }[] = [];
   const fetchMock = vi.fn(async (url: string) => {
@@ -676,13 +1190,19 @@ function mockAssets(options: { indexMissing?: boolean; missingPaint?: boolean; s
         status: options.indexMissing ? 404 : 200,
       });
     if (url.endsWith('model.json')) return new Response(JSON.stringify(spec));
-    return new Response('', { status: options.missingPaint && url.endsWith('_paint.png') ? 404 : 200 });
+    return new Response(url, {
+      status:
+        (options.missingPaint && url.endsWith('_paint.png')) || url.endsWith(options.missingShadow ?? '__missing__')
+          ? 404
+          : 200,
+    });
   });
   vi.stubGlobal('fetch', fetchMock);
   vi.stubGlobal(
     'createImageBitmap',
-    vi.fn(async () => {
-      const bitmap = { width: 320, height: 32, close: vi.fn() };
+    vi.fn(async (blob: Blob) => {
+      const url = await blob.text();
+      const bitmap = { width: options.wrongShadow && url.includes('shadow_') ? 1 : 320, height: 32, close: vi.fn() };
       bitmaps.push(bitmap);
       return bitmap;
     }),
@@ -691,6 +1211,96 @@ function mockAssets(options: { indexMissing?: boolean; missingPaint?: boolean; s
 }
 
 describe('projection loading and disposal', () => {
+  function shadowSpec() {
+    const spec = manifest();
+    spec.parts.body!.shadow = { layers: Array.from({ length: 8 }, (_, i) => `shadow_${i}.png`) };
+    return spec;
+  }
+  function pixelCanvas() {
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class {
+        constructor(
+          readonly width: number,
+          readonly height: number,
+        ) {}
+        getContext() {
+          return {
+            clearRect() {},
+            drawImage() {},
+            getImageData: () => ({ data: new Uint8ClampedArray(this.width * this.height * 4).fill(128) }),
+          };
+        }
+      },
+    );
+  }
+  it('loads eight layers atomically into one mipmapped array, closes decodes, and restores white on a legacy bind', async () => {
+    const { fetchMock, bitmaps } = mockAssets({ spec: shadowSpec() });
+    pixelCanvas();
+    const nodes = new AtmosphereNodes();
+    const asset = await voxelProjectionLibrary('/assets', nodes).loadType('HTNK');
+    expect(asset).not.toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(14);
+    const part = asset!.parts.body!;
+    expect(part.shadow).toBeInstanceOf(DataArrayTexture);
+    expect(part.shadow!.image.depth).toBe(8);
+    expect(part.shadow!.image.data![0]).toBe(128);
+    expect(part.shadow!.generateMipmaps).toBe(true);
+    expect(part.shadow!.flipY).toBe(false);
+    expect(bitmaps.filter((b) => b.close.mock.calls.length === 1)).toHaveLength(8);
+    const inputs = new VoxelProjectionInputs();
+    inputs.bind(part);
+    expect(inputs.shadow.value).toBe(part.shadow);
+    const old = createVoxelProjectionPart(manifest(), 'body', new Texture(), new Texture());
+    inputs.bind(old);
+    expect(inputs.shadow.value.image.data.every((v: number) => v === 255)).toBe(true);
+    const dispose = vi.spyOn(part.shadow!, 'dispose');
+    nodes.dispose();
+    nodes.dispose();
+    expect(dispose).toHaveBeenCalledOnce();
+    for (const bitmap of bitmaps) expect(bitmap.close).toHaveBeenCalledOnce();
+    old.frameTable.dispose();
+  });
+  it.each([{ missingShadow: 'shadow_3.png' }, { wrongShadow: true }])(
+    'rejects a failed or mismatched layer without publishing a partial set: %j',
+    async (options) => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const { bitmaps } = mockAssets({ spec: shadowSpec(), ...options });
+      pixelCanvas();
+      const nodes = new AtmosphereNodes(),
+        library = voxelProjectionLibrary('/assets', nodes);
+      expect(await library.loadType('HTNK')).toBeNull();
+      expect(library.get('HTNK')).toBeNull();
+      for (const bitmap of bitmaps) expect(bitmap.close).toHaveBeenCalledOnce();
+      nodes.dispose();
+    },
+  );
+  it('cancels an eight-layer decode without reviving or retaining any bitmap', async () => {
+    mockAssets({ spec: shadowSpec() });
+    pixelCanvas();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const bitmaps: { close: ReturnType<typeof vi.fn> }[] = [];
+    vi.stubGlobal(
+      'createImageBitmap',
+      vi.fn(async () => {
+        await gate;
+        const bitmap = { width: 320, height: 32, close: vi.fn() };
+        bitmaps.push(bitmap);
+        return bitmap;
+      }),
+    );
+    const nodes = new AtmosphereNodes(),
+      library = voxelProjectionLibrary('/assets', nodes);
+    const loading = library.loadType('HTNK');
+    await vi.waitFor(() => expect(createImageBitmap).toHaveBeenCalledTimes(12));
+    nodes.dispose();
+    release();
+    expect(await loading).toBeNull();
+    for (const bitmap of bitmaps) expect(bitmap.close).toHaveBeenCalledOnce();
+  });
   it('fetches the index/type once, shares textures and disposes bitmaps with the atmosphere', async () => {
     const { fetchMock, bitmaps } = mockAssets();
     const nodes = new AtmosphereNodes();
@@ -927,6 +1537,374 @@ describe('projection loading and disposal', () => {
         expect((mesh.material as { name: string }).name).toContain('-projected');
         expect((mesh.material as { name: string }).name).not.toContain(':native-ground');
       }
+      nodes.dispose();
+    },
+  );
+});
+
+describe('charge-turret variants, interim emission masks and spawn-away part variants', () => {
+  function stubImageCanvas() {
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class {
+        constructor(
+          readonly width: number,
+          readonly height: number,
+        ) {}
+        getContext() {
+          return {
+            clearRect() {},
+            drawImage() {},
+            getImageData: () => ({ data: new Uint8ClampedArray(this.width * this.height * 4).fill(96) }),
+          };
+        }
+      },
+    );
+  }
+
+  it('validates variantPaint, variantShadows and emission descriptors strictly', () => {
+    const spec = manifest();
+    spec.parts.body!.variants = { 'spawn-away': 'V3_body-spawn-away.png' };
+    spec.parts.body!.variantPaint = { 'spawn-away': 'V3_body-spawn-away_paint.png' };
+    spec.parts.body!.variantShadows = {
+      'spawn-away': Array.from({ length: 8 }, (_, i) => `V3_body-spawn-away_shadow_${i}.png`),
+    };
+    spec.parts.turret!.emission = {
+      mask: 'SREF_turret-emission.png',
+      format: 'r8-linear',
+      channel: 'r',
+      tint: [0.35, 0.82, 1.0],
+      levels: [0, 0.35, 0.68, 1.0],
+      driver: 'charge-turret-index',
+    };
+    expect(parseVoxelProjectionManifest(spec).parts.turret!.emission!.levels).toEqual([0, 0.35, 0.68, 1.0]);
+    expect(() =>
+      parseVoxelProjectionManifest({
+        ...manifest(),
+        parts: { body: { ...manifest().parts.body!, variantPaint: { BAD: 'x.png' } } },
+      }),
+    ).toThrow('variant paint');
+    expect(() =>
+      parseVoxelProjectionManifest({
+        ...manifest(),
+        parts: { body: { ...manifest().parts.body!, variantShadows: { 'spawn-away': ['only_one.png'] } } },
+      }),
+    ).toThrow('variant shadow');
+    for (const bad of [
+      { mask: '../escape.png', tint: [1, 1, 1], levels: [0, 1], driver: 'charge-turret-index' },
+      { mask: 'e.png', format: 'srgb', tint: [1, 1, 1], levels: [0, 1], driver: 'charge-turret-index' },
+      { mask: 'e.png', tint: [-1, 1, 1], levels: [0, 1], driver: 'charge-turret-index' },
+      { mask: 'e.png', tint: [1, 1, 1], levels: [], driver: 'charge-turret-index' },
+      { mask: 'e.png', tint: [1, 1, 1], levels: [0, 9], driver: 'charge-turret-index' },
+      { mask: 'e.png', tint: [1, 1, 1], levels: [0, 1], driver: 'unknown' },
+    ]) {
+      expect(() =>
+        parseVoxelProjectionManifest({
+          ...manifest(),
+          parts: { ...manifest().parts, turret: { ...manifest().parts.turret!, emission: bad } },
+        }),
+      ).toThrow('emission');
+    }
+  });
+
+  it('drives interim per-instance SREF turret emission from turretIndex 0..3 and degrades cleanly if mask is missing', async () => {
+    const srefSpec: VoxelProjectionManifest = {
+      ...manifest(),
+      type: 'SREF',
+    };
+    srefSpec.parts.turret!.emission = {
+      mask: 'SREF_turret-emission.png',
+      tint: [0.35, 0.82, 1.0],
+      levels: [0, 0.35, 0.68, 1.0],
+      driver: 'charge-turret-index',
+    };
+    const srefModel: VoxelModel = {
+      ...model,
+      id: 'SREF',
+      turretVariants: {
+        '1': model.parts.filter((p) => p.role !== 'body'),
+        '2': model.parts.filter((p) => p.role !== 'body'),
+        '3': model.parts.filter((p) => p.role !== 'body'),
+      },
+    };
+    mockAssets({ spec: srefSpec });
+    const nodes = new AtmosphereNodes();
+    const hd = {
+      nodes,
+      settings: { voxelLook: 'engine' },
+      terrainDepth: { setCaptured: vi.fn() },
+    } as unknown as HdRenderer;
+    const world = { nodes, voxelProjection: '/vehicles-hd' } as HdWorld;
+    const cache = { paletteRgb: new Map([['unit', new Uint8Array(768)]]) } as Ra2Cache;
+    const units = new VoxelUnits(hd, world, cache);
+    await vi.waitFor(() => expect(units.prepare(srefModel, 'unit', 'SREF@unit')).toBe(true));
+
+    // Even when VoxelModel selects turretVariant 3, the interim emission driver keeps the HD turret projected.
+    const chargedModel = selectVoxelTurretModel(srefModel, 3);
+    const idleUnit = units.build(srefModel, 'unit', 'SREF@unit');
+    const hotUnit = units.build(chargedModel, 'unit', 'SREF@unit:turret3');
+    await vi.waitFor(() => expect(units.loading).toBe(0));
+    const idleMeshes = (idleUnit.root as VoxelRoot).partMeshes;
+    const hotMeshes = (hotUnit.root as VoxelRoot).partMeshes;
+    expect((hotMeshes[1]!.material as { name: string }).name).toContain('-projected');
+    expect(hotMeshes[1]!.material).toBe(idleMeshes[1]!.material);
+
+    units.setTurretCharge(idleUnit, 'SREF', 0);
+    units.setTurretCharge(hotUnit, 'SREF', 3);
+    expect(voxelEmissionBoost(idleMeshes[0])).toBe(0);
+    expect(voxelEmissionBoost(idleMeshes[1])).toBe(0);
+    expect(voxelEmissionBoost(hotMeshes[0])).toBe(0);
+    expect(voxelEmissionBoost(hotMeshes[1])).toBeCloseTo(1.0);
+    expect(voxelEmissionBoost(hotMeshes[2])).toBeCloseTo(1.0);
+    meshEmissionBoost.update({ object: hotMeshes[1] });
+    expect(meshEmissionBoost.value).toBeCloseTo(1.0);
+    meshEmissionBoost.update({ object: idleMeshes[1] });
+    expect(meshEmissionBoost.value).toBe(0);
+
+    units.setTurretCharge(hotUnit, 'SREF', 1);
+    expect(voxelEmissionBoost(hotMeshes[1])).toBeCloseTo(0.35);
+    units.setTurretCharge(hotUnit, 'SREF', 2);
+    expect(voxelEmissionBoost(hotMeshes[1])).toBeCloseTo(0.68);
+    nodes.dispose();
+
+    // Missing optional emission mask file (404): warns once, still loads base pages and renders as today (boost 0).
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url.endsWith('index.json'))
+          return new Response(JSON.stringify({ version: 1, types: { SREF: 'model.json' } }));
+        if (url.endsWith('model.json')) return new Response(JSON.stringify(srefSpec));
+        return new Response(url, { status: url.endsWith('SREF_turret-emission.png') ? 404 : 200 });
+      }),
+    );
+    vi.stubGlobal(
+      'createImageBitmap',
+      vi.fn(async () => ({ width: 320, height: 32, close: vi.fn() })),
+    );
+    const fallbackNodes = new AtmosphereNodes();
+    const lib = voxelProjectionLibrary('/vehicles-hd', fallbackNodes);
+    const loaded = await lib.loadType('SREF', ['body', 'turret']);
+    expect(loaded).not.toBeNull();
+    expect(loaded!.parts.turret!.emission).toBeUndefined();
+    expect(lib.turretEmissionLevel('SREF', 3)).toBe(0);
+    expect(warn).toHaveBeenCalledOnce();
+    fallbackNodes.dispose();
+  });
+
+  it('selects baked charge-1..3 turret variants across turretIndex 0..3 without double-applying interim emission', async () => {
+    const srefSpec: VoxelProjectionManifest = {
+      ...manifest(),
+      type: 'SREF',
+    };
+    srefSpec.parts.turret!.variants = {
+      'charge-1': 'SREF_turret-charge-1.png',
+      'charge-2': 'SREF_turret-charge-2.png',
+      'charge-3': 'SREF_turret-charge-3.png',
+    };
+    srefSpec.parts.turret!.emission = {
+      mask: 'SREF_turret-emission.png',
+      tint: [0.35, 0.82, 1.0],
+      levels: [0, 0.35, 0.68, 1.0],
+      driver: 'charge-turret-index',
+    };
+    const srefModel: VoxelModel = {
+      ...model,
+      id: 'SREF',
+      turretVariants: {
+        '1': model.parts.filter((p) => p.role !== 'body'),
+        '2': model.parts.filter((p) => p.role !== 'body'),
+        '3': model.parts.filter((p) => p.role !== 'body'),
+      },
+    };
+    mockAssets({ spec: srefSpec });
+    const nodes = new AtmosphereNodes();
+    const hd = {
+      nodes,
+      settings: { voxelLook: 'engine' },
+      terrainDepth: { setCaptured: vi.fn() },
+    } as unknown as HdRenderer;
+    const world = { nodes, voxelProjection: '/vehicles-hd' } as HdWorld;
+    const cache = { paletteRgb: new Map([['unit', new Uint8Array(768)]]) } as Ra2Cache;
+    const units = new VoxelUnits(hd, world, cache);
+    await vi.waitFor(() => expect(units.prepare(srefModel, 'unit', 'SREF@unit')).toBe(true));
+
+    expect(units.turretVariant('SREF', 0)).toBe('');
+    expect(units.turretVariant('SREF', 1)).toBe('charge-1');
+    expect(units.turretVariant('SREF', 2)).toBe('charge-2');
+    expect(units.turretVariant('SREF', 3)).toBe('charge-3');
+
+    const base = units.build(srefModel, 'unit', 'SREF@unit');
+    const c2 = units.build(selectVoxelTurretModel(srefModel, 2), 'unit', 'SREF@unit:turret2#charge-2', 'charge-2');
+    const c3 = units.build(selectVoxelTurretModel(srefModel, 3), 'unit', 'SREF@unit:turret3#charge-3', 'charge-3');
+    const baseParts = (base.root as VoxelRoot).partMeshes;
+    const c2Parts = (c2.root as VoxelRoot).partMeshes;
+    const c3Parts = (c3.root as VoxelRoot).partMeshes;
+
+    // Hull keeps the identical projected material; each charge stage binds its own projected turret material.
+    expect(c2Parts[0]!.material).toBe(baseParts[0]!.material);
+    expect(c3Parts[0]!.material).toBe(baseParts[0]!.material);
+    expect((c2Parts[1]!.material as { name: string }).name).toContain('-projected');
+    expect((c3Parts[1]!.material as { name: string }).name).toContain('-projected');
+    expect(c2Parts[1]!.material).not.toBe(baseParts[1]!.material);
+    expect(c3Parts[1]!.material).not.toBe(c2Parts[1]!.material);
+
+    // Active baked charge variant suppresses interim shader emission boost to 0.
+    units.setTurretCharge(c3, 'SREF', 3, 'charge-3');
+    expect(voxelEmissionBoost(c3Parts[1])).toBe(0);
+    nodes.dispose();
+  });
+
+  it('loads spawn-away variant colour, variantPaint and 8-layer variantShadows independently of base pages', async () => {
+    stubImageCanvas();
+    const v3Spec: VoxelProjectionManifest = {
+      ...manifest(false),
+      type: 'V3',
+    };
+    v3Spec.parts.body!.shadow = { layers: Array.from({ length: 8 }, (_, i) => `V3_body_shadow_${i}.png`) };
+    v3Spec.parts.body!.variants = { 'spawn-away': 'V3_body-spawn-away.png' };
+    v3Spec.parts.body!.variantPaint = { 'spawn-away': 'V3_body-spawn-away_paint.png' };
+    v3Spec.parts.body!.variantShadows = {
+      'spawn-away': Array.from({ length: 8 }, (_, i) => `V3_body-spawn-away_shadow_${i}.png`),
+    };
+    mockAssets({ spec: v3Spec });
+    const nodes = new AtmosphereNodes();
+    const library = voxelProjectionLibrary('/vehicles-hd', nodes);
+    const base = await library.loadType('V3');
+    const away = library.get('V3', ['body'], 'spawn-away');
+    expect(base).not.toBeNull();
+    expect(away).not.toBeNull();
+    expect(away).not.toBe(base);
+    expect(away!.parts.body!.colour).not.toBe(base!.parts.body!.colour);
+    expect(away!.parts.body!.paint).not.toBe(base!.parts.body!.paint);
+    expect(away!.parts.body!.shadow).not.toBe(base!.parts.body!.shadow);
+    expect(away!.parts.body!.frameTable).toBe(base!.parts.body!.frameTable);
+    const inputs = new VoxelProjectionInputs();
+    inputs.bind(away!.parts.body!);
+    expect(inputs.colour.value).toBe(away!.parts.body!.colour);
+    expect(inputs.paint.value).toBe(away!.parts.body!.paint);
+    expect(inputs.shadow.value).toBe(away!.parts.body!.shadow);
+    nodes.dispose();
+  });
+});
+
+describe('per-type projection smoothing in the live view', () => {
+  const session = smoothVoxelOptions({ aoRays: 0, bandOut: 0.1 });
+  function harness(smoothBuilder: SmoothSectionBuilder | null = null, projected = true) {
+    const nodes = new AtmosphereNodes();
+    const hd = {
+      nodes,
+      settings: { voxelLook: 'remaster' },
+      terrainDepth: { setCaptured: vi.fn() },
+    } as unknown as HdRenderer;
+    const world = {
+      nodes,
+      voxelLook: 'remaster',
+      smoothVoxel: session,
+      ...(projected ? { voxelProjection: '/vehicles-hd' } : {}),
+    } as HdWorld;
+    const cache = {
+      paletteRgb: new Map([
+        ['unit', new Uint8Array(768)],
+        ['blue', new Uint8Array(768).fill(60)],
+      ]),
+    } as Ra2Cache;
+    const units = new VoxelUnits(hd, world, cache, undefined, { smoothBuilder });
+    return { nodes, units };
+  }
+  const meshes = (unit: { root: unknown }) => (unit.root as VoxelRoot).partMeshes;
+
+  it.each([false, true])(
+    'uses only this type override, with pages preloaded=%s, on the main thread',
+    async (preloaded) => {
+      const spec = { ...manifest(), smooth: { shape: 'imls' as const } };
+      mockAssets({ spec });
+      const { nodes, units } = harness();
+      const plain = harness(null, false);
+      const local = { ...model };
+      if (preloaded) await voxelProjectionLibrary('/vehicles-hd', nodes).loadType(local.id);
+      const unit = units.build(local, 'unit', 'tank');
+      const blue = units.build(local, 'blue', 'tank-blue');
+      const baseline = plain.units.build(local, 'unit', 'tank');
+      const scene = new Scene();
+      scene.add(unit.root, blue.root);
+      units.pose(unit, { x: 512, y: 768, z: 104, facing: 1 }, 2);
+      units.setNativeDepth(unit, unit.root.position, 13);
+      units.setOpacity(unit, 0.5);
+      const before = {
+        children: [...unit.root.children],
+        parts: [...meshes(unit)],
+        turret: unit.turret,
+        position: unit.root.position.clone(),
+      };
+      await vi.waitFor(() => expect(units.loading).toBe(0));
+      const expected = smoothVoxelPartGeometries(local, { ...session, shape: 'imls' })!;
+      expect(expected).not.toBeNull();
+      expect(meshes(unit).map((m) => m.geometry)).toEqual(expected);
+      expect(meshes(blue).map((m) => m.geometry)).toEqual(expected);
+      expect(meshes(baseline).map((m) => m.geometry)).toEqual(smoothVoxelPartGeometries(local, session));
+      expect(meshes(baseline)[0]!.geometry).not.toBe(expected[0]);
+      expect(unit.root.children).toEqual(before.children);
+      expect(meshes(unit)).toEqual(before.parts);
+      expect(unit.turret).toBe(before.turret);
+      expect(unit.root.position).toEqual(before.position);
+      expect(unit.turret!.rotation.y).toBe(-1);
+      expect(scene.children).toEqual([unit.root, blue.root]);
+      for (const mesh of meshes(unit)) expect(mesh.material).toMatchObject({ opacity: 0.5, transparent: true });
+      expect(meshes(units.build(local, 'unit', 'tank')).map((m) => m.geometry)).toEqual(expected);
+      units.disposeAll();
+      plain.units.disposeAll();
+      nodes.dispose();
+      plain.nodes.dispose();
+    },
+  );
+
+  it('leaves an already built mesh unchanged when the manifest has no smooth block', async () => {
+    mockAssets();
+    const { nodes, units } = harness();
+    const local = { ...model };
+    const unit = units.build(local, 'unit', 'tank');
+    const original = meshes(unit).map((m) => m.geometry);
+    await vi.waitFor(() => expect(units.loading).toBe(0));
+    expect(meshes(unit).map((m) => m.geometry)).toEqual(original);
+    expect(original).toEqual(smoothVoxelPartGeometries(local, session));
+    units.disposeAll();
+    nodes.dispose();
+  });
+
+  it.each(['occupancy', 'imls'] as const)(
+    'keeps the effective mesh when %s finishes first off-thread',
+    async (first) => {
+      mockAssets({ spec: { ...manifest(), smooth: { shape: 'imls' } } });
+      const jobs: { shape: string; finish(): void }[] = [];
+      const builder: SmoothSectionBuilder = {
+        build: (section, options) =>
+          new Promise<SmoothMeshData>((resolve) => {
+            jobs.push({ shape: options.shape, finish: () => resolve(buildSmoothSection(section, options)) });
+          }),
+      };
+      const { nodes, units } = harness(builder);
+      const local = { ...model };
+      const unit = units.build(local, 'unit', 'tank');
+      expect(units.isStandIn(unit)).toBe(true);
+      const original = meshes(unit).map((m) => m.geometry);
+      await vi.waitFor(() => expect(jobs.filter((j) => j.shape === 'imls')).toHaveLength(3));
+      // The page override did not build anything on the calling thread.
+      expect(smoothVoxelPartGeometries(local, { ...session, shape: 'imls' })).toBeNull();
+      for (const job of jobs.filter((j) => j.shape === first)) job.finish();
+      await vi.waitFor(() => expect(smoothVoxelPartGeometries(local, { ...session, shape: first })).not.toBeNull());
+      if (first === 'occupancy') {
+        expect(meshes(unit).map((m) => m.geometry)).toEqual(original);
+        expect(units.isStandIn(unit)).toBe(true);
+      }
+      for (const job of jobs.filter((j) => j.shape !== first)) job.finish();
+      await vi.waitFor(() => expect(units.loading).toBe(0));
+      const expected = smoothVoxelPartGeometries(local, { ...session, shape: 'imls' })!;
+      expect(meshes(unit).map((m) => m.geometry)).toEqual(expected);
+      expect(units.isStandIn(unit)).toBe(false);
+      expect(meshes(units.build(local, 'blue', 'tank-blue')).map((m) => m.geometry)).toEqual(expected);
+      expect(units.prepare(local, 'unit', 'tank')).toBe(true);
+      units.disposeAll();
       nodes.dispose();
     },
   );

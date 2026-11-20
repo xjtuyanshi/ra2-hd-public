@@ -164,6 +164,16 @@ export class SpriteLookState {
    * only while the look is on, so the faithful frame stays a single pass.
    */
   readonly groundPasses = new Set<Object3D>();
+  /**
+   * CPU side: ground shadow probes of every sprite layer on this context (SpriteLayer.groundShadowAt). Voxel units
+   * ask them how much a building's or terrain object's shadow covers the ground they stand on (voxelShadow.ts).
+   */
+  readonly shadowProbes = new Set<{ groundShadowAt(x: number, z: number, y: number): number }>();
+  /**
+   * CPU side: share of a building's shadow a ground vehicle standing in it takes on its body (voxelShadow.ts
+   * receivedShadowLight); undefined = VEHICLE_SHADOW_RECEIVE. A tuning override for live comparisons on one frame.
+   */
+  vehicleShadowReceive: number | undefined = undefined;
 }
 
 interface UnlitSpriteSettings {
@@ -252,7 +262,11 @@ export interface MaterialTexel {
  * B < 0.5, or metal gloss as 2(B - 0.5) otherwise. Gloss 0..1 maps to roughness 0.72..0.09.
  */
 export function sampleMaterial(atlas: SpriteMaterialAtlas, uv: ShaderNode): MaterialTexel {
-  const t: ShaderNode = texture(atlas.texture, uv);
+  return decodeMaterial(texture(atlas.texture, uv));
+}
+
+/** sampleMaterial's decoding of one material texel (or an average of texels, see sprites.ts under hd-spriteaa). */
+export function decodeMaterial(t: ShaderNode): MaterialTexel {
   const x: ShaderNode = t.r.mul(2).sub(1);
   const z: ShaderNode = t.g.mul(2).sub(1);
   const y: ShaderNode = sqrt(max(float(1).sub(x.mul(x)).sub(z.mul(z)), 0));
@@ -606,6 +620,15 @@ export function setShadowTransforms(
       look.terrainShadowMatrix.value,
     );
   else look.terrainShadowMatrix.value.set(1, 0, 0, 1);
+}
+
+/**
+ * Whether voxel units' engine-style shadows turn and stretch with the sun: only together with the trees (Build 12's
+ * terrainShadowFollow > 0). Buildings keep the art's shadow (followedShadowPoint) and so do trees by default, so a
+ * vehicle's shadow keeps the engine's direction and length beside them (HdRenderer.updateSpriteLook).
+ */
+export function voxelShadowFollowsSun(follow: number, terrainFollow: number): boolean {
+  return follow > 0 && terrainFollow > 0;
 }
 
 /** Degrees -> unit ground vector helper for CPU-side updates (see HdRenderer). */

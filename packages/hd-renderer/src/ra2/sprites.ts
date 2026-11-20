@@ -5,6 +5,7 @@ import { cloudToneNode, cloudTreeToneNode } from '../cloudTone';
 import type { TerrainDepth } from '../terrainDepth';
 import { NOT_CAPTURED_CODE } from '../objectDepth';
 import { DirtyAttribute } from '../dirtyAttribute';
+import { indexedRectMasks, indexedSourceOf } from '../indexedMasks';
 import { InstancedQuad, instancedQuadGeometry } from '../instancedQuad';
 import { applyObjectTint } from '../objectTint';
 import { instanceSilhouette, setSilhouette } from '../silhouette';
@@ -16,6 +17,7 @@ import {
   MeshBasicNodeMaterial,
   NoBlending,
   NormalBlending,
+  type Object3D,
   type OrthographicCamera,
   type Texture,
   Vector2,
@@ -84,6 +86,15 @@ import { LEVEL_HEIGHT, PIXELS_PER_CELL_EDGE } from '../world';
 import { hdSupersampled, paletteRowOf, type HdAtlas, type Ra2Cache } from './cache';
 import { mapLightAt, srgbScale } from './mapLighting';
 import { ENGINE_SHADOW_OPACITY } from './voxelShadow';
+import {
+  WIDE_COVERAGE_TAPS,
+  hybridCoverageNode,
+  hybridSlopeNode,
+  isoAlphaNode,
+  sharpPhaseNode,
+  wideWeightNode,
+} from '../pixelArtCoverage';
+import { onSpriteAntialias } from '../spriteAntialias';
 import { cardDepthNode, SPRITE_DECAL_LIFT, SPRITE_DECAL_LIFT_ROWS } from './cardDepth';
 import { NATIVE_UNIT_RENDER_ORDER, type NativeSpriteDepth } from './nativeDepth';
 import { GROUND_FRONT_REACH_LEVELS, groundRayHitNode, type GroundRaySearch } from '../groundRay';
@@ -93,6 +104,7 @@ import {
   WET_REFLECTION_MAX_OPACITY,
   classRoughness,
   contactShade,
+  decodeMaterial,
   followedShadowNode,
   foundationBase,
   glassReflection,
@@ -499,6 +511,15 @@ export function cardPush(frame: SpriteFrame): number {
   const below = Math.max(0, frame.offset[1] + frame.rect[3]) / PIXELS_PER_CELL_EDGE;
   return below * Math.sqrt(3) + 0.03;
 }
+
+/**
+ * hd-spriteaa (spriteAntialias.ts, pixelArtCoverage.ts): one uniform for every sprite graph, so the pilot switches at
+ * run time (same frame A/B) without building a shader. 0 keeps the established look exactly.
+ */
+const spriteAa = uniform(0);
+onSpriteAntialias((level) => {
+  spriteAa.value = level;
+});
 
 /** Explicit-LOD taps of the supersampled HD minification, in pixels from the centre (HD_SUPERSAMPLE_ABOVE_SCALE). */
 const HD_SUPERSAMPLE_TAPS: readonly (readonly [number, number])[] = [
@@ -951,12 +972,15 @@ class SpriteGraph {
         // Bilinear tents of the opaque taps and of those with an unlit index (unlitPalette.ts unlitShare).
         const unlitTaps: ShaderNode | null = features.hd ? float(0).toVar() : null;
         const opaqueTaps: ShaderNode | null = features.hd ? float(0).toVar() : null;
+        // The 3x3 taps' indices and occupancy, reused by the hd-spriteaa edge taps below.
+        const innerTaps = new Map<string, { i: ShaderNode; occupied: ShaderNode }>();
         for (const oy of [-1, 0, 1]) {
           for (const ox of [-1, 0, 1]) {
             const k: ShaderNode = k0.add(vec2(ox, oy));
             const inside: ShaderNode = step(lo, k).mul(float(1).sub(step(hi, k)));
             const i: ShaderNode = floor(texture(atlasPage, k.add(0.5).div(atlasSize)).r.mul(255).add(0.5)).toVar();
             const occupied: ShaderNode = step(0.5, i).mul(inside.x).mul(inside.y).toVar();
+            innerTaps.set(`${ox},${oy}`, { i, occupied });
             const w: ShaderNode = weights(ox).x.mul(weights(oy).y).mul(occupied).toVar();
             coverage.addAssign(w);
             if (houseIndex && houseWeight) {
@@ -994,6 +1018,89 @@ class SpriteGraph {
           mix(shadowCoverage.mul(SHADOW_OPACITY), infantryAlpha, isInfantryShadow),
         );
         const edge: ShaderNode = smoothstep(0.35, 0.65, coverage);
+        // hd-spriteaa (pixelArtCoverage.ts). Screen pixels per indexed texel, from the texel coordinate's own
+        // derivatives: here, in uniform control flow, before any per-pixel branch.
+        const aaOn: ShaderNode = spriteAa.greaterThan(0.5);
+        const pixelsPerTexel: ShaderNode = float(1)
+          .div(max(max(length(dFdx(texel)), length(dFdy(texel))), 1e-4))
+          .toVar('spriteAaPixelsPerTexel');
+        // Under hd-spriteaa these replace, near edges only, the silhouette alpha (`edge`), the house paint, the
+        // direction into the art and towards house paint (for the colour of pixels the smoother outline adds), and
+        // the luminance the fringe limit compares with (smooth instead of the nearest texel's). Defaults are what the
+        // established look uses, so pixels away from edges need no extra taps.
+        const aaAlpha: ShaderNode = float(edge).toVar('spriteAaAlpha');
+        const aaInward: ShaderNode = vec2(0, 0).toVar('spriteAaInward');
+        const houseFrac: ShaderNode | null = features.hd
+          ? houseWeight!.div(max(coverage, 1e-4)).toVar('spriteAaHouseFraction')
+          : null;
+        const aaPaint: ShaderNode | null = houseFrac ? float(houseFrac).toVar('spriteAaPaint') : null;
+        // Smooth colour of the art's unpainted original texels around this point (quadratic B-spline weights), and
+        // their weight: what shows where the smoother paint edge takes paint away from the HD page.
+        const aaUnpainted: ShaderNode | null = features.hd ? vec3(0, 0, 0).toVar('spriteAaUnpainted') : null;
+        const aaUnpaintedWeight: ShaderNode | null = features.hd ? float(0).toVar('spriteAaUnpaintedWeight') : null;
+        // Away from edges the limit does not apply (solid art): a large default keeps it at 1 without a palette tap.
+        const aaLuminance: ShaderNode = float(1e3).toVar('spriteAaLuminance');
+        const nearEdge: ShaderNode = coverage.greaterThan(0.001).and(coverage.lessThan(0.999));
+        const nearPaint: ShaderNode | null = houseFrac
+          ? coverage.greaterThan(0.001).and(houseFrac.greaterThan(0.001)).and(houseFrac.lessThan(0.999))
+          : null;
+        If(aaOn.and(nearPaint ? nearEdge.or(nearPaint) : nearEdge), () => {
+          const wx = WIDE_COVERAGE_TAPS.map((o) => wideWeightNode(float(o).sub(t0.x)).toVar());
+          const wy = WIDE_COVERAGE_TAPS.map((o) => wideWeightNode(float(o).sub(t0.y)).toVar());
+          const wideSum: ShaderNode = float(0).toVar();
+          const toArt: ShaderNode = vec2(0, 0).toVar();
+          const houseSum: ShaderNode | null = features.hd ? float(0).toVar() : null;
+          const lum: ShaderNode = float(0).toVar();
+          WIDE_COVERAGE_TAPS.forEach((oy, y) => {
+            WIDE_COVERAGE_TAPS.forEach((ox, x) => {
+              let tap = innerTaps.get(`${ox},${oy}`);
+              if (!tap) {
+                const k: ShaderNode = k0.add(vec2(ox, oy));
+                const inside: ShaderNode = step(lo, k).mul(float(1).sub(step(hi, k)));
+                const i: ShaderNode = floor(texture(atlasPage, k.add(0.5).div(atlasSize)).r.mul(255).add(0.5)).toVar();
+                tap = { i, occupied: step(0.5, i).mul(inside.x).mul(inside.y).toVar() };
+              }
+              const { i, occupied } = tap;
+              const w: ShaderNode = wx[x].mul(wy[y]).mul(occupied).toVar();
+              // Texel centre relative to this point: (k0 + o + 0.5) - texel = o - t0.
+              const offset: ShaderNode = vec2(ox, oy).sub(t0);
+              wideSum.addAssign(w);
+              toArt.addAssign(offset.mul(w));
+              const painted: ShaderNode = step(15.5, i).mul(step(i, 31.5));
+              if (houseSum) houseSum.addAssign(w.mul(painted));
+              if (Math.abs(ox) <= 1 && Math.abs(oy) <= 1) {
+                const narrow: ShaderNode = weights(ox).x.mul(weights(oy).y).mul(occupied).toVar();
+                const tapColour: ShaderNode = paletteColour(i).toVar();
+                lum.addAssign(narrow.mul(luminance(tapColour)));
+                if (aaUnpainted && aaUnpaintedWeight) {
+                  const unpainted: ShaderNode = narrow.mul(float(1).sub(painted));
+                  aaUnpainted.addAssign(tapColour.mul(unpainted));
+                  aaUnpaintedWeight.addAssign(unpainted);
+                }
+              }
+            });
+          });
+          const total: ShaderNode = wx
+            .reduce((a: ShaderNode, b: ShaderNode) => a.add(b))
+            .mul(wy.reduce((a: ShaderNode, b: ShaderNode) => a.add(b)));
+          const wide: ShaderNode = wideSum.div(total);
+          aaAlpha.assign(
+            isoAlphaNode(hybridCoverageNode(coverage, wide), hybridSlopeNode(coverage, wide), pixelsPerTexel),
+          );
+          aaInward.assign(toArt);
+          aaLuminance.assign(lum.div(max(coverage, 1e-4)));
+          if (houseFrac && aaPaint && houseSum) {
+            // Paint as a share of the art (not of the area): the silhouette does not fade the paint.
+            const houseWide: ShaderNode = houseSum.div(max(wideSum, 1e-4));
+            aaPaint.assign(
+              isoAlphaNode(
+                hybridCoverageNode(houseFrac, houseWide),
+                hybridSlopeNode(houseFrac, houseWide),
+                pixelsPerTexel,
+              ),
+            );
+          }
+        });
         // Local light at the ground point under this pixel (decals: the pixel itself; upright art: straight below it on
         // screen, down to the anchor's ground line), fading with the pixel's height above that ground.
         const px = aParams.x.add(u.mul(aRect.z)).toVar();
@@ -1058,12 +1165,43 @@ class SpriteGraph {
         if (!features.hd) {
           const shown: ShaderNode = mix(fill, index, step(0.5, index));
           const paint: ShaderNode = step(15.5, shown).mul(step(shown, 31.5));
+          // hd-spriteaa: "sharp bilinear" palette colours (pixelArtCoverage.ts sharpPhaseNode) of the opaque texels
+          // among the four around this point: flat texel interiors, a one-pixel blend at texel boundaries.
+          const sharpColour: ShaderNode = paletteColour(shown).toVar('spriteAaSharpColour');
+          const sharpPaint: ShaderNode = float(paint).toVar('spriteAaSharpPaint');
+          If(aaOn, () => {
+            const base: ShaderNode = floor(texel.sub(0.5)).toVar();
+            const phase: ShaderNode = sharpPhaseNode(texel.sub(0.5).sub(base), pixelsPerTexel).toVar();
+            const sum: ShaderNode = vec3(0, 0, 0).toVar();
+            const weightSum: ShaderNode = float(0).toVar();
+            const paintSum: ShaderNode = float(0).toVar();
+            for (const dy of [0, 1]) {
+              for (const dx of [0, 1]) {
+                const k: ShaderNode = base.add(vec2(dx, dy));
+                const inside: ShaderNode = step(lo, k).mul(float(1).sub(step(hi, k)));
+                const i: ShaderNode = floor(texture(atlasPage, k.add(0.5).div(atlasSize)).r.mul(255).add(0.5)).toVar();
+                const w: ShaderNode = (dx ? phase.x : float(1).sub(phase.x))
+                  .mul(dy ? phase.y : float(1).sub(phase.y))
+                  .mul(step(0.5, i))
+                  .mul(inside.x)
+                  .mul(inside.y)
+                  .toVar();
+                sum.addAssign(paletteColour(i).mul(w));
+                weightSum.addAssign(w);
+                paintSum.addAssign(w.mul(step(15.5, i)).mul(step(i, 31.5)));
+              }
+            }
+            If(weightSum.greaterThan(1e-4), () => {
+              sharpColour.assign(sum.div(weightSum));
+              sharpPaint.assign(paintSum.div(weightSum));
+            });
+          });
           // The native page shows each original texel's own colour, so the share is that texel's.
           unlitShare = houseArt.mul(houseConverterUnlitIndexNode(shown)).toVar('spriteUnlitShareHere');
           unlitColour = unlitOf(paletteColour(shown)).toVar('spriteUnlitColour');
-          lit = shade(paletteColour(shown), paint).toVar();
-          litGlow = glow.mul(edge).toVar();
-          litAlpha = edge.toVar();
+          lit = shade(sharpColour, sharpPaint).toVar();
+          litGlow = glow.mul(aaAlpha).toVar();
+          litAlpha = aaAlpha.toVar();
           art = vec4(lit.add(litGlow), litAlpha);
         } else {
           let hdArt: ShaderNode;
@@ -1094,7 +1232,7 @@ class SpriteGraph {
             hdPaint = paintSum.div(taps);
           }
           const sourcePaint: ShaderNode = indexedHousePaint.mul(step(15.5, index)).mul(step(index, 31.5));
-          const paint: ShaderNode = max(hdPaint, sourcePaint);
+          const paint: ShaderNode = max(hdPaint, sourcePaint).toVar('spritePaint');
           // House paint was written as grey(i) = 255 - (i - 16) * 15 in sRGB; invert it to a fractional remap index and
           // take the instance's house colours from its palette row, blending between neighbouring entries.
           const grey = pow(hdArt.g.max(0), 1 / 2.2).mul(255);
@@ -1113,7 +1251,42 @@ class SpriteGraph {
             16,
             31,
           );
-          const remapIndex = mix(encodedIndex, originalIndex, indexedFallback);
+          const remapIndex: ShaderNode = mix(encodedIndex, originalIndex, indexedFallback).toVar('spriteRemapIndex');
+          // hd-spriteaa on 2x pages (4x pages keep their own redrawn alpha and paint): the paint edge is the house
+          // texels' smooth iso-line (aaPaint) instead of the 2x-nearest remap page, and within a texel of that edge
+          // the shade comes from the original indices' smooth average (originalIndex), not from the HD page's encoded
+          // grey, which there is mixed with the neighbouring colours (the white dots and seams of the paint edge).
+          // `baseColour` is the art under the paint: inside the outline the HD colour; where the smoother outline
+          // adds pixels the HD page has no art (or only the encoded grey of paint the outline took away), so the
+          // HD colour a texel further into the art (or away from the paint) stands in.
+          const baseColour: ShaderNode = vec3(hdArt.rgb).toVar('spriteAaBaseColour');
+          if (!features.hdSupersample) {
+            If(aaOn, () => {
+              // Art whose paint the engine remaps: the remap page's mip 2 (2x2 original texels) has paint nearby.
+              const remappable: ShaderNode = max(
+                step(0.01, texture(hdRemap, atlasUv).level(float(2)).r),
+                indexedHousePaint,
+              );
+              If(remappable.greaterThan(0.5), () => {
+                paint.assign(aaPaint!);
+                remapIndex.assign(
+                  mix(originalIndex, encodedIndex, smoothstep(0.9, 1.0, hdPaint).mul(float(1).sub(indexedFallback))),
+                );
+                // Paint the smoother edge took away: the HD page there holds only the encoded grey, so the smooth
+                // colour of the neighbouring unpainted original texels stands in (a sliver under half a texel wide).
+                If(hdPaint.greaterThan(aaPaint!.add(0.02)).and(aaUnpaintedWeight!.greaterThan(1e-3)), () => {
+                  baseColour.assign(aaUnpainted!.div(aaUnpaintedWeight!));
+                });
+              });
+              If(hdArt.a.lessThan(0.99).and(aaAlpha.greaterThan(0)), () => {
+                const into: ShaderNode = aaInward.div(max(length(aaInward), 1e-5)).div(atlasSize);
+                const near: ShaderNode = texture(hdColour, atlasUv.add(into.mul(0.75))).level(float(0));
+                const far: ShaderNode = texture(hdColour, atlasUv.add(into.mul(1.5))).level(float(0));
+                const inner: ShaderNode = mix(far.rgb, near.rgb, step(0.5, near.a));
+                baseColour.assign(mix(inner, hdArt.rgb, hdArt.a));
+              });
+            });
+          }
           const i0 = floor(remapIndex);
           let house: ShaderNode = mix(paletteColour(i0), paletteColour(i0.add(1).min(31)), remapIndex.sub(i0));
           if (features.paintSaturation < 1) {
@@ -1121,7 +1294,7 @@ class SpriteGraph {
             const greyHouse = house.dot(vec3(0.2126, 0.7152, 0.0722));
             house = mix(vec3(greyHouse), house, features.paintSaturation);
           }
-          const colour = mix(hdArt.rgb, house, paint);
+          const colour = mix(baseColour, house, paint);
           // The upscaler saw the art over a flat background, so HD texels next to transparent ones carry a light fringe
           // of it (pale rings around the holes in foliage). Within about one original texel of any transparent texel the
           // HD colour keeps its own hue but is never brighter than the original's texel there (the palette colour of the
@@ -1129,7 +1302,9 @@ class SpriteGraph {
           // salmon outlines) around the silhouette.
           const nearest: ShaderNode = paletteColour(mix(fill, index, step(0.5, index)));
           const solid: ShaderNode = smoothstep(0.8, 1.0, coverage);
-          const limit: ShaderNode = luminance(nearest)
+          // Under hd-spriteaa the comparison is with the smooth luminance of the original texels around (aaLuminance):
+          // the nearest texel's put a 1x step into every edge's brightness.
+          const limit: ShaderNode = select(aaOn.and(nearEdge), aaLuminance, luminance(nearest))
             .div(max(luminance(colour), 1e-4))
             .min(1);
           const fringed: ShaderNode = mix(colour.mul(limit), colour, solid).toVar('spriteFringedColour');
@@ -1137,7 +1312,9 @@ class SpriteGraph {
           unlitColour = unlitOf(fringed).toVar('spriteUnlitColour');
           lit = shade(fringed, paint).toVar();
           litGlow = vec3(glow).toVar();
-          litAlpha = hdArt.a.mul(edge).toVar();
+          // hd-spriteaa: on 2x pages the HD alpha is the original mask doubled (its steps), so the smooth outline
+          // alone is the alpha; 4x pages carry redrawn alpha and keep it.
+          litAlpha = (features.hdSupersample ? hdArt.a.mul(edge) : select(aaOn, aaAlpha, hdArt.a.mul(edge))).toVar();
           art = vec4(lit.add(litGlow), litAlpha);
         }
         const result: ShaderNode = mix(art, shadow, isShadow).toVar();
@@ -1149,7 +1326,20 @@ class SpriteGraph {
           const wet: ShaderNode = look.wetness;
           // Upright art with material data: relight as a delta on the baked shading, occlusion, highlights, glass.
           if (features.materials) {
-            const m = sampleMaterial(materialPage, atlasUv);
+            // hd-spriteaa: the material page holds original-resolution normals; their quadratic B-spline (four
+            // bilinear taps half a texel apart) keeps relighting from stepping at every original texel.
+            const materialTexel: ShaderNode = texture(materialPage.texture, atlasUv).toVar('spriteMaterialTexel');
+            If(spriteAa.greaterThan(1.5), () => {
+              const half: ShaderNode = float(0.5).div(atlasSize);
+              materialTexel.assign(
+                texture(materialPage.texture, atlasUv.add(vec2(half.x, half.y)))
+                  .add(texture(materialPage.texture, atlasUv.add(vec2(half.x.negate(), half.y))))
+                  .add(texture(materialPage.texture, atlasUv.add(vec2(half.x, half.y.negate()))))
+                  .add(texture(materialPage.texture, atlasUv.sub(half)))
+                  .mul(0.25),
+              );
+            });
+            const m = decodeMaterial(materialTexel);
             const weight: ShaderNode = m.has.mul(float(1).sub(step(0.5, aFlat)));
             const factor: ShaderNode = mix(vec3(1), relightFactor(m.normal, look), look.relight.mul(weight));
             const occlusion: ShaderNode = mix(
@@ -1571,6 +1761,75 @@ function spriteGraphFor(cache: Ra2Cache, features: SpriteGraphFeatures): SpriteG
  * from the palette atlas at draw time (index 0 transparent, 16-31 house-remapped), which is also where HD
  * replacements will later plug in.
  */
+/**
+ * Atlas texel of a ground decal's frame (an SHP shadow drawn where the art puts it) over world ground point (x, z):
+ * the engine pixel relative to the draw point (1 cell x = 30 px right and 15 down, 1 cell z = 30 px left and 15 down,
+ * the inverse of the decal placement) moved into the frame's rect.
+ */
+export function shadowTexelAt(s: Pick<SpriteInstance, 'anchor' | 'frame'>, x: number, z: number): [number, number] {
+  const gx = x - s.anchor.x;
+  const gz = z - s.anchor.z;
+  return [s.frame.rect[0] + 30 * (gx - gz) - s.frame.offset[0], s.frame.rect[1] + 15 * (gx + gz) - s.frame.offset[1]];
+}
+
+/**
+ * Mean occupancy of the 3 x 3 texels around atlas texel (tx, ty) (fractional, texel centres at .5), texels outside the
+ * frame `rect` empty: the CPU twin of the shadow coverage at a ground point, without the shader's B-spline weights.
+ */
+export function frameOccupancy(
+  occupancy: Uint8Array,
+  width: number,
+  height: number,
+  rect: readonly [number, number, number, number] | readonly number[],
+  tx: number,
+  ty: number,
+): number {
+  const cx = Math.floor(tx);
+  const cy = Math.floor(ty);
+  const [x0, y0, w, h] = rect as readonly number[];
+  let sum = 0;
+  for (let dy = -1; dy <= 1; dy++) {
+    const ky = cy + dy;
+    if (ky < y0! || ky >= y0! + h! || ky < 0 || ky >= height) continue;
+    for (let dx = -1; dx <= 1; dx++) {
+      const kx = cx + dx;
+      if (kx < x0! || kx >= x0! + w! || kx < 0 || kx >= width) continue;
+      if (occupancy[ky * width + kx]! > 0) sum++;
+    }
+  }
+  return sum / 9;
+}
+
+/**
+ * CPU occupancy (1 byte per texel, nonzero = an opaque palette index) of an indexed atlas: a data texture's own bytes
+ * (one channel or the red of several), else its image drawn once onto an offscreen canvas; null when neither exists.
+ */
+export function readIndexedOccupancy(atlas: { texture: Texture; width: number; height: number }): Uint8Array | null {
+  const { width, height } = atlas;
+  const image = atlas.texture.image as
+    { data?: ArrayLike<number>; width?: number; height?: number } | CanvasImageSource | null | undefined;
+  const data = image && 'data' in image ? image.data : undefined;
+  if (data && data.length >= width * height) {
+    const channels = Math.max(1, Math.floor(data.length / (width * height)));
+    const out = new Uint8Array(width * height);
+    for (let i = 0; i < out.length; i++) out[i] = data[i * channels]! > 0 ? 1 : 0;
+    return out;
+  }
+  if (!image || typeof OffscreenCanvas === 'undefined') return null;
+  try {
+    const canvas = new OffscreenCanvas(width, height);
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    if (!context) return null;
+    context.drawImage(image as CanvasImageSource, 0, 0);
+    const pixels = context.getImageData(0, 0, width, height).data;
+    const out = new Uint8Array(width * height);
+    for (let i = 0; i < out.length; i++) out[i] = pixels[i * 4]! > 0 && pixels[i * 4 + 3]! > 0 ? 1 : 0;
+    return out;
+  } catch {
+    return null;
+  }
+}
+
 export class SpriteLayer {
   readonly mesh: InstancedQuad;
   /** Test-only sprite parts share every instance buffer; visible only when such a part exists. */
@@ -1615,6 +1874,14 @@ export class SpriteLayer {
   private readonly orderedCards: SpriteInstance[] = [];
   private instanceCount = 0;
   private readonly uploaded: SpriteInstance[] = [];
+  /** Indexed atlas this layer reads frames from (its CPU copy backs groundShadowAt). */
+  private readonly indexedAtlas: { texture: Texture; width: number; height: number };
+  /** Occupancy of the indexed atlas on the CPU (1 byte per texel, 0 = empty); null when it cannot be read. */
+  private atlasOccupancy: Uint8Array | null | undefined;
+  /** Shadows that keep the art's own place (buildings, terrain objects) and their ground boxes, rebuilt lazily. */
+  private probeShadows: SpriteInstance[] = [];
+  private probeBoxes = new Float32Array(0);
+  private probeDirty = true;
 
   /** Current records; static layers keep these and their depth profiles until the layer itself changes. */
   getInstances(): readonly SpriteInstance[] {
@@ -1654,6 +1921,8 @@ export class SpriteLayer {
   ) {
     const nodes = cache.nodes ?? DEFAULT_ATMOSPHERE_NODES;
     const look = spriteLookFor(nodes);
+    this.indexedAtlas = atlas;
+    look.shadowProbes.add(this);
     this.capacity = Math.max(1, capacity, instances.length);
     const count = this.capacity;
     // Pack related fields into shared vertex buffers. Capacity never introduces an unused instance matrix.
@@ -1789,13 +2058,105 @@ export class SpriteLayer {
         look.groundPasses.delete(passMesh);
         passMesh.dispose();
       }
+      look.shadowProbes.delete(this);
     });
     this.setInstances(instances);
+  }
+
+  /**
+   * How much of the ground at world (x, y, z) lies under the shadow of a building or terrain object of this layer:
+   * 0..1, the densest such shadow there (shadows darken once). Only shadows that keep the art's own shape and place
+   * count (a building's, or a terrain object's: see followedShadowPoint and terrainShadowMatrix); the sun-turned
+   * shadows of SHP units and infantry footprints do not. The ground point is taken back to the engine's screen pixel
+   * relative to the shadow's draw point (the inverse of the decal placement: 1 cell x = 30 px right and 15 down, 1 cell
+   * z = 30 px left and 15 down) and the frame's indexed mask is read there, averaged over the 3 x 3 texels around it
+   * so a unit's shade changes smoothly at a shadow's edge. Shadows more than a level and a half above or below y are
+   * other ground (a cliff top, a bridge deck) and do not count. A hidden layer, or one whose atlas cannot be read on
+   * the CPU, reports 0. A page whose pixels went to the GPU without a CPU copy (the live library's pages) is read
+   * again from its file, only its shadow frames, once (indexedMasks.ts); until that read is through it reports 0.
+   */
+  groundShadowAt(x: number, z: number, y: number): number {
+    if (!this.layerShown()) return 0;
+    if (this.probeDirty) this.rebuildProbe();
+    const boxes = this.probeBoxes;
+    const shadows = this.probeShadows;
+    if (shadows.length === 0) return 0;
+    const occupancy = this.occupancy();
+    // A page uploaded straight from its decoded bitmap keeps no pixels on the CPU (every live library page): its
+    // shadow frames are read again from the page's file, a rectangle at a time (indexedMasks.ts).
+    const source = occupancy ? undefined : indexedSourceOf(this.indexedAtlas.texture);
+    if (!occupancy && !source) return 0;
+    const { width, height } = this.indexedAtlas;
+    let best = 0;
+    for (let i = 0; i < shadows.length; i++) {
+      const o = i * 4;
+      if (x < boxes[o]! || z < boxes[o + 1]! || x > boxes[o + 2]! || z > boxes[o + 3]!) continue;
+      const s = shadows[i]!;
+      if (Math.abs(y - s.anchor.y) > LEVEL_HEIGHT * 1.5) continue;
+      const [tx, ty] = shadowTexelAt(s, x, z);
+      const rect = s.frame.rect;
+      if (occupancy) best = Math.max(best, frameOccupancy(occupancy, width, height, rect, tx, ty));
+      else {
+        const mask = indexedRectMasks.get(source!, rect);
+        if (!mask) continue; // being read: counts from a frame or two later
+        const [x0, y0, w, h] = rect;
+        best = Math.max(best, frameOccupancy(mask, w!, h!, [0, 0, w!, h!], tx - x0!, ty - y0!));
+      }
+      if (best >= 1) break;
+    }
+    return best;
+  }
+
+  private layerShown(): boolean {
+    let object: Object3D | null = this.mesh;
+    while (object) {
+      if (!object.visible) return false;
+      if (!object.parent) return (object as Object3D & { isScene?: boolean }).isScene === true;
+      object = object.parent;
+    }
+    return false;
+  }
+
+  private occupancy(): Uint8Array | null {
+    if (this.atlasOccupancy === undefined) this.atlasOccupancy = readIndexedOccupancy(this.indexedAtlas);
+    return this.atlasOccupancy;
+  }
+
+  private rebuildProbe(): void {
+    this.probeDirty = false;
+    const list: SpriteInstance[] = [];
+    for (const s of this.instances) {
+      if (!s.shadow || s.infantryShadow) continue;
+      if (!s.painter?.foundation && !s.terrainShadow) continue;
+      list.push(s);
+    }
+    this.probeShadows = list;
+    const boxes = (this.probeBoxes = new Float32Array(list.length * 4));
+    list.forEach((s, i) => {
+      const [, , w, h] = s.frame.rect;
+      const [ox, oy] = s.frame.offset;
+      let minX = Infinity;
+      let minZ = Infinity;
+      let maxX = -Infinity;
+      let maxZ = -Infinity;
+      for (const px of [ox - 1, ox + w + 1]) {
+        for (const py of [oy - 1, oy + h + 1]) {
+          const gx = px / 60 + py / 30;
+          const gz = py / 30 - px / 60;
+          minX = Math.min(minX, gx);
+          maxX = Math.max(maxX, gx);
+          minZ = Math.min(minZ, gz);
+          maxZ = Math.max(maxZ, gz);
+        }
+      }
+      boxes.set([s.anchor.x + minX, s.anchor.z + minZ, s.anchor.x + maxX, s.anchor.z + maxZ], i * 4);
+    });
   }
 
   /** With unchanged membership/metadata, interpolation only updates the retained records and skips ordering. */
   setInstances(instances: readonly SpriteInstance[], reorder = true): void {
     this.instances = instances;
+    this.probeDirty = true;
     const cards = this.orderedCards;
     // Instanced meshes are not sorted by Three. Back-to-front within each page preserves soft-edge blending;
     // physical fragment depth resolves opaque overlaps between pages and voxel meshes independently of draw calls.

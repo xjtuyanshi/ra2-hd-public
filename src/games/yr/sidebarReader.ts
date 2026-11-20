@@ -728,7 +728,7 @@ export function createYrSidebarReader(
           power: { x: lower.x + (side === 0 ? 5 : 0), y: lower.y + 0x45, width: powerWidth, slotHeight: 3, slots },
         },
         credits: m.i32(S + 0x5520),
-        power: { output, drain, surplus, reserve, used, low: output < drain && drain !== 0 },
+        power: { output, drain, surplus, reserve, used, low: output < drain && drain !== 0, flash: m.i32(S + 0x151c) },
         // 0x6531DB: stage3 opens, stage2 closes, stage1 is open. Activation1 draws the minimap;
         // other activation states draw interference/emblem. Availability alone must not hide closing animation.
         radarActive: radarStage === 2 || radarStage === 3 || (radarStage === 1 && activation === 1),

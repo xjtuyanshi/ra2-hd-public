@@ -8,6 +8,7 @@ import { Palette, ShpFile, parseIni, idFromName } from 'ra2-formats';
 import {
   buildCursorAtlas,
   buildMarkAtlas,
+  buildPowerArt,
   rasterizeUiFrame,
   rasterizeUiStrip,
   rgb565Of,
@@ -390,5 +391,28 @@ describe('sharp battlefield marks', () => {
     expect(() => buildMarkAtlas(shape, palette, [{ id: 'empty', frame: 2 }])).toThrow(/empty/);
     expect(() => buildMarkAtlas(shape, palette, [{ id: 'a', frame: 0 }], 3)).toThrow(/scale/);
     expect(rgb565Of(255, 255, 255)).toBe(0xffff);
+  });
+});
+
+describe('power bar art', () => {
+  const frames = [1, 2, 3, 4, 5].map((colour) => ({ x: 0, y: 0, cx: 2, cy: 2, pixels: [colour, 0, colour, colour] }));
+  const shape = { cx: 2, cy: 2, count: 5, frame: (index: number) => frames[index] } as unknown as ShpFile;
+  const rgb = new Uint8Array(768);
+  for (let i = 1; i <= 5; i++) rgb.set([i * 10, 63 - i, i], i * 3);
+  const palette = Palette.parse(rgb);
+  it('records exact palette colours per frame and keeps index zero transparent', () => {
+    const manifest = buildPowerArt([{ side: 1, shape, palette }]);
+    expect(manifest.version).toBe(1);
+    expect(manifest.sides['1']!.width).toBe(2);
+    expect(manifest.sides['1']!.frames).toHaveLength(5);
+    const [first] = manifest.sides['1']!.frames;
+    expect(first![0]!.split(' ')).toHaveLength(2);
+    expect(first![0]!.startsWith('#')).toBe(true);
+    expect(first![0]!.split(' ')[1]).toBe('.');
+    expect(first![1]!.split(' ')[0]).toBe(first![0]!.split(' ')[0]);
+  });
+  it('rejects a shape without five frames or an invalid side', () => {
+    expect(() => buildPowerArt([{ side: 3, shape, palette }])).toThrow();
+    expect(() => buildPowerArt([{ side: 0, shape: { ...shape, count: 4 } as unknown as ShpFile, palette }])).toThrow();
   });
 });

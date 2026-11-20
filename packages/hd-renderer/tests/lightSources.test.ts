@@ -244,6 +244,10 @@ describe('kept source lights', () => {
     expect(pulse.size).toBeUndefined();
     expect(pulse.push).toBeUndefined();
     expect(pulse.glow[0]).toBe((1 / 2) * 0.12);
+    // Soft-pool building sources keep their off-centre head anchor and flat foundation elevation.
+    field.dynamicLights.mockReturnValue([{ ...source, x: 6.5, z: 8, headX: 5.48, headZ: 7.52, groundY: 1.4 }]);
+    renderer.mirrorDynamicEmitters(3);
+    expect(setDynamic.mock.calls[2]![0][0]).toMatchObject({ x: 5.48, y: 1.4, z: 7.52, head: 1.2 });
   });
 
   it('honours an explicit dynamic head size without changing the default size', () => {

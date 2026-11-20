@@ -105,6 +105,7 @@ import {
   setShadowTransforms,
   shadowStretch,
   spriteLookFor,
+  voxelShadowFollowsSun,
   updateUnlitSpriteLook,
 } from './ra2/spriteLook';
 import type { HdWorld } from './ra2/world';
@@ -1083,6 +1084,14 @@ export class HdRenderer {
       LEVEL_HEIGHT * 1.5,
     );
     shadowGround.waterHeight = this.terrain.waterHeightAt;
+    // Building and terrain-object shadows under a ground vehicle (every sprite layer of this context; see
+    // SpriteLayer.groundShadowAt): the densest one, for the enhanced look's darken-once and shadow receive.
+    const probes = spriteLookFor(this.nodes).shadowProbes;
+    shadowGround.shadeAt = (x, z, y) => {
+      let cover = 0;
+      for (const probe of probes) cover = Math.max(cover, probe.groundShadowAt(x, z, y));
+      return cover;
+    };
     setShadowGround(this.scene, shadowGround);
     if (world?.water) this.water = { uniforms: world.water };
     if (waterY !== null) {
@@ -2258,11 +2267,14 @@ export class HdRenderer {
     look.shadowFollow.value = follow;
     look.shadowSoftness.value = s.shadowSoftness * day * Math.max(1, stretch);
     setShadowTransforms(look, dir, stretch, follow, s.terrainShadowFollow);
-    // Voxel units' engine-style shadows (voxelShadow.ts) turn and stretch by the same amount, about their own
-    // direction, so vehicles agree with the buildings around them.
-    if (follow > 0) {
+    // Voxel units' engine-style shadows (voxelShadow.ts) agree with the buildings and trees around them. Those keep
+    // the art's own direction and length (followedShadowPoint, terrainShadowFollow 0, owner rule 2026-11-13), so the
+    // vehicles keep the engine's too; only the Build 12 look that turns trees (terrainShadowFollow > 0) turns and
+    // stretches them by the trees' amount. (Turned by the full sun matrix while the buildings stayed put, a tank's
+    // shadow at 16:30 pointed 21 degrees away from the building shadows around it and reached 1.6 times as far.)
+    if (voxelShadowFollowsSun(follow, s.terrainShadowFollow)) {
       const base = (this.voxelShearBase ??= { x: shadowShear.x, z: shadowShear.z });
-      const m = look.shadowMatrix.value;
+      const m = look.terrainShadowMatrix.value;
       // M = R(turn) x (stretch along the art's direction): its determinant is the stretch.
       const k = Math.abs(m.x * m.w - m.z * m.y);
       const turn = Math.atan2(m.y, m.x);
@@ -2293,12 +2305,12 @@ export class HdRenderer {
     for (let i = 0; i < lights.length; i++) {
       const l = lights[i]!;
       const e = (pool[i] ??= { x: 0, y: 0, z: 0, head: 0, glow: [0, 0, 0], streak: [0, 0, 0] });
-      e.x = l.x;
-      e.y = Math.max(this.terrain.heightAt(l.x, l.z), this.waterY);
-      e.z = l.z;
       // Fires show as flames: only their wet reflection is mirrored here. Explosions also get a glow at their heart.
       const fire = l.kind === 'fire';
       const source = l.kind === 'source';
+      e.x = source ? (l.headX ?? l.x) : l.x;
+      e.z = source ? (l.headZ ?? l.z) : l.z;
+      e.y = source && l.groundY !== undefined ? l.groundY : Math.max(this.terrain.heightAt(e.x, e.z), this.waterY);
       e.head = source ? (l.head ?? 0) : fire ? 0.5 : 0.8;
       e.size = source ? l.glowSize : undefined;
       e.core = source ? l.glowCore : undefined;

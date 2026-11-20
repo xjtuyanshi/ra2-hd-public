@@ -4,12 +4,15 @@ import {
   RENDER_PASSTHROUGH,
   RENDER_PASSTHROUGH_ALL,
   RENDER_PASSTHROUGH_KEY_RGB565,
+  RENDER_PASSTHROUGH_OVERLAYS,
+  RENDER_PASSTHROUGH_SUPPORTED,
   type RenderPassthroughControl,
 } from '../renderPassthrough';
 import {
   GATE_DATA,
   GuestGateBuilder,
   readGateCounters,
+  type GateRecordSpec,
   writeGateSwitches,
   type GateMismatch,
   type GateSpec,
@@ -50,7 +53,33 @@ const YR_TACTICAL_VIEW_BOUNDS = 0x0088_6fa0; // DSurface::ViewBounds (YRpp Surfa
 const YR_DSURFACE_VTABLE = 0x007e_85d4;
 
 /** Category of each gate; `always` gates are the blitters, enabled whenever any category is on. */
-type Category = 'terrain' | 'objects' | 'effects' | 'always';
+type Category = 'terrain' | 'objects' | 'effects' | 'dragBand' | 'placement' | 'always';
+
+/** Journal record kinds (`GateRecordSpec.id`), decoded by src/games/yr/commandOverlayReader.ts. */
+export const YR_JOURNAL_KIND = { rectEx: 1, shape: 2 } as const;
+/** PLACE.SHP pointer global: CellClass 0x47EC90 and 0x6D5030 pass [0x8A03FC] to CC_Draw_Shape (0x47EF52, 0x47EF9D). */
+export const YR_PLACE_SHAPE_GLOBAL = 0x008a_03fc;
+const DRAW_SHAPE_RECORD: GateRecordSpec = {
+  id: YR_JOURNAL_KIND.shape,
+  args: 14,
+  // CC_Draw_Shape stack arguments: shape, frame, Point2D* position, RectangleStruct* bounds, flags, ...
+  deref: [
+    { arg: 2, dwords: 2, slot: 0 },
+    { arg: 3, dwords: 4, slot: 1 },
+  ],
+  shapeFilter: { arg: 0, address: YR_PLACE_SHAPE_GLOBAL },
+};
+const RECT_EX_RECORD: GateRecordSpec = {
+  id: YR_JOURNAL_KIND.rectEx,
+  args: 3,
+  // DrawRectEx(RectangleStruct* clip, RectangleStruct* rectangle, colour) at DSurface vtable +0x54 (0x7BADC0).
+  deref: [
+    { arg: 0, dwords: 4, slot: 0 },
+    { arg: 1, dwords: 4, slot: 1 },
+  ],
+};
+/** Guest memory of the argument journal: a 64-byte header and 287 records of 128 bytes. */
+export const YR_JOURNAL_BYTES = 0x9000;
 
 interface YrGate extends GateSpec {
   readonly category: Category;
@@ -87,6 +116,14 @@ const suppressCall = (name: string, category: Category, address: number, target:
   category,
   site: { kind: 'call', address, target },
   action: { kind: 'suppress' },
+});
+
+/** Runs the original with the journal scope raised: only recorded primitives react (see GateAction 'scope'). */
+const scopeCall = (name: string, category: Category, address: number, target: number): YrGate => ({
+  name,
+  category,
+  site: { kind: 'call', address, target },
+  action: { kind: 'scope' },
 });
 
 /** AnimClass::IsBuildingAnim (YRpp AnimClass.h; also tested by the layer render at 0x6D91D8). */
@@ -160,13 +197,18 @@ export const YR_PASSTHROUGH_GATES: readonly YrGate[] = [
   // RadBeam DrawAll 0x6591B0 is the only caller of 0x659650/0x659CA0, whose return values decide deletion, and the only
   // remover/freer (0x659383..0x6593CD); both draw through DSurface +0x34 (gated), so the list runs suppressed.
   suppressCall('rad-beam:draw-all', 'effects', 0x006d_4678, 0x0065_91b0),
+  // Command overlays (TacticalClass::Render mode 2, 0x6D46BD / 0x6D4651 / 0x6D46D8): the original draws them straight
+  // into the frame; inside a journal scope their primitives are recorded instead of drawn (blit:rect-ex, blit:shape).
+  scopeCall('overlay:drag-band', 'dragBand', 0x006d_46bd, 0x006d_a180),
+  scopeCall('overlay:placement:0', 'placement', 0x006d_4651, 0x006d_5030),
+  scopeCall('overlay:placement:1', 'placement', 0x006d_46d8, 0x006d_5030),
   // Blitters: return early only while called from inside a suppressed draw.
   {
     name: 'blit:shape',
     category: 'always',
     // CC_Draw_Shape (YRpp Surface.h), __fastcall with 14 stack arguments (ret 0x38).
     site: { kind: 'entry', address: 0x004a_ed70, prologue: [0x81, 0xec, 0x94, 0x00, 0x00, 0x00] },
-    action: { kind: 'blit', returnBytes: 0x38 },
+    action: { kind: 'blit', returnBytes: 0x38, record: DRAW_SHAPE_RECORD },
   },
   {
     name: 'blit:voxel',
@@ -205,16 +247,16 @@ export const YR_PASSTHROUGH_GATES: readonly YrGate[] = [
       [0x48, 0x007b_a8c0, 0x14, 'dashed-line'],
       [0x4c, 0x004c_0750, 0x18, 'dashed-line2'],
       [0x50, 0x004c_0e30, 0x10, 'line2'],
-      [0x54, 0x007b_adc0, 0x0c, 'rect-ex'],
+      [0x54, 0x007b_adc0, 0x0c, 'rect-ex', RECT_EX_RECORD],
       [0x58, 0x007b_ad90, 0x08, 'rect'],
       [0x88, 0x007b_af90, 0x0c, 'put-pixel-clip'],
       [0x90, 0x004b_f750, 0x1c, 'gradient-line'],
-    ] as const
-  ).map(([slot, target, returnBytes, name]): YrGate => ({
+    ] as readonly (readonly [number, number, number, string, GateRecordSpec?])[]
+  ).map(([slot, target, returnBytes, name, record]): YrGate => ({
     name: `blit:surface-${name}`,
     category: 'always',
     site: { kind: 'pointer', address: YR_DSURFACE_VTABLE + slot, target },
-    action: { kind: 'blit', returnBytes, returnValue: 1 },
+    action: { kind: 'blit', returnBytes, returnValue: 1, ...(record ? { record } : {}) },
   })),
 ];
 
@@ -280,6 +322,14 @@ const YR_GATE_THREAD = { currentAddress: HYPERCALL_THREAD_CURRENT, owner: 0 } as
 const DATA_BYTES = GATE_DATA.size;
 const CODE_BYTES = 0x2000;
 
+const OVERLAY_CATEGORIES: ReadonlySet<Category> = new Set(['dragBand', 'placement']);
+
+function withoutRecord(gate: YrGate): YrGate {
+  if (gate.action.kind !== 'blit' || !gate.action.record) return gate;
+  const { record: _record, ...action } = gate.action;
+  return { ...gate, action };
+}
+
 export interface YrPassthroughInstall {
   readonly control: RenderPassthroughControl;
   readonly gates: InstalledGates;
@@ -297,10 +347,16 @@ export function installYrTacticalPassthrough(
   memory: GuestMemory,
   reserve: (size: number, alignment?: number) => number,
   thread: GuestGateOptions['thread'] = YR_GATE_THREAD,
+  options: { readonly journal?: boolean } = {},
 ): YrPassthroughResult {
   const data = reserve(DATA_BYTES, DATA_BYTES);
   const code = reserve(CODE_BYTES, DATA_BYTES);
-  const builder = new GuestGateBuilder(memory, data, code, code + CODE_BYTES, { thread });
+  // The argument journal (command overlays) costs 36 KiB of patch memory and needs a host reader: only hosts that ask.
+  const journal = options.journal ? { address: reserve(YR_JOURNAL_BYTES, 0x1000), size: YR_JOURNAL_BYTES } : undefined;
+  const builder = new GuestGateBuilder(memory, data, code, code + CODE_BYTES, {
+    thread,
+    ...(journal ? { journal } : {}),
+  });
   // Custom terrain site first, so its stub sits at the start of the code page.
   const fill = builder.asm.here;
   emitTerrainFill(builder);
@@ -318,12 +374,15 @@ export function installYrTacticalPassthrough(
     ...le32(redraw - (REDRAW_SITE + 5)),
     ...new Array(REDRAW_ORIGINAL.length - 5).fill(0x90),
   ]);
-  for (const gate of YR_PASSTHROUGH_GATES) builder.addGate(gate);
+  for (const gate of YR_PASSTHROUGH_GATES) {
+    if (journal) builder.addGate(gate);
+    else if (!OVERLAY_CATEGORIES.has(gate.category)) builder.addGate(withoutRecord(gate));
+  }
   const result = builder.install();
   if (!result.ok) return result;
   const gates = result.gates;
   memory.write_memory(new Uint8Array(le32(RENDER_PASSTHROUGH_KEY_RGB565)), builder.userWord(WORD.key));
-  return { ok: true, gates, control: createControl(gates, builder.userWord(0)) };
+  return { ok: true, gates, control: createControl(gates, builder.userWord(0), journal) };
 }
 
 function emitTerrainFill(builder: GuestGateBuilder): void {
@@ -344,6 +403,7 @@ function emitTerrainFill(builder: GuestGateBuilder): void {
 function emitRedrawRequest(builder: GuestGateBuilder): void {
   const { asm } = builder;
   builder.emitOwnerThreadCheck('redraw:read');
+  builder.emitJournalFlip();
   const request = builder.userWord(WORD.redrawRequest);
   asm.cmpMemImm8(request, 0).je('redraw:read');
   asm.movMemImm(request, 0).incMem(builder.userWord(WORD.redraws));
@@ -357,8 +417,9 @@ function emitRedrawRequest(builder: GuestGateBuilder): void {
 /** Switches enabled by a set of category flags. */
 export function yrPassthroughSwitches(flags: number): string[] {
   const on = (category: Category) =>
-    category === 'always' ? (flags & RENDER_PASSTHROUGH_ALL) !== 0 : (flags & RENDER_PASSTHROUGH[category]) !== 0;
+    category === 'always' ? (flags & RENDER_PASSTHROUGH_SUPPORTED) !== 0 : (flags & RENDER_PASSTHROUGH[category]) !== 0;
   const switches = YR_PASSTHROUGH_GATES.filter((gate) => on(gate.category)).map((gate) => gate.name);
+  if (flags & RENDER_PASSTHROUGH_OVERLAYS) switches.push('overlay:record');
   if (flags & RENDER_PASSTHROUGH.terrain) switches.push('terrain:fill');
   if (flags & RENDER_PASSTHROUGH.objects) switches.push('anim:building');
   return switches;
@@ -370,13 +431,19 @@ function readUserWords(memory: GuestMemory, userBase: number): number[] {
   return Array.from({ length: 8 }, (_, index) => view.getUint32(index * 4, true));
 }
 
-function createControl(gates: InstalledGates, userBase: number): RenderPassthroughControl {
+function createControl(
+  gates: InstalledGates,
+  userBase: number,
+  journal: { address: number; size: number } | undefined,
+): RenderPassthroughControl {
+  const supported = journal ? RENDER_PASSTHROUGH_SUPPORTED : RENDER_PASSTHROUGH_ALL;
   return {
-    supported: RENDER_PASSTHROUGH_ALL,
+    supported,
+    ...(journal ? { journal } : {}),
     keyRgb565: RENDER_PASSTHROUGH_KEY_RGB565,
     configAddress: gates.data,
     set(memory, flags) {
-      if (!Number.isInteger(flags) || flags < 0 || flags & ~RENDER_PASSTHROUGH_ALL) return false;
+      if (!Number.isInteger(flags) || flags < 0 || flags & ~supported) return false;
       const previous = readUserWords(memory, userBase)[WORD.flags];
       // Pending only: the redraw:request stub latches them at the next frame start, with a full repaint. The host runs
       // only between guest instructions, so the bitmap is complete before the request is visible; should the guest be
@@ -435,17 +502,21 @@ export function prepareYrRenderPassthrough(
 }
 
 /** Every site the installer verifies, with its original bytes (documentation, tests and image checks). */
-export function yrPassthroughOriginalBytes(): { name: string; address: number; bytes: number[] }[] {
-  const sites = YR_PASSTHROUGH_GATES.map(({ name, site }) => ({
-    name,
-    address: site.address,
-    bytes:
-      site.kind === 'pointer'
-        ? le32(site.target)
-        : site.kind === 'call'
-          ? [0xe8, ...le32(site.target - (site.address + 5))]
-          : [...site.prologue],
-  }));
+export function yrPassthroughOriginalBytes(
+  options: { readonly journal?: boolean } = {},
+): { name: string; address: number; bytes: number[] }[] {
+  const sites = YR_PASSTHROUGH_GATES.filter((gate) => options.journal || !OVERLAY_CATEGORIES.has(gate.category)).map(
+    ({ name, site }) => ({
+      name,
+      address: site.address,
+      bytes:
+        site.kind === 'pointer'
+          ? le32(site.target)
+          : site.kind === 'call'
+            ? [0xe8, ...le32(site.target - (site.address + 5))]
+            : [...site.prologue],
+    }),
+  );
   return [
     { name: 'terrain:fill', address: TERRAIN_COPY_SITE, bytes: [...TERRAIN_COPY_ORIGINAL] },
     { name: 'redraw:request', address: REDRAW_SITE, bytes: [...REDRAW_ORIGINAL] },

@@ -1015,6 +1015,11 @@ describe('YR 1.001 state reader', () => {
         facingRaw: 0x4000,
         turretFacing: 192,
         turretFacingRaw: 0xc000,
+        markSites: [
+          { x: -17, y: -29, width: 36, height: 4 },
+          { x: 6, y: -2, width: 8, height: 13 },
+          { x: -17, y: -25, width: 11, height: 13 },
+        ],
         health: 0.75,
         isSelected: true,
       },

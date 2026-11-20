@@ -229,6 +229,19 @@ function gameAssetsPlugin(): Plugin {
         '/__perf/speed',
         createStallLogHandler(process.env.RA2_PERF_LOG ? resolve(process.env.RA2_PERF_LOG) : undefined),
       );
+      // Frame-rate readout log (hd-hud=1): hud-<start time>.jsonl beside the RA2_PERF_LOG file, i.e. in the session's
+      // record folder; without RA2_PERF_LOG the route answers 404 like the others.
+      server.middlewares.use(
+        '/__perf/hud',
+        createStallLogHandler(
+          process.env.RA2_PERF_LOG
+            ? join(
+                dirname(resolve(process.env.RA2_PERF_LOG)),
+                `hud-${new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '')}.jsonl`,
+              )
+            : undefined,
+        ),
+      );
     },
     configurePreviewServer(server) {
       server.middlewares.use('/game', serveGameAsset);

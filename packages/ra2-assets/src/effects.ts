@@ -149,11 +149,12 @@ export interface EffectBullet {
   /** SHP art (anim palette), or a voxel model id in EffectLibrary.voxels (art Voxel=yes). */
   sprite?: EffectSpriteRef;
   voxel?: string;
-  /** rules Rotates=yes: SHP frames are directions (frame = facing index), otherwise frame = BulletClass::AnimFrame. */
+  /** art Rotates=yes (or legacy rules override): SHP frames are directions (frame = facing index), otherwise frame = BulletClass::AnimFrame. */
   rotates?: boolean;
   /** Body frame count of the SHP. */
   frames?: number;
-  palette: 'anim' | 'unit';
+  /** Native converter: PALETTE.PAL by default, ANIM.PAL when requested, or the firer's unit palette. */
+  palette: 'palette' | 'anim' | 'unit';
   translucent?: boolean;
 }
 

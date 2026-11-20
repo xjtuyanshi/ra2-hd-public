@@ -1,3 +1,5 @@
+import { readYrLineTrails } from './lineTrailReader';
+import type { GameRenderLineTrail } from '../renderState';
 import type { GuestMemoryAccessor } from '../shared/memoryAccessor';
 import type { GameRenderMindControlLink } from '../renderState';
 import { readYrBeams, type YrRadBeamEffect, type YrWaveEffect, type YrBeamsStats } from './beamsReader';
@@ -179,6 +181,8 @@ export const YR_EFFECTS_OFFSETS = Object.freeze({
    * drawn with the firing house's unit palette, not the animation palette (both nuclear missiles).
    */
   bulletTypeFirersPalette: 0x2a9,
+  /** Bullet DrawIt 0x468385..0x468395 selects ANIM.PAL only for this flag; otherwise PALETTE.PAL. */
+  bulletTypeAnimPalette: 0x2a8,
 
   /** ParticleSystemClass::Type (ParticleSystemTypeClass*). */
   particleSystemType: 0xac,
@@ -422,6 +426,7 @@ export interface YrBulletEffect {
   arcing: boolean;
   /** BulletTypeClass::FirersPalette: drawn in the firing house's unit palette. */
   firersPalette: boolean;
+  animPalette?: boolean;
   /** BulletClass::AnimFrame (image frame of animated or rotating projectiles). */
   frame: number;
 }
@@ -554,6 +559,7 @@ export interface YrEffects {
   anims: YrAnimEffect[];
   voxelAnims: YrVoxelAnimEffect[];
   bullets: YrBulletEffect[];
+  lineTrails?: GameRenderLineTrail[];
   lasers: YrLaserEffect[];
   electricBolts: YrElectricBoltEffect[];
   radBeams?: YrRadBeamEffect[];
@@ -868,6 +874,7 @@ export function readYrEffects(memory: GuestMemoryAccessor, options: ReadYrEffect
       inviso: memory.u8(typePointer + o.bulletTypeInviso) !== 0,
       arcing: memory.u8(typePointer + o.bulletTypeArcing) !== 0,
       firersPalette: memory.u8(typePointer + o.bulletTypeFirersPalette) === 1,
+      animPalette: memory.u8(typePointer + o.bulletTypeAnimPalette) !== 0,
       frame: memory.u8(pointer + o.bulletFrame),
     });
   }
@@ -1039,6 +1046,7 @@ export function readYrEffects(memory: GuestMemoryAccessor, options: ReadYrEffect
     anims,
     voxelAnims,
     bullets,
+    lineTrails: readYrLineTrails(memory),
     lasers,
     electricBolts,
     particleSystems,

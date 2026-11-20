@@ -4,7 +4,8 @@ import { readYrBuildingDockState, readYrBuildingRenderState, YR_BUILDING_RENDER_
 import { readYrInfantryRenderState } from './infantryRenderState';
 import { readYrUnitGatherState, type YrUnitGatherState } from './unitGatherState';
 import { readYrUnitCargo, type YrUnitCargo } from './unitCargoState';
-import { readYrUnitTilt, type YrUnitTilt } from './unitTilt';
+import { readYrRocketTilt, readYrUnitShadowTilt, readYrUnitTilt, type YrUnitTilt } from './unitTilt';
+import { readYrUnitDisguise, yrUnitDisguiseSignaturesMatch, type YrTerrainDisguise } from './unitDisguise';
 import { readYrTechnoTint, yrTechnoTintSignaturesMatch, type YrTechnoTint } from './technoTint';
 import {
   readYrTechnoVisual,
@@ -52,6 +53,8 @@ export const YR_STATE_GLOBALS = Object.freeze({
   tactical: 0x887324,
   /** Five LayerClass vectors, in painter order (stride 0x18; TacticalClass::Render at 0x6D8DB0). */
   renderLayers: 0x8a0360,
+  /** SpawnManagerClass::Array (ctor 0x6B6EA0 / 0x6B6F35; 0x74-byte managers at 0x6C0A3C). */
+  spawnManagers: 0xb0b880,
 });
 
 /** DynamicVectorClass: Items pointer at +4, Count at +0x10. */
@@ -89,6 +92,14 @@ export const YR_STATE_OFFSETS = Object.freeze({
   secondaryFacing: 0x3a0,
   /** TechnoClass::CurrentTurretNumber; getter 0x70DCF0 reads this engine-selected art index. */
   currentTurret: 0x124,
+  /** TechnoClass::SpawnManager (SpawnManagerClass*); DrawAsVXL reads it at 0x73B67C. */
+  spawnManager: 0x2d0,
+  /** ObjectTypeClass::NoSpawnAlt (bool); LoadVoxelArt 0x5F8480 and DrawAsVXL 0x73B672 test it. */
+  typeNoSpawnAlt: 0x1e8,
+  /** SpawnManagerClass::Owner (TechnoClass*, 0x6B6CE6), SpawnedNodes vector (+0x38, 0x6B6CB0) and node status (+4). */
+  spawnManagerOwner: 0x24,
+  spawnManagerNodes: 0x38,
+  spawnNodeStatus: 0x4,
   /** UnitClass::Type (UnitTypeClass*). */
   unitType: 0x6c4,
   /** UnitClass::Unloading (bool); UnitClass draw tests it at 0x73D2B0. */
@@ -168,6 +179,12 @@ export const YR_STATE_VTABLES = Object.freeze({
   aircraftType: 0x7e2868,
 });
 
+/** SpawnManagerClass primary vtable (0x6B6CEF) and SpawnedNodes DynamicVectorClass vtable (0x6B6CB0). */
+export const YR_SPAWN_VTABLES = Object.freeze({
+  spawnManager: 0x7f3650,
+  spawnNodes: 0x7f36b4,
+});
+
 /** Sanity limits: anything larger is treated as a stale or torn read. */
 export const YR_STATE_LIMITS = Object.freeze({
   houses: 32,
@@ -177,6 +194,10 @@ export const YR_STATE_LIMITS = Object.freeze({
   objectsPerLayer: 65536,
   /** ObjectTypeClass::ChargerTurrets / ChargerBarrels each have 18 entries. */
   turretVariants: 18,
+  /** Defensive caps on SpawnManagerClass::Array and per-manager/total 0x18-byte SpawnControl nodes. */
+  spawnManagers: 1024,
+  spawnNodesPerManager: 64,
+  spawnNodesTotal: 4096,
   /** Lowest plausible heap pointer; the PE image sits at 0x400000 and the heap arena above it. */
   minPointer: 0x10000,
   /** |X|, |Y| in leptons: 512 cells is far beyond the largest map (MapClass allows at most 511 per axis). */
@@ -250,6 +271,9 @@ export interface YrObjectState {
    * `type` stays the rules type for selection, health and ownership.
    */
   imageType?: string;
+  /** Native player-dependent terrain draw selector; rules identity and ownership remain unchanged. */
+  disguise?: YrTerrainDisguise;
+  markSites?: readonly { x: number; y: number; width?: number; height?: number }[];
   /** Native whole-object draw gate; suppresses body, shadow and attached presentation. */
   nativeHidden?: boolean;
   /** Body opacity while native chrono blending is active; shadows retain their ordinary opacity. */
@@ -288,6 +312,8 @@ export interface YrObjectState {
   turretFacingRaw?: number;
   /** Engine-selected numbered turret art; absent for ordinary turrets or an unavailable/invalid read. */
   turretIndex?: number;
+  /** Validated NoSpawnAlt empty-rack state (`true` when CountDockedSpawns == 0); omitted otherwise. */
+  spawnAway?: boolean;
   /** Validated engine construction/sale state (H2); omitted on an implausible read. */
   buildState?: 'building' | 'selling' | 'done';
   /** Actual building make SHP frame, including engine sale/gate reversal. */
@@ -311,6 +337,7 @@ export interface YrObjectState {
   renderOrder?: { layer: number; index: number; ySort: number };
   /** Up vector the engine draws a vehicle's body with (ramp tilt, see unitTilt.ts); absent when not validated. */
   tilt?: YrUnitTilt;
+  shadowTilt?: YrUnitTilt;
   /** Health / Strength clamped to 0..1. */
   health: number;
   isSelected: boolean;
@@ -404,6 +431,55 @@ export function readYrUnitTurretIndex(memory: GuestMemoryAccessor, unit: number,
   if (indices.length !== 4) return undefined;
   const index = new DataView(indices.buffer, indices.byteOffset, 4).getInt32(0, true);
   return index >= 0 && index < count ? index : undefined;
+}
+
+/**
+ * UnitClass::DrawAsVXL 0x73B66C..0x73B6ED selects `<Image>WO` when ObjectTypeClass::NoSpawnAlt (+0x1E8) is set and
+ * SpawnManagerClass::CountDockedSpawns (0x6B7D50) returns zero. CountDockedSpawns walks SpawnedNodes (+0x38: Items
+ * +0x3C, Count +0x48) and counts 0x18-byte SpawnControl entries (0x6B6D1D) whose status (+4) is 0 (Idle) or 6
+ * (Reloading). Unknown/unreadable spans or types with NoSpawnAlt=0 (BSUB, CARRIER) return undefined.
+ */
+export function readYrUnitSpawnAway(memory: GuestMemoryAccessor, unit: number, type: number): boolean | undefined {
+  const o = YR_STATE_OFFSETS;
+  if (!isPlausiblePointer(memory, unit, o.spawnManager + 4) || !isPlausiblePointer(memory, type, o.typeNoSpawnAlt + 1))
+    return undefined;
+  const flag = memory.bytes(type + o.typeNoSpawnAlt, 1);
+  if (flag.length !== 1 || flag[0] === 0) return undefined;
+  if (flag[0] !== 1) return undefined;
+  const managerBytes = memory.bytes(unit + o.spawnManager, 4);
+  if (managerBytes.length !== 4) return undefined;
+  const manager = new DataView(managerBytes.buffer, managerBytes.byteOffset, 4).getUint32(0, true);
+  if (
+    !isPlausiblePointer(memory, manager, 0x74) ||
+    memory.u32(manager) !== YR_SPAWN_VTABLES.spawnManager ||
+    memory.u32(manager + o.spawnManagerOwner) !== unit ||
+    memory.u32(manager + o.spawnManagerNodes) !== YR_SPAWN_VTABLES.spawnNodes
+  )
+    return undefined;
+  const vectorBase = manager + o.spawnManagerNodes;
+  const capacity = memory.i32(vectorBase + 0x8);
+  const count = memory.i32(vectorBase + VECTOR_COUNT);
+  if (
+    !Number.isInteger(count) ||
+    count < 0 ||
+    count > YR_STATE_LIMITS.spawnNodesPerManager ||
+    !Number.isInteger(capacity) ||
+    count > capacity
+  )
+    return undefined;
+  if (count === 0) return true;
+  const nodes = readPointerVector(memory, vectorBase, YR_STATE_LIMITS.spawnNodesPerManager);
+  if (!nodes) return undefined;
+  let docked = 0;
+  for (const node of nodes) {
+    if (!isPlausiblePointer(memory, node, 0x18)) return undefined;
+    const statusBytes = memory.bytes(node + o.spawnNodeStatus, 4);
+    if (statusBytes.length !== 4) return undefined;
+    const status = new DataView(statusBytes.buffer, statusBytes.byteOffset, 4).getInt32(0, true);
+    if (status < 0 || status > 7) return undefined;
+    if (status === 0 || status === 6) docked++;
+  }
+  return docked === 0;
 }
 
 /**
@@ -676,6 +752,7 @@ export function readYrState(memory: GuestMemoryAccessor, options: ReadYrStateOpt
     roofDeliveries: new Map(),
     tint: yrTechnoTintSignaturesMatch(memory),
     visibility: yrTechnoVisibilitySignaturesMatch(memory),
+    disguise: yrUnitDisguiseSignaturesMatch(memory),
   });
 }
 
@@ -685,6 +762,7 @@ interface YrStateHistory {
   tint: boolean;
   /** The same for technoVisibility.ts (cloak). */
   visibility: boolean;
+  disguise: boolean;
 }
 
 function readYrStateSnapshot(
@@ -827,11 +905,29 @@ function readYrStateSnapshot(
         const cargo = readYrUnitCargo(memory, pointer);
         if (cargo) object.cargo = cargo;
       }
+      if (spec.kind === 'aircraft') {
+        const tilt = readYrRocketTilt(memory, pointer, facingRaw);
+        if (tilt) object.tilt = tilt;
+      }
       if (spec.kind === 'vehicle') {
+        // DrawHealthBar's mobile branch adds PixelSelectionBracketDelta - 26 (0x6F68FA..0x6F6918).
+        // Its 36x4 border starts three pixels above that point; the boxed group glyph sits directly below it.
+        const bracketDelta = memory.i32(typePointer + 0x3e0);
+        if (Math.abs(bracketDelta) <= 128)
+          object.markSites = [
+            { x: -17, y: bracketDelta - 29, width: 36, height: 4 },
+            { x: 6, y: -2, width: 8, height: 13 },
+            { x: -17, y: bracketDelta - 25, width: 11, height: 13 },
+          ];
+        if (history.disguise) object.disguise = readYrUnitDisguise(memory, pointer, frame);
         const tilt = readYrUnitTilt(memory, pointer, frame);
         if (tilt) object.tilt = tilt;
+        const shadowTilt = readYrUnitShadowTilt(memory, pointer);
+        if (shadowTilt) object.shadowTilt = shadowTilt;
         const turretIndex = readYrUnitTurretIndex(memory, pointer, typePointer);
         if (turretIndex !== undefined) object.turretIndex = turretIndex;
+        const spawnAway = readYrUnitSpawnAway(memory, pointer, typePointer);
+        if (spawnAway !== undefined) object.spawnAway = spawnAway;
       }
       if (history.tint) {
         const tint = readYrTechnoTint(memory, pointer, spec.kind, frame);
@@ -949,6 +1045,7 @@ export function createYrStateReader(
     roofDeliveries: new Map(),
     tint: yrTechnoTintSignaturesMatch(memory()),
     visibility: yrTechnoVisibilitySignaturesMatch(memory()),
+    disguise: yrUnitDisguiseSignaturesMatch(memory()),
   };
   return (options) => {
     try {

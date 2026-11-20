@@ -257,6 +257,7 @@ function timeline() {
     buildingVisualHistory: new BuildingVisualHistory(),
     visuals: new Map<number, TestVisual>(),
     effectDriver: { push: vi.fn() },
+    projectileTrails: { update: vi.fn(), dispose: vi.fn() },
     liveBeams: { update: vi.fn(), displayScale: { value: 1 } },
     hd: { seconds: () => 1, setSceneLighting: vi.fn() },
     world: {},

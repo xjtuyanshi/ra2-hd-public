@@ -114,6 +114,11 @@ export interface VmFrame {
   rgba?: Uint8Array;
   /** Compact RGB565 when host controls need no composition; no row padding, allowing direct integer-texture upload. */
   rgb565?: Uint16Array;
+  /**
+   * Render-state logic frame whose object positions and view these pixels show (render snapshots carry the same frame
+   * number); absent when the host cannot tell. Lets a layer drawn from those snapshots place itself on the picture.
+   */
+  stateFrame?: number;
   /** Native picture identity, independent of the simulation frame counter. */
   matchGeneration?: number;
   drawGeneration?: number;

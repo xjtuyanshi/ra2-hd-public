@@ -39,6 +39,12 @@ interface Point {
   y: number;
   z: number;
 }
+export interface LiveLineTrail {
+  id: number;
+  ownerId: number;
+  color: [number, number, number];
+  segments: { source: Point; target: Point; intensity: number }[];
+}
 export interface LiveRadBeam {
   id: number;
   type: 'rad' | 'temporal' | 'eruption';
@@ -77,6 +83,7 @@ export interface LiveMindControlLink {
 declare module './effects' {
   interface LiveEffects {
     radBeams?: LiveRadBeam[];
+    lineTrails?: LiveLineTrail[];
     waves?: LiveWave[];
     mindControlLinks?: LiveMindControlLink[];
   }

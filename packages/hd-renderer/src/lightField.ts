@@ -88,6 +88,11 @@ export interface SourceSpec extends Omit<LightEntry, 'shape'> {
   /** Axis-aligned exclusion half-extents in world units; absent or [0, 0] leaves every fragment unchanged. */
   hole?: readonly [number, number];
   holeOffset?: readonly [number, number];
+  /** World head anchor when a source decouples its visible emitter from a centred soft ground pool. */
+  headX?: number;
+  headZ?: number;
+  /** Building foundation elevation for the visible emitter head; absent falls back to terrain/water height. */
+  groundY?: number;
   head?: number;
   glow?: readonly [number, number, number] | null;
   glowSize?: number;
@@ -193,6 +198,9 @@ export interface DynamicLight {
   z: number;
   colour: [number, number, number];
   kind: 'pulse' | 'fire' | 'source';
+  headX?: number;
+  headZ?: number;
+  groundY?: number;
   head?: number;
   glow?: [number, number, number];
   glowSize?: number;
@@ -661,6 +669,9 @@ export class LightField {
       if (now - source.seen > source.ttl) continue;
       const k = LightField.sourceIntensity(source, now);
       const entry = writeDynamicLight(pool, n, source.x, source.z, source.colour, k, 'source');
+      entry.headX = source.spec.headX;
+      entry.headZ = source.spec.headZ;
+      entry.groundY = source.spec.groundY;
       entry.head = source.spec.head;
       entry.glowSize = source.spec.glowSize;
       entry.glowCore = source.spec.glowCore;
@@ -734,6 +745,9 @@ function writeDynamicLight(
   entry.colour[2] = colour[2]! * k;
   entry.kind = kind;
   if (kind !== 'source') {
+    entry.headX = undefined;
+    entry.headZ = undefined;
+    entry.groundY = undefined;
     entry.head = undefined;
     entry.glow = undefined;
     entry.glowSize = undefined;

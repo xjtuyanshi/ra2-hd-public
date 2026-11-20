@@ -185,10 +185,11 @@ export const BUILDING_LIGHTS: Record<string, BuildingLightSpec[]> = {
   // reactor the post is too thin to need a hole.
   TESLA: [
     {
-      // The coil art stands about 16 engine px left of its cell centre (bench at zoom 2: the head landed right of and
-      // below the ball with [0.5, 0.5] and 62 px).
-      at: [0.24, 0.76],
-      height: 72,
+      // NATSLA (1x1, drawOffset [0, -15]) places its silver coil ball at (-1.21, -49.21) engine px from the foundation
+      // top corner on both 1x and @2x atlases. Earlier bench placement omitted the +0.5 cell-centre offset that live
+      // YR buildings report, shifting the sprite ~15 px left and ~8 px up during calibration.
+      at: [0.48, 0.52],
+      height: 64,
       colour: [0.3, 1.4, 7.0],
       radius: 2.2,
       flicker: 0.35,
@@ -287,6 +288,8 @@ export function buildingLightPlacements(
       key: `building:${building.uid ?? building.id ?? `${type}@${x0},${z0}`}:${index}`,
       x: spec.falloff === 'soft' ? x0 + w / 2 : x,
       z: spec.falloff === 'soft' ? z0 + h / 2 : z,
+      headX: x,
+      headZ: z,
       groundY,
       head,
       headPosition: new Vector3(x, groundY + head, z),

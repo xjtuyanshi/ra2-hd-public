@@ -3,11 +3,12 @@ import { writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { ShpFile } from 'ra2-formats';
-import { YR_UI, yrCameos, yrTabStrips } from '../games/yrUi.ts';
+import { YR_UI, yrCameos, yrPowerShapes, yrTabStrips } from '../games/yrUi.ts';
 import { GameInstall } from '../node/install.ts';
-import { writeCameos, writeCursor, writeMarks, writeUiStrip } from '../node/ui.ts';
+import { writeCameos, writeCursor, writeMarks, writePlaceArt, writePowerArt, writeUiStrip } from '../node/ui.ts';
 
-const usage = 'usage: ui <cameos|cursor|tabs|marks> --game <install> --out <dir> [--shape <file>] [--palette <file>]';
+const usage =
+  'usage: ui <cameos|cursor|tabs|marks|power|place> --game <install> --out <dir> [--shape <file>] [--palette <file>]';
 try {
   const { values, positionals } = parseArgs({
     args: process.argv.slice(2).filter((a) => a !== '--'),
@@ -26,7 +27,7 @@ try {
     !values.game ||
     !values.out ||
     positionals.length !== 1 ||
-    !['cameos', 'cursor', 'tabs', 'marks'].includes(command ?? '')
+    !['cameos', 'cursor', 'tabs', 'marks', 'power', 'place'].includes(command ?? '')
   ) {
     console.log(usage);
     if (!values.help) process.exitCode = 2;
@@ -66,6 +67,12 @@ try {
       }
       writeFileSync(join(out, 'tabs.json'), JSON.stringify(index, null, 2));
       console.log(JSON.stringify({ strips: strips.length, sides: index, out }));
+    } else if (command === 'place') {
+      const bytes = install.read(YR_UI.placeShape);
+      if (!bytes) throw new Error(`Missing ${YR_UI.placeShape}`);
+      console.log(JSON.stringify({ ...writePlaceArt({ out, shape: ShpFile.parse(bytes) }), out }));
+    } else if (command === 'power') {
+      console.log(JSON.stringify({ ...writePowerArt({ out, entries: yrPowerShapes(install) }), out }));
     } else if (command === 'marks') {
       const file = values.shape ?? YR_UI.markShape,
         palette = values.palette ?? YR_UI.markPalette;

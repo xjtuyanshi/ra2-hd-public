@@ -107,6 +107,7 @@ class Side {
       harvester: _harvester,
       refinery: _refinery,
       unloadingVoxel: _unloadingVoxel,
+      spawnAwayVoxel: _spawnAwayVoxel,
       deployingAnim: _deployingAnim,
       building,
       voxel,
@@ -130,6 +131,7 @@ class Side {
       harvester: !!type.harvester,
       refinery: !!type.refinery,
       unloadingVoxel: this.voxel(type.unloadingVoxel),
+      spawnAwayVoxel: this.voxel(type.spawnAwayVoxel),
       deployingAnim: type.deployingAnim,
       turretVoxel: turret ? { ...turret, voxel: this.voxel(turret.voxel) } : undefined,
     });
@@ -227,6 +229,14 @@ export function collectScenarioTypes(
           warn(
             `${kind} ${id}: unloading image ${unloading} matches no stock voxel model; it keeps its travelling image`,
           );
+      }
+      if (built.spawnAwayVoxel) {
+        const voxel = stockVoxel(built.spawnAwayVoxel, [
+          donorType.spawnAwayVoxel,
+          ...stockOf((s) => stock.section(kind, s) === section).map((s) => stock.type(kind, s)?.spawnAwayVoxel),
+        ]);
+        if (voxel) entry.spawnAwayVoxel = voxel;
+        else warn(`${kind} ${id}: spawn-away voxel ${built.spawnAwayVoxel} matches no stock voxel model`);
       }
       const turret = built.building?.turretVoxel;
       if (turret) {

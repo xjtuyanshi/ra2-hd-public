@@ -1,10 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { RENDER_PASSTHROUGH, RENDER_PASSTHROUGH_KEY_RGB565 } from '../../src/games/renderPassthrough';
-import { GATE_DATA, readGateSwitches } from '../../src/games/shared/guestGates';
+import {
+  RENDER_PASSTHROUGH,
+  RENDER_PASSTHROUGH_ALL,
+  RENDER_PASSTHROUGH_KEY_RGB565,
+  RENDER_PASSTHROUGH_SUPPORTED,
+} from '../../src/games/renderPassthrough';
+import { GATE_DATA, GATE_JOURNAL, GATE_JOURNAL_MAGIC, readGateSwitches } from '../../src/games/shared/guestGates';
 import {
   YR_PASSTHROUGH_GATES,
   installYrTacticalPassthrough,
   yrPassthroughOriginalBytes,
+  YR_JOURNAL_BYTES,
   yrPassthroughSwitches,
 } from '../../src/games/yr/tacticalPassthrough';
 import { YR_RUNTIME_HOOKS } from '../../src/games/yr/runtimeHooks';
@@ -13,10 +19,10 @@ import { createGuestMemory, readU32 } from '../helpers/guestMemory';
 
 const REGION = 0x00c0_0000;
 
-function imageWithOriginals() {
+function imageWithOriginals(regionBytes = 0x4000, journal = false) {
   const memory = createGuestMemory();
-  for (const site of yrPassthroughOriginalBytes()) memory.write_memory(site.bytes, site.address);
-  let next = REGION + 0x4000;
+  for (const site of yrPassthroughOriginalBytes({ journal })) memory.write_memory(site.bytes, site.address);
+  let next = REGION + regionBytes;
   const reserve = (size: number, alignment = 16) => {
     next = Math.floor((next - size) / alignment) * alignment;
     if (next < REGION) throw new Error('region exhausted');
@@ -48,6 +54,42 @@ describe('YR 1.001 原生叠加层直通补丁', () => {
     expect([...memory.read_memory(gates.data + GATE_DATA.switches, 32)].every((byte) => byte === 0)).toBe(true);
   });
 
+  it('带参数日志安装：命令叠加层站点、日志头与镜像范围；默认安装不含这些站点', () => {
+    const plain = imageWithOriginals();
+    const withoutJournal = installYrTacticalPassthrough(plain.memory, plain.reserve);
+    if (!withoutJournal.ok) throw new Error('install');
+    expect(withoutJournal.control.journal).toBeUndefined();
+    expect(withoutJournal.control.supported).toBe(RENDER_PASSTHROUGH_ALL);
+    expect(withoutJournal.control.set(plain.memory, RENDER_PASSTHROUGH.dragBand)).toBe(false);
+    const names = (journal: boolean) => yrPassthroughOriginalBytes({ journal }).map((site) => site.name);
+    expect(names(false)).not.toContain('overlay:drag-band');
+    expect(names(true)).toEqual(
+      expect.arrayContaining(['overlay:drag-band', 'overlay:placement:0', 'overlay:placement:1']),
+    );
+    const { memory, reserve } = imageWithOriginals(0x10000, true);
+    const result = installYrTacticalPassthrough(memory, reserve, undefined, { journal: true });
+    if (!result.ok)
+      throw new Error(`install: ${result.reason} ${JSON.stringify(result.mismatches.map((m) => m.name))}`);
+    const { control, gates } = result;
+    for (const site of yrPassthroughOriginalBytes({ journal: true }))
+      expect([...memory.read_memory(site.address, site.bytes.length)], site.name).not.toEqual(site.bytes);
+    expect(control.journal).toEqual({ address: expect.any(Number), size: YR_JOURNAL_BYTES });
+    expect(control.journal!.address % 0x1000).toBe(0);
+    expect(readU32(memory, control.journal!.address + GATE_JOURNAL.magic)).toBe(GATE_JOURNAL_MAGIC);
+    expect(control.supported).toBe(RENDER_PASSTHROUGH_SUPPORTED);
+    expect(control.set(memory, RENDER_PASSTHROUGH.dragBand)).toBe(true);
+    const pending = readGateSwitches(memory, gates, 'pending');
+    expect(pending).toEqual(
+      expect.arrayContaining(['overlay:drag-band', 'overlay:record', 'blit:shape', 'blit:surface-rect-ex']),
+    );
+    expect(pending).not.toContain('overlay:placement:0');
+    expect(pending).not.toContain('unit:draw');
+    expect(control.set(memory, RENDER_PASSTHROUGH.placement | RENDER_PASSTHROUGH.terrain)).toBe(true);
+    expect(readGateSwitches(memory, gates, 'pending')).toEqual(
+      expect.arrayContaining(['overlay:placement:0', 'overlay:placement:1', 'overlay:record', 'terrain:fill']),
+    );
+    expect(control.set(memory, 1 << 10)).toBe(false);
+  });
   it('任一站点不符时整体不安装、不写任何字节', () => {
     const { memory, reserve } = imageWithOriginals();
     const victim = yrPassthroughOriginalBytes().find((site) => site.name === 'blit:voxel')!;

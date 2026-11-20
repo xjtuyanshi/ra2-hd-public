@@ -330,6 +330,7 @@ describe('YR 1.001 effects reader', () => {
         inviso: false,
         arcing: true,
         firersPalette: false,
+        animPalette: false,
         frame: 7,
       },
       // A torn velocity reads as zero rather than NaN.
@@ -533,8 +534,12 @@ describe('YR 1.001 effects reader', () => {
     expect(read().stats.invalid.bullets).toBe(1);
     // FirersPalette (BulletTypeClass +0x2A9): the missile wears the firing house's unit colours.
     b.m.i32(b.shell + O.location + 8, ground + 3000);
-    expect(falling.firersPalette).toBe(false);
     const missileType = b.m.view.getUint32(b.shell + O.bulletType, true);
+    expect(falling.firersPalette).toBe(false);
+    expect(falling.animPalette).toBe(false);
+    b.m.u8(missileType + O.bulletTypeAnimPalette, 1);
+    expect(read().bullets.find((x) => x.id === b.shell)!.animPalette).toBe(true);
+    b.m.u8(missileType + O.bulletTypeAnimPalette, 0);
     b.m.u8(missileType + O.bulletTypeFirersPalette, 1);
     expect(read().bullets.find((x) => x.id === b.shell)!.firersPalette).toBe(true);
     b.m.u8(missileType + O.bulletTypeFirersPalette, 0);

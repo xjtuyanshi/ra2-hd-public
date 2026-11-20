@@ -29,8 +29,10 @@ process; native requested/installed diagnostics and visible marks still require 
 
 `--hd-option key=value` (repeatable) adds one experimental HD page option for that launch only, for example
 `--hd-option hd-sprite=1` to try a look pilot and its development tuning panel on the owner's own game. Keys
-must start with `hd-` and may not replace any key of the shared play look in `scripts/remaster/play-options.mjs`,
-so the approved default stays unchanged; launching again without the option returns to it.
+must start with `hd-` and may not replace keys of the shared play look in `scripts/remaster/play-options.mjs`,
+except the explicit `--hd-option hd-fx=faithful` native-art effect calibration. That one launch keeps native
+effect envelopes and omits optional HD garnish; it does not certify pixel-exact effect parity. Other shared
+look overrides remain rejected. With no option, all approved defaults stay unchanged.
 
 The HD web owner entry, `scripts/remaster/play.sh` (or `play.command`), adds `play-start=1` only for ordinary
 HD play, including `--menu`; `--train` and `--original` keep their existing startup flow. For example,

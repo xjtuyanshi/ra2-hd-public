@@ -1,4 +1,5 @@
 import { setObjectGroundAnchor } from '../objectGroundAnchor';
+import type { VoxelArticulation } from './voxelArticulation';
 import {
   BufferAttribute,
   BufferGeometry,
@@ -18,6 +19,8 @@ import { silhouetteCode } from '../silhouette';
 import { decodeBase64 } from './cache';
 import { paletteNodes } from './mapLighting';
 import {
+  registerContactAO,
+  inheritContactAO,
   SHADOW_COPIES,
   SILHOUETTE_FOOTPRINT,
   VoxelShadowMesh,
@@ -26,6 +29,7 @@ import {
   groundOf,
 } from './voxelShadow';
 import {
+  setMeshEmissionBoost,
   voxelFill,
   voxelMaterialFor,
   voxelProjectedMaterialFor,
@@ -82,6 +86,7 @@ export function projectVoxelMaterials(
   if (!asset || parts.some((part) => !asset.parts[part.role === 'body' ? 'body' : 'turret'])) return false;
   for (const part of parts) {
     part.material = voxelProjectedMaterialFor(palette, asset.parts[part.role === 'body' ? 'body' : 'turret']!, nodes);
+    registerContactAO(part.material, asset.manifest.contactAO);
     if (!part.material.depthNode) part.material.depthNode = voxelNativeDepthNode();
   }
   return true;
@@ -660,6 +665,7 @@ let nextSilhouetteSerial = 1;
 export class VoxelUnit extends Group {
   /** Only body/turret/barrel originals; never infer membership by traversing shadow/reflection/foam children. */
   readonly partMeshes: Mesh[] = [];
+  readonly articulation: VoxelArticulation = {};
   /** |TurretOffset| of the model each part came from, parallel to `partMeshes` (see updateCaptureRadius). */
   private readonly partOffsets: number[] = [];
   /** Rotation-independent world radius about the root, including articulated turret offsets. */
@@ -688,6 +694,7 @@ export class VoxelUnit extends Group {
     mesh.userData.voxelNativeDepth = this.nativeDepth;
     mesh.userData.voxelLookClass = this.lookClass;
     mesh.userData.voxelLocalLight = this.localLight;
+    mesh.userData.voxelArticulation = this.articulation;
     // Each part has an outline of its own for the frame's outline pass (silhouette.ts): a turret over its hull too.
     mesh.userData.silhouette = silhouetteCode(this.silhouetteSerial, this.partMeshes.length);
     this.partMeshes.push(mesh);
@@ -723,6 +730,17 @@ export class VoxelUnit extends Group {
     });
     if (changed) this.updateCaptureRadius();
     return changed;
+  }
+
+  /** Repaint originals only; retain opacity, native depth and the twins' own materials. */
+  replacePartMaterials(materials: MeshStandardNodeMaterial[]): void {
+    if (materials.length !== this.partMeshes.length) throw new Error('Incomplete voxel material set');
+    this.partMeshes.forEach((mesh, i) => {
+      const material = materials[i]!;
+      if (!material.depthNode) material.depthNode = voxelNativeDepthNode();
+      mesh.material = material;
+    });
+    setVoxelNativePass(this, this.nativeDepth.enabled !== 0);
   }
 
   setPainterBias(bias: number): void {
@@ -771,10 +789,21 @@ export class VoxelUnit extends Group {
     for (const mesh of this.partMeshes) setMeshObjectTint(mesh, tint);
   }
 
+  /**
+   * Per-unit emission boost for projected turret/barrel parts (e.g. SREF prism charge stages 0..3). Hull and ground
+   * shadow twins never emit.
+   */
+  setTurretEmissionBoost(boost: number | undefined): void {
+    for (const mesh of this.partMeshes) {
+      if (mesh.userData.voxelRole !== 'body') setMeshEmissionBoost(mesh, boost);
+    }
+  }
+
   translucentMaterial(source: MeshStandardNodeMaterial): MeshStandardNodeMaterial {
     let material = this.translucentMaterials.get(source);
     if (!material) {
       material = source.clone();
+      inheritContactAO(source, material);
       // three's clone leaves userData empty; its values are nodes the scene pass reads from the drawn material (the
       // silhouette code). Without them the variant's shader did not build ("Type 'null' not found") and a unit being
       // erased by a Chrono Legionnaire, or seen through its cloak, was drawn as a solid black shape.
@@ -837,6 +866,7 @@ function nativeVoxelMaterial(source: MeshStandardNodeMaterial): MeshStandardNode
   let material = nativeMaterials.get(source);
   if (!material) {
     material = source.clone();
+    inheritContactAO(source, material);
     // three's clone drops userData: the variant writes the same silhouette code as its source.
     material.userData.silhouetteNode = source.userData.silhouetteNode;
     material.name = `${source.name}:native-ground`;
@@ -918,6 +948,8 @@ export function instantiateVoxel(
   const meshes: Mesh[] = [];
   for (const part of parts) {
     const mesh = new Mesh(part.geometry, part.material ?? material);
+    // Lets a 'parts' contact cast tell the barrel from the turret (voxelShadow.ts).
+    mesh.userData.voxelRole = part.role;
     // Palette and projected materials share one shader graph; this mesh's palette and part are bound per draw.
     mesh.onBeforeRender = bindSlotsBeforeRender;
     const sourceMaterial = part.material ?? material;
@@ -934,6 +966,7 @@ export function instantiateVoxel(
     }
     if (!turret) {
       turret = new Group();
+      root.articulation.joint = turret;
       turret.position.set(part.turretOffset, 0, 0);
       root.add(turret);
     }

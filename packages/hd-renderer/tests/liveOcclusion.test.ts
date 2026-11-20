@@ -122,6 +122,7 @@ function presentation() {
     effectDriver,
     volumetricBlasts: new VolumetricBlastLayer({ light: staticCards.light, sunDirection: staticCards.toCamera }),
     volumeInstances: [],
+    projectileTrails: { update: vi.fn(), dispose: vi.fn() },
     liveBeams: { update: vi.fn(), displayScale: { value: 1 } },
     effectSprites,
     effectArt,
@@ -147,6 +148,7 @@ function presentation() {
     painterDirty: false,
     effectsDirty: false,
     pose: { x: 0, y: 0, z: 0, facing: 0 },
+    shadowUp: new Vector3(),
     pageUploads: { step: vi.fn() },
     voxelUnits: {
       revision: 0,
@@ -274,7 +276,7 @@ describe('LiveView ground motion', () => {
     p.view.render(0);
     expect(pose.mock.lastCall![3]!.toArray()).toEqual([0, 1, 0]);
     // A level body leaves the shadow in the ground's own plane.
-    expect(contact).toHaveBeenLastCalledWith(p.visual, true, undefined, true);
+    expect(contact).toHaveBeenLastCalledWith(p.visual, true, undefined, true, false);
     const edge = { x: 0.4896, y: 0.2, z: Math.sqrt(1 - 0.4896 ** 2 - 0.04) };
     p.view.push(tilted(2, 280, edge), 50);
     p.view.push(tilted(3, 304, edge), 100);
@@ -300,9 +302,27 @@ describe('LiveView ground motion', () => {
     p.view.push(tilted(4, 304), 450);
     p.view.render(451);
     expect(pose.mock.lastCall![3]).toBeNull();
-    expect(contact).toHaveBeenLastCalledWith(p.visual, true, undefined, true);
+    expect(contact).toHaveBeenLastCalledWith(p.visual, true, undefined, true, false);
     p.visual.root.updateMatrix();
     expect(column.setFromMatrixColumn(p.visual.root.matrix, 1).toArray()).toEqual([0, 1, 0]);
+  });
+
+  it('keeps the native footprint independent of a level body, and clears the native policy on older snapshots', () => {
+    const p = presentation();
+    const pose = vi.spyOn(p.live.voxelUnits, 'pose');
+    const contact = vi.spyOn(p.live.voxelUnits, 'setGroundContact');
+    const unit = object(256);
+    unit.tilt = { x: 0, y: 0, z: 1 };
+    unit.shadow = { kind: 'footprint', normal: { x: -0.3, y: 0, z: Math.sqrt(0.91) } };
+    p.view.push({ ...snapshot(1, 0), objects: [unit] }, 0);
+    p.view.render(0);
+    expect(pose.mock.lastCall![3]!.toArray()).toEqual([0, 1, 0]);
+    expect(contact.mock.lastCall![2]!.toArray()).toEqual([-0.3, Math.sqrt(0.91), 0]);
+    expect(contact.mock.lastCall![4]).toBe(true);
+    delete unit.shadow;
+    p.view.push({ ...snapshot(2, 0), objects: [{ ...unit }] }, 50);
+    p.view.render(51);
+    expect(contact).toHaveBeenLastCalledWith(p.visual, true, undefined, true, false);
   });
 
   it('keeps the ground card and the contact shadow all the way up a ramp, and drops both in the air', () => {

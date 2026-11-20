@@ -1192,10 +1192,24 @@ export async function startVmPage(canvas: HTMLCanvasElement, resumedSource?: Gam
   // route exists in a production build. It runs with or without the HD bridge.
   if (import.meta.env.DEV) {
     const telemetryVm = vm;
-    void Promise.all([import('./speedTelemetry'), import('./sessionFeelTelemetry')])
-      .then(([{ startSpeedTelemetry }, { startSessionFeelTelemetry }]) => {
+    // Frame-rate readout and log: only with the page option hd-hud=1.
+    const hudWanted = new URLSearchParams(window.location.search).get('hd-hud') === '1';
+    void Promise.all([
+      import('./speedTelemetry'),
+      import('./sessionFeelTelemetry'),
+      hudWanted ? import('./hdHud') : null,
+    ])
+      .then(([{ startSpeedTelemetry }, { startSessionFeelTelemetry }, hudModule]) => {
         if (generation !== pageGeneration || runtimeReleased) return;
+        let hud: ReturnType<NonNullable<typeof hudModule>['startHdHud']> | null = null;
+        try {
+          hud = hudModule?.startHdHud({ screen: canvas, frameWidth: () => presenter.frame?.width ?? null }) ?? null;
+        } catch (error) {
+          console.warn('[hud] readout unavailable', error);
+        }
+        if (hud) setSessionShortcutKey(hudModule!.HUD_KEY, true);
         feelTelemetry = startSessionFeelTelemetry({
+          onFrame: hud ? (mode) => hud?.frame(mode) : undefined,
           screen: canvas,
           display: () => displayRefresh.snapshot(),
           backend: telemetryVm.runtimeInfo?.backend === 'native' ? 'native' : 'v86',
@@ -1209,7 +1223,10 @@ export async function startVmPage(canvas: HTMLCanvasElement, resumedSource?: Gam
           scene: () => hdCleanup?.scene() ?? null,
           battle: () => hdCleanup?.battle?.() ?? null,
           publish: (actual, target) => toolbar.setGameSpeed(actual, target),
-          observe: (record, diagnostics) => feelTelemetry?.speed(record, diagnostics.native),
+          observe: (record, diagnostics) => {
+            feelTelemetry?.speed(record, diagnostics.native);
+            hud?.speed(record);
+          },
         });
         const globals = window as unknown as {
           __speedTelemetry?: { readonly records: unknown[] };
@@ -1228,7 +1245,14 @@ export async function startVmPage(canvas: HTMLCanvasElement, resumedSource?: Gam
           },
         };
         globals.__speedTelemetry = handle;
+        const hudGlobals = window as unknown as { __hdHud?: unknown };
+        if (hud) hudGlobals.__hdHud = { records: () => hud?.records() ?? [], toggle: () => hud?.toggle() };
         speedCleanup = () => {
+          if (hud) {
+            hud?.dispose();
+            setSessionShortcutKey(hudModule!.HUD_KEY, false);
+            delete hudGlobals.__hdHud;
+          }
           telemetry.dispose();
           if (globals.__speedTelemetry === handle) delete globals.__speedTelemetry;
           if (globals.__feelTelemetry === feelHandle) delete globals.__feelTelemetry;
@@ -1277,6 +1301,7 @@ export async function startVmPage(canvas: HTMLCanvasElement, resumedSource?: Gam
           displayRefreshMs: () => displayRefresh.snapshot().refreshMs,
           frameRenderer,
           invalidate: () => presenter.invalidate(),
+          redrawPicture: () => presenter.redraw(),
           frameSize: () => (presenter.frame ? { width: presenter.frame.width, height: presenter.frame.height } : null),
           pointerPosition: () => inputPointerPosition?.() ?? null,
           pageCursor: () => (nativeCursor !== null ? true : vm?.runtimeInfo.backend === 'native' ? false : undefined),

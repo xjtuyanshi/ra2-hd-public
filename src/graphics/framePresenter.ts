@@ -68,6 +68,22 @@ export class FramePresenter {
     this.version++;
     this.schedule();
   }
+  /**
+   * Draw the picture on screen again now, with the output's current settings (for example marks moved to follow
+   * another layer's newer presentation), in the same display frame as that layer. A newer submitted frame is presented
+   * now instead (a normal presentation, which the scheduled draw then skips); redrawing the frame already presented is
+   * not a presentation: no hook runs and no counter moves.
+   */
+  redraw(): void {
+    const frame = this.latest;
+    if (this.dead || !frame) return;
+    if (this.drawnVersion !== this.version || this.drawnCursorVersion !== this.cursorVersion || !this.displayed) {
+      this.draw();
+      return;
+    }
+    const target = this.hooks.targetSize();
+    this.output.draw(this.displayed, target.width, target.height, this.cursor, frame);
+  }
   invalidate(): void {
     if (!this.dead) {
       this.drawnVersion = -1;

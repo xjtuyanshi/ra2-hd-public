@@ -1,3 +1,5 @@
+import { parsePlaceArt, type PlaceArt } from './commandOverlayView';
+import { parsePowerArtSide, type PowerArt } from './powerBar';
 import type { Rect } from './sidebarView';
 
 export interface CameoIndex {
@@ -148,6 +150,10 @@ export interface UiAssets {
   caption(id: string, image: string | null): string | null;
   chrome(side: number): ChromeAssets | null;
   cursor(frame: number): { bitmap: ImageBitmap; rect: Rect; scale?: number } | null;
+  /** Optional power slot art of a side (`_ui/power/power.json`); null keeps the procedural power bar. */
+  power?(side: number): PowerArt | null;
+  /** Optional placement grid shapes (`_ui/place/place.json`); null keeps the game's own placement grid. */
+  place?(): PlaceArt | null;
 }
 
 /** One UI controller owns this cache and closes its bitmaps, including late results, on disposal. */
@@ -156,6 +162,10 @@ export function createUiAssets(base = '/hd-cache/_ui'): UiAssets & { dispose(): 
   const bitmaps = new Map<string, ImageBitmap | null>();
   const pending = new Map<string, Promise<ImageBitmap | null>>();
   const chrome = new Map<number, ChromeAssets | null>();
+  const power = new Map<number, PowerArt | null>();
+  let place: PlaceArt | null = null;
+  let placeStarted = false;
+  let powerManifest: Promise<Record<string, unknown> | null> | null = null;
   let index: CameoIndex | null = null;
   let indexStarted = false;
   let disposed = false;
@@ -474,10 +484,54 @@ export function createUiAssets(base = '/hd-cache/_ui'): UiAssets & { dispose(): 
       }
       return chrome.get(side) ?? null;
     },
+    place() {
+      if (disposed) return null;
+      if (!placeStarted) {
+        placeStarted = true;
+        void json<unknown>(`${base}/place/place.json`).then((value) => {
+          if (!disposed) place = parsePlaceArt(value);
+        });
+      }
+      return place;
+    },
+    power(side) {
+      if (disposed) return null;
+      if (!power.has(side)) {
+        power.set(side, null);
+        powerManifest ??= json<{ version?: unknown; sides?: Record<string, unknown> }>(`${base}/power/power.json`).then(
+          (manifest) => (manifest?.version === 1 && manifest.sides ? manifest.sides : null),
+        );
+        void powerManifest.then(async (sides) => {
+          const parsed = parsePowerArtSide(sides?.[String(side)]);
+          if (!parsed || disposed) return;
+          try {
+            const frames = await Promise.all(
+              parsed.frames.map((rows) => {
+                const data = new ImageData(parsed.width, parsed.height);
+                rows.forEach((row, y) =>
+                  row.forEach((pixel, x) => {
+                    const at = (y * parsed.width + x) * 4;
+                    if (pixel) data.data.set([pixel[0], pixel[1], pixel[2], 255], at);
+                  }),
+                );
+                return createImageBitmap(data);
+              }),
+            );
+            if (disposed) for (const frame of frames) frame.close();
+            else power.set(side, { width: parsed.width, height: parsed.height, frames });
+          } catch {
+            // Malformed optional art keeps the procedural bar.
+          }
+        });
+      }
+      return power.get(side) ?? null;
+    },
     dispose() {
       if (disposed) return;
       disposed = true;
       abort.abort();
+      for (const art of power.values()) for (const frame of art?.frames ?? []) (frame as ImageBitmap).close?.();
+      power.clear();
       for (const value of bitmaps.values()) value?.close();
       for (const assets of chrome.values()) {
         for (const composite of Object.values(assets?.composites ?? {})) {

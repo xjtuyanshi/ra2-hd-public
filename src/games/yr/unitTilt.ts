@@ -104,3 +104,65 @@ export function readYrUnitTilt(m: GuestMemoryAccessor, unit: number, frame: numb
   if (!previous || !(fraction >= 0)) return undefined;
   return slerp(previous, current, fraction);
 }
+
+/** Shadow_Matrix uses the actual cell's ramp, independently of Draw_Matrix's locomotor ramp and transition timer. */
+export const YR_UNIT_SHADOW_TILT = Object.freeze({
+  cellItems: 0x87f7e8 + 0x13c,
+  ramp: 0x11c,
+});
+
+export function readYrUnitShadowTilt(m: GuestMemoryAccessor, unit: number): YrUnitTilt | undefined {
+  const t = YR_UNIT_TILT;
+  if (!plausible(m, unit, t.locomotor + 4)) return undefined;
+  const loco = m.u32(unit + t.locomotor);
+  if (!plausible(m, loco, t.linkedTo + 4) || m.u32(loco + t.linkedTo) !== unit) return undefined;
+  const vtable = m.u32(loco);
+  if (vtable !== t.driveVtable && !t.levelVtables.includes(vtable)) return undefined;
+  const method = m.u32(vtable + 0x28);
+  if (method !== 0x4b0410 && method !== 0x55a7d0) return undefined;
+  const x = Math.floor(m.i32(unit + 0x9c) / 256);
+  const y = Math.floor(m.i32(unit + 0xa0) / 256);
+  if (x < 0 || x >= 512 || y < 0 || y >= 512) return undefined;
+  const items = m.u32(YR_UNIT_SHADOW_TILT.cellItems);
+  const slot = ((y << 9) + x) * 4;
+  if (!plausible(m, items, slot + 4)) return undefined;
+  const cell = m.u32(items + slot);
+  if (!plausible(m, cell, YR_UNIT_SHADOW_TILT.ramp + 1)) return undefined;
+  return rampUp(m, m.u8(cell + YR_UNIT_SHADOW_TILT.ramp)) ?? undefined;
+}
+
+/**
+ * Read-only native draw attitude of a rocket (V3 rocket, Dreadnought and Boomer missiles: RocketLocomotion), same image
+ * guard as above. Evidence in the pinned gamemd.exe:
+ * - RocketLocomotionClass's ILocomotion vtable is 0x7F0B1C (RTTI locator 0x808908, interface at object +4; class ID
+ *   {B7B49766-E576-11D3-9BD9-00104B972FE8} at 0x7E9AD0, returned by GetClassID 0x6633D0). Its Draw_Matrix slot
+ *   (+0x24) is 0x663470.
+ * - 0x663470 rotates the identity matrix about z by the linked object's (+8) PrimaryFacing (Techno +0x388,
+ *   FacingClass::Current 0x4C93D0) rounded to 32 directions, (((raw >> 10) + 1) >> 1 & 31) - 8 steps of -pi/16
+ *   (0x7E4408), then, when the float at interface +0x50 (CurrentPitch, radians) is not zero (0x7E1748), about y by
+ *   minus that pitch (0x5AF080). Nothing else enters the drawn attitude.
+ * The body's up vector is the third column of that matrix in the voxel frame (x east, y north, z up), reported in
+ * game axes like the ramp tilt above. Any other locomotor returns undefined.
+ */
+export const YR_ROCKET_ATTITUDE = Object.freeze({
+  locomotor: 0x674,
+  linkedTo: 0x8,
+  rocketVtable: 0x7f0b1c,
+  currentPitch: 0x50,
+});
+
+export function readYrRocketTilt(m: GuestMemoryAccessor, object: number, facingRaw: number): YrUnitTilt | undefined {
+  const t = YR_ROCKET_ATTITUDE;
+  if (!plausible(m, object, t.locomotor + 4)) return undefined;
+  const loco = m.u32(object + t.locomotor);
+  if (!plausible(m, loco, t.currentPitch + 4) || m.u32(loco) !== t.rocketVtable) return undefined;
+  if (m.u32(loco + t.linkedTo) !== object) return undefined;
+  const pitch = f32(m, loco + t.currentPitch);
+  if (!Number.isFinite(pitch) || Math.abs(pitch) > Math.PI) return undefined;
+  if (pitch === 0) return LEVEL;
+  const direction = ((((facingRaw & 0xffff) >> 10) + 1) >> 1) & 31;
+  const yaw = (direction - 8) * (-Math.PI / 16);
+  const s = Math.sin(pitch);
+  // Rz(yaw) * Ry(-pitch) applied to (0, 0, 1): (-sin p cos yaw, -sin p sin yaw, cos p); voxel north is game -y.
+  return { x: -s * Math.cos(yaw), y: s * Math.sin(yaw), z: Math.cos(pitch) };
+}

@@ -1,7 +1,9 @@
 import { LUSH2_CONTACT } from './lush2Tone';
 import {
   BackSide,
+  Box3,
   BufferGeometry,
+  BufferAttribute,
   Color,
   DoubleSide,
   LessDepth,
@@ -19,12 +21,19 @@ import {
 } from 'three/webgpu';
 import {
   abs,
+  clamp,
+  dot,
   exp,
   uv,
   float,
   floor,
   fract,
+  fwidth,
   mix,
+  max,
+  min,
+  length,
+  log,
   positionGeometry,
   positionWorld,
   screenCoordinate,
@@ -39,6 +48,17 @@ import type { ShaderNode } from '../tsl';
 import { sceneLitColour } from '../lighting';
 import { bindSlots } from '../materialSlots';
 import { LEVEL_HEIGHT, MIRROR_SKIP_LAYER, PIXELS_PER_CELL_EDGE } from '../world';
+import {
+  CONTACT_AO_CAST_TAPS,
+  CONTACT_AO_TURRET_TAPS,
+  contactAOBarrelTransmission,
+  contactAOBlendAmount,
+  contactAOExtent,
+  contactAOGeometryCast,
+  contactAOPartsCast,
+  type VoxelContactAO,
+  type VoxelContactAOCast,
+} from './voxelContactAO';
 import { spriteLookFor } from './spriteLook';
 import { voxelReflectionColour, voxelReflectionSource } from './voxelReflectionColour';
 
@@ -183,6 +203,50 @@ export interface ShadowGround {
   waterHeight?(x: number, z: number): number | undefined;
   /** Unit surface normal of the ground at (x, z) written to `out`; absent = flat. */
   normal?(x: number, z: number, out: Vector3): Vector3;
+  /**
+   * 0..1 coverage of the ground at (x, y, z) by the shadows of buildings and terrain objects (SpriteLayer
+   * groundShadowAt; the densest one); absent = none. Ground units in the enhanced look take it (see
+   * VEHICLE_SHADOW_RECEIVE and voxelShadowOverlapScale).
+   */
+  shadeAt?(x: number, z: number, y: number): number;
+}
+
+/**
+ * Share of a building's shadow a ground vehicle standing in it takes on its body in the enhanced look (0 = none, the
+ * original's behaviour: the engine draws every shadow into the ground before the objects, so a vehicle in a building's
+ * shadow stays fully lit). With the original's art the shadows are short and a lit vehicle beside a wall reads well;
+ * against the HD scene's dark, crisp building shadows a fully lit vehicle standing in one looks pasted on (owner, live
+ * 2026-11-17). A vehicle in shadow loses the sun but keeps the sky, so it is darkened towards the ground's own shadow
+ * ratio, not all the way: 0.3 of it, about 0.8 of the lit body in the cinematic look. The first value, 0.6 (about
+ * 0.61), was too dark: the body read grey and muddy and the house colour nearly vanished (owner, live 2026-11-17: "in
+ * shadow, but house colour and the metal highlight line still read at 1:1"). The faithful look keeps the original's lit
+ * vehicles.
+ */
+export const VEHICLE_SHADOW_RECEIVE = 0.3;
+
+/** Opacity of the scene's SHP (building) shadows: the engine's, times the enhanced look's darkness gain, capped. */
+export function sceneShpShadowOpacity(lookEnabled: boolean, darkness: number, sunShare = 1): number {
+  const base = lookEnabled && darkness !== 1 ? Math.min(ENGINE_SHADOW_OPACITY * darkness, 0.9) : ENGINE_SHADOW_OPACITY;
+  return base * sunShare;
+}
+
+/**
+ * Factor on a vehicle shadow layer of opacity `unit` so that, over ground a building's shadow (opacity `shp`) covers
+ * by `cover`, the two darken once, by the denser (max, not A over B): the black layer blended over that shadow then
+ * adds max(0, unit - cover*shp) / (1 - cover*shp). Without the factor a tank's contact shadow inside a building's
+ * shadow darkened the road a second time and showed as a black smudge under it (live 2026-11-17, sandbox SOV01UMD).
+ */
+export function voxelShadowOverlapScale(unit: number, cover: number, shp: number): number {
+  if (!(cover > 0) || !(unit > 0)) return 1;
+  const under = Math.min(0.999, Math.max(0, cover * shp));
+  return Math.max(0, unit - under) / (1 - under) / unit;
+}
+
+/** Display light factor of a vehicle body standing in a building's shadow of `cover` and opacity `shp`. */
+export function receivedShadowLight(cover: number, shp: number, receive = VEHICLE_SHADOW_RECEIVE): number {
+  if (!(cover > 0) || !(receive > 0)) return 1;
+  const ratio = Math.pow(Math.max(0, 1 - shp), 1 / 2.2);
+  return 1 - Math.min(1, cover) * receive * (1 - ratio);
 }
 
 /**
@@ -274,6 +338,52 @@ export function contactClearance(
   return sloped ? Math.min(clear + CONTACT_SLOPE_MARGIN, CONTACT_CLEARANCE_MAX) : 0;
 }
 
+const contactAO = new WeakMap<Material, VoxelContactAO>();
+/** Bind optional presentation configuration to the source material, including late projection adoption. */
+export function registerContactAO(material: Material, options?: VoxelContactAO): void {
+  if (options) contactAO.set(material, { ...options, ...(options.cast ? { cast: { ...options.cast } } : {}) });
+  else contactAO.delete(material);
+}
+
+/** Material variants retain presentation configuration without sharing mutable unit state. */
+export function inheritContactAO(source: Material, target: Material): void {
+  registerContactAO(target, contactAO.get(source));
+}
+
+// One reusable quad per source geometry, softness and swept extent. The source owns its disposal, as with silhouettes.
+const aoQuads = new WeakMap<BufferGeometry, Map<string, BufferGeometry>>();
+function contactAOQuad(source: BufferGeometry, ao: VoxelContactAO, partsExtent = 0): BufferGeometry {
+  const extent = Math.max(contactAOExtent(ao), partsExtent);
+  const key = `${ao.softness}:${extent}`;
+  let variants = aoQuads.get(source);
+  if (!variants) {
+    variants = new Map();
+    aoQuads.set(source, variants);
+    const owned = variants;
+    const dispose = () => {
+      source.removeEventListener('dispose', dispose);
+      for (const quad of owned.values()) quad.dispose();
+      aoQuads.delete(source);
+    };
+    source.addEventListener('dispose', dispose);
+  }
+  let quad = variants.get(key);
+  if (quad) return quad;
+  if (!source.boundingBox) source.computeBoundingBox();
+  const box = source.boundingBox!;
+  const x0 = box.min.x - extent,
+    x1 = box.max.x + extent;
+  const z0 = box.min.z - extent,
+    z1 = box.max.z + extent;
+  quad = new BufferGeometry();
+  quad.setAttribute('position', new BufferAttribute(new Float32Array([x0, 0, z0, x0, 0, z1, x1, 0, z1, x1, 0, z0]), 3));
+  quad.setIndex([0, 1, 2, 0, 2, 3]);
+  quad.computeBoundingBox();
+  quad.computeBoundingSphere();
+  variants.set(key, quad);
+  return quad;
+}
+
 interface ShadowContact {
   /** Plane the footprint is drawn in; null = the ground's own plane under the unit. */
   normal: Vector3 | null;
@@ -281,8 +391,12 @@ interface ShadowContact {
   bottomFace: boolean;
   /** Rise of the depth plane over the ground under the footprint (contactClearance), set by the first twin. */
   clearance: number;
+  /** A native footprint must not acquire an art-side directional cast or a second ambient contact ellipse. */
+  footprintOnly?: boolean;
 }
 const contacts = new WeakMap<Object3D, ShadowContact>();
+const automaticContacts = new WeakMap<Object3D, ShadowContact>();
+const disabledContacts = new WeakSet<Object3D>();
 
 /**
  * Mark a unit root as standing on a surface at its own origin (terrain, a bridge deck): it then casts the engine's
@@ -292,14 +406,23 @@ const contacts = new WeakMap<Object3D, ShadowContact>();
  * the body's bounds, where the engine draws a vehicle's (the section's lowest voxel layer, which a few models keep
  * well below their origin: the Chrono Miner by four voxels); without it the plane passes through the origin.
  */
-export function setShadowContact(unit: Object3D, contact: boolean, normal?: Vector3, bottomFace = false): void {
+export function setShadowContact(
+  unit: Object3D,
+  contact: boolean,
+  normal?: Vector3,
+  bottomFace = false,
+  footprintOnly = false,
+): void {
   if (!contact) {
     contacts.delete(unit);
+    disabledContacts.add(unit);
     return;
   }
+  disabledContacts.delete(unit);
   let stored = contacts.get(unit);
   if (!stored) contacts.set(unit, (stored = { normal: null, bottomFace, clearance: 0 }));
   stored.bottomFace = bottomFace;
+  stored.footprintOnly = footprintOnly;
   if (!normal) stored.normal = null;
   else (stored.normal ??= new Vector3()).copy(normal).normalize();
 }
@@ -431,10 +554,10 @@ export function waterReflectionProjection(point: Vector3, toCamera: Vector3, out
  * shadow direction (SHADOW_SHEAR_X, -1, SHADOW_SHEAR_Z), lifted by SHADOW_LIFT along the normal. On a horizontal
  * plane at height g a point (x, y, z) lands on (x + a (y - g), g + lift, z + b (y - g)).
  */
-export function shadowProjection(point: Vector3, normal: Vector3 = UP, out = new Matrix4()): Matrix4 {
-  const sx = shadowShear.x;
+export function shadowProjection(point: Vector3, normal: Vector3 = UP, out = new Matrix4(), stretch = 1): Matrix4 {
+  const sx = shadowShear.x * stretch;
   const sy = -1;
-  const sz = shadowShear.z;
+  const sz = shadowShear.z * stretch;
   const { x: nx, y: ny, z: nz } = normal;
   const ns = nx * sx + ny * sy + nz * sz;
   const d = nx * point.x + ny * point.y + nz * point.z;
@@ -545,7 +668,10 @@ const planeSize = new Vector2();
 
 /** One shared material per renderer context, drawn once per pixel per layer (see the depth notes above). */
 type WaterLayer = 'foam' | 'reflection';
-type SurfaceLayer = 'shadow' | WaterLayer;
+type SurfaceLayer = 'contactAO' | 'shadow' | WaterLayer;
+const ZERO4 = new Vector4();
+/** Default edge width of the 'parts' turret and barrel shapes, in local units. */
+export const CONTACT_AO_PARTS_EDGE = 0.04;
 const sharedMaterials = new WeakMap<AtmosphereNodes, Map<SurfaceLayer, MeshBasicNodeMaterial>>();
 const reflectionMaterials = new WeakMap<AtmosphereNodes, WeakMap<Material, MeshBasicNodeMaterial>>();
 export function voxelShadowMaterial(nodes = DEFAULT_ATMOSPHERE_NODES): MeshBasicNodeMaterial {
@@ -603,20 +729,176 @@ function createSurfaceMaterial(
     // other shadows. A flying unit's shadow is small and far from it; under the cinematic darkness (1.15) the Black
     // Eagles' shadows showed at 0.29 of the water beside them against the original's 0.42-0.49 (live ALL05UMD,
     // same strike). At the engine darkness the sandbox gives 0.44 on water and 0.47 on land under the same look.
+    if (surface?.ao) {
+      const core =
+        (1 - Math.pow(surface.ao.transmission, 2.2)) * nodes.weatherSunShare.value * nodes.sceneSunShadow.value;
+      return core * surface.overlapScale(core);
+    }
+    // Geometry cast: the four penumbra layers compose to the cast's darkness; the contact quad (twin 0) composes with
+    // them as an independent transmittance, as the swept cast did inside the quad.
+    if (surface?.castProjected) {
+      const cast =
+        (1 - Math.pow(surface.castProjected.transmission, 2.2)) *
+        nodes.weatherSunShare.value *
+        nodes.sceneSunShadow.value;
+      return shadowCopyOpacity(cast * surface.overlapScale(cast), SHADOW_COPIES.length - 1);
+    }
     const target = surface?.contact
       ? CONTACT_SHADOW_OPACITY
       : !surface?.airborne && look.enabled.value > 0.5 && look.shadowDarkness.value !== 1
         ? Math.min(SHADOW_OPACITY * look.shadowDarkness.value, 0.9)
         : SHADOW_OPACITY;
+    const full = target * nodes.weatherSunShare.value * nodes.sceneSunShadow.value;
     return shadowCopyOpacity(
-      target * nodes.weatherSunShare.value * nodes.sceneSunShadow.value,
+      full * (surface && !surface.airborne ? surface.overlapScale(full) : 1),
       mode.soft ? SHADOW_COPIES.length : 1,
     );
   });
   material.opacityNode = opacity;
+  if (layer === 'contactAO') {
+    const bounds = uniform(new Vector4());
+    bounds.onObjectUpdate(({ object }): Vector4 => {
+      if (!(object instanceof VoxelSurfaceMesh) || !object.ao) return bounds.value.set(0, 0, 1, 1);
+      const box = object.source.geometry.boundingBox!;
+      return bounds.value.set(
+        (box.min.x + box.max.x) / 2,
+        (box.min.z + box.max.z) / 2,
+        (box.max.x - box.min.x) / 2,
+        (box.max.z - box.min.z) / 2,
+      );
+    });
+    const softness = uniform(0).onObjectUpdate(({ object }) =>
+      object instanceof VoxelSurfaceMesh ? (object.ao?.softness ?? 0) : 0,
+    );
+    const castParams = uniform(new Vector3()).onObjectUpdate(({ object }): Vector3 => {
+      const cast = object instanceof VoxelSurfaceMesh ? object.ao?.cast : undefined;
+      const reach = (object as VoxelSurfaceMesh).partsHullReach || (cast?.length ?? 0);
+      return castParams.value.set(reach, cast?.spread ?? 0, cast?.fade ?? 0);
+    });
+    const castDirection = uniform(new Vector2()).onObjectUpdate(({ object }): Vector2 =>
+      object instanceof VoxelSurfaceMesh ? object.aoDirection : castDirection.value.set(0, 0),
+    );
+    // A cast that matches the scene (`scene`) darkens like the building shadows of the same frame (the enhanced look's
+    // SHP shadow opacity, the engine's half shadow in the faithful look); otherwise its own transmission.
+    const castFullOpacity = (cast: VoxelContactAOCast, transmission: number): number => {
+      const sun = nodes.weatherSunShare.value * nodes.sceneSunShadow.value;
+      return cast.scene
+        ? sceneShpShadowOpacity(look.enabled.value > 0.5, look.shadowDarkness.value, sun)
+        : (1 - transmission ** 2.2) * sun;
+    };
+    const castOpacity = uniform(0).onObjectUpdate(({ object }) => {
+      const cast = object instanceof VoxelSurfaceMesh ? object.ao?.cast : undefined;
+      // A geometry cast is drawn by the projected part twins; the quad keeps only the contact core.
+      if (!cast || cast.shape === 'geometry') return 0;
+      const full = castFullOpacity(cast, cast.transmission);
+      return full * (object as VoxelSurfaceMesh).overlapScale(full);
+    });
+    const radius = min(bounds.z, bounds.w).mul(0.18);
+    const boxDistance = (p: ShaderNode): ShaderNode => {
+      const q = abs(p.sub(bounds.xy)).sub(bounds.zw).add(radius);
+      return length(max(q, vec2(0)))
+        .add(min(max(q.x, q.y), 0))
+        .sub(radius);
+    };
+    const coverage = (p: ShaderNode, edge: ShaderNode): ShaderNode =>
+      float(1).sub(smoothstep(0, edge.max(0.00001), boxDistance(p)));
+    const core = opacity.mul(coverage(positionGeometry.xz, softness));
+    let cast: ShaderNode = float(0);
+    for (let i = 0; i < CONTACT_AO_CAST_TAPS; i++) {
+      const t = i / (CONTACT_AO_CAST_TAPS - 1);
+      cast = max(
+        cast,
+        coverage(
+          positionGeometry.xz.sub(castDirection.mul(castParams.x).mul(t)),
+          softness.mul(castParams.y.mul(t).add(1)),
+        ).mul(float(1).sub(castParams.z.mul(t))),
+      );
+    }
+    // 'parts': the turret (a rounded box swept over its projected height) and the barrel (a capsule) in the same
+    // quad. Edges are centred smoothsteps at least about a screen pixel wide, so nothing shows voxel steps.
+    const surfaceOf = (object: unknown): VoxelSurfaceMesh | undefined =>
+      object instanceof VoxelSurfaceMesh && object.ao && contactAOPartsCast(object.ao) ? object : undefined;
+    const turretSeg = uniform(new Vector4()).onObjectUpdate(({ object }): Vector4 =>
+      turretSeg.value.copy(surfaceOf(object)?.partsTurret ?? ZERO4),
+    );
+    const turretBox = uniform(new Vector4()).onObjectUpdate(({ object }): Vector4 =>
+      turretBox.value.copy(surfaceOf(object)?.partsTurretBox ?? ZERO4),
+    );
+    const barrelSeg = uniform(new Vector4()).onObjectUpdate(({ object }): Vector4 =>
+      barrelSeg.value.copy(surfaceOf(object)?.partsBarrel ?? ZERO4),
+    );
+    // x: barrel radius, y: edge width, z: barrel opacity, w: turret present.
+    const partsParams = uniform(new Vector4()).onObjectUpdate(({ object }): Vector4 => {
+      const surface = surfaceOf(object);
+      const cast = surface?.ao?.cast;
+      if (!surface || !cast) return partsParams.value.set(0, 1, 0, 0);
+      const barrel = castFullOpacity(cast, contactAOBarrelTransmission(cast));
+      return partsParams.value.set(
+        surface.partsBarrelRadius,
+        cast.penumbra ?? CONTACT_AO_PARTS_EDGE,
+        surface.partsBarrelRadius > 0 ? barrel * surface.overlapScale(barrel) : 0,
+        surface.partsTurretOn ? 1 : 0,
+      );
+    });
+    const partsBlend = uniform(0).onObjectUpdate(({ object }) => contactAOBlendAmount(surfaceOf(object)?.ao?.cast));
+    const p = positionGeometry.xz;
+    // 'blend': the hull sweep's own profile at this point's sweep step (footprint distance over the cast length).
+    const blendStep = clamp(boxDistance(p).div(max(castParams.x.mul(length(castDirection)), 0.00001)), 0, 1);
+    const blendEdge = softness.mul(castParams.y.mul(blendStep).add(1));
+    const blendFade = castParams.z.mul(blendStep);
+    // One smooth edge whose terms move with the blend amount from the separate line's (centred, `penumbra` wide, full
+    // strength) to the hull sweep's at this sweep step (starting at the shape, its own width, faded).
+    const edgeCover = (distance: ShaderNode): ShaderNode => {
+      const pixel = fwidth(distance).mul(1.5);
+      // Geometric interpolation of the two widths (see contactAOPartsCoverage).
+      const width = exp(
+        mix(log(max(partsParams.y, pixel).max(0.00001)), log(max(blendEdge, pixel).max(0.00001)), partsBlend),
+      );
+      const start = width.mul(float(1).sub(partsBlend)).mul(-0.5);
+      return float(1)
+        .sub(smoothstep(start, start.add(width), distance))
+        .mul(float(1).sub(blendFade.mul(partsBlend)));
+    };
+    let turret: ShaderNode = float(0);
+    const turretRadius = min(turretBox.x, turretBox.y).mul(0.3);
+    for (let i = 0; i < CONTACT_AO_TURRET_TAPS; i++) {
+      const t = i / (CONTACT_AO_TURRET_TAPS - 1);
+      const d = p.sub(mix(turretSeg.xy, turretSeg.zw, t));
+      const q = vec2(abs(dot(d, turretBox.zw)), abs(dot(d, vec2(turretBox.w.negate(), turretBox.z))))
+        .sub(turretBox.xy)
+        .add(turretRadius);
+      const distance = length(max(q, vec2(0)))
+        .add(min(max(q.x, q.y), 0))
+        .sub(turretRadius);
+      turret = max(turret, edgeCover(distance));
+    }
+    turret = turret.mul(partsParams.w);
+    const pa = p.sub(barrelSeg.xy);
+    const ba = barrelSeg.zw.sub(barrelSeg.xy);
+    const h = clamp(dot(pa, ba).div(max(dot(ba, ba), 1e-12)), 0, 1);
+    const barrel = edgeCover(length(pa.sub(ba.mul(h))).sub(partsParams.x));
+    // One darkening for the whole cast: the stronger of hull/turret and the barrel line, never their sum.
+    const castTotal = max(castOpacity.mul(max(cast, turret)), partsParams.z.mul(barrel));
+    // Independent transmittances: 1 - (1 - core) * (1 - cast). Zero cast retains the core exactly.
+    // Never darker than the scene's building shadows (enhanced look): core and cast composed reached 0.93 for the
+    // Grizzly's page settings against 0.90 for a building's shadow beside it, and with the soft sweep read as a
+    // smudge darker than the wall shadows (sandbox SOV01UMD, 16:30). The faithful look keeps the composition.
+    const cap = uniform(1).onRenderUpdate(() =>
+      look.enabled.value > 0.5
+        ? sceneShpShadowOpacity(
+            true,
+            look.shadowDarkness.value,
+            nodes.weatherSunShare.value * nodes.sceneSunShadow.value,
+          )
+        : 1,
+    );
+    material.opacityNode = min(core.add(float(1).sub(core).mul(castTotal)), cap);
+    material.alphaTest = 0.001;
+  }
   // Black shadow/contact RGB needs no second event factor. The coloured reflection and waterline foam do.
-  if (layer !== 'shadow') material.colorNode = sceneLitColour(uniform(material.color), nodes.sceneObjectMul);
-  if (layer !== 'shadow') {
+  if (layer !== 'shadow' && layer !== 'contactAO')
+    material.colorNode = sceneLitColour(uniform(material.color), nodes.sceneObjectMul);
+  if (layer !== 'shadow' && layer !== 'contactAO') {
     // A real mirror reverses winding. Flattening preserves its screen winding but makes the matrix singular,
     // hiding the negative determinant from Three's automatic front-face flip. Cull the mirrored rear surfaces
     // explicitly for colour; the legacy silhouette and foam retain their original double-sided coverage.
@@ -771,10 +1053,29 @@ class VoxelSurfaceMesh extends Mesh {
   onWater = false;
   /** This twin currently draws the engine's contact footprint (see setShadowContact). */
   contact = false;
+  ao: VoxelContactAO | undefined;
+  readonly aoDirection = new Vector2();
+  /** A penumbra twin (1-4) of a contact unit whose contactAO cast is 'geometry': it draws that part's ground projection. */
+  castProjected: VoxelContactAOCast | undefined;
+  /** 'parts' cast of the body's contact quad, in its local frame (see placeParts). */
+  readonly partsTurret = new Vector4();
+  readonly partsTurretBox = new Vector4();
+  readonly partsBarrel = new Vector4();
+  partsBarrelRadius = 0;
+  /**
+   * 'parts' cast with `scene`: the hull sweep's reach in quad-local units, the body's height projected along the scene's
+   * shadow shear (placePartsOf); 0 = the manifest's `length`.
+   */
+  partsHullReach = 0;
+  partsTurretOn = false;
+  /** Quad padding the turret and barrel need this frame (quantised, so quads are shared). */
+  partsExtent = 0;
   /** This twin currently draws the dropped, shrunk shadow of a unit in flight (aircraft, jumpjets). */
   airborne = false;
   waterY = 0;
   foamPulse = 0;
+  /** Coverage of the unit's ground point by building/terrain shadows this frame (ShadowGround.shadeAt), 0 = none. */
+  groundCover = 0;
   private readonly mode: VoxelShadowState;
   private readonly nodes: AtmosphereNodes;
 
@@ -832,8 +1133,62 @@ class VoxelSurfaceMesh extends Mesh {
       this.sourceGeometry = this.source.geometry;
       this.outline = surfaceGeometry(this.sourceGeometry, this.layer);
     }
-    const drawn = this.place(force) ? footprintGeometry(this.outline) : this.outline;
+    const footprint = this.place(force);
+    const drawn =
+      footprint && this.ao
+        ? contactAOQuad(this.source.geometry, this.ao, this.partsExtent)
+        : footprint
+          ? footprintGeometry(this.outline)
+          : this.outline;
     if (this.geometry !== drawn) this.geometry = drawn;
+    if (this.layer === 'shadow') this.material = voxelSurfaceMaterial(this.nodes, this.ao ? 'contactAO' : 'shadow');
+  }
+
+  /** Factor on one of this twin's shadow layers of opacity `opacity`: darken once over a building's shadow. */
+  overlapScale(opacity: number): number {
+    if (this.groundCover <= 0 || this.layer !== 'shadow' || this.onWater || this.airborne) return 1;
+    const look = spriteLookFor(this.nodes);
+    const shp = sceneShpShadowOpacity(
+      true,
+      look.shadowDarkness.value,
+      this.nodes.weatherSunShare.value * this.nodes.sceneSunShadow.value,
+    );
+    return voxelShadowOverlapScale(opacity, this.groundCover, shp);
+  }
+
+  /**
+   * Building/terrain shadow cover of the unit's ground point, enhanced look only. The body's first twin asks the
+   * ground and stores the cover, and the body light it implies, on the unit root (`userData.groundShadow`,
+   * `userData.groundShade`, read by objectTint.ts meshObjectTint); the unit's other twins reuse that cover.
+   */
+  private groundShadowCover(parent: Object3D, ground: ShadowGround, height: number): number {
+    const owner = this.copyIndex === 0 && this.source.parent === parent;
+    const look = spriteLookFor(this.nodes);
+    if (look.enabled.value < 0.5 || !ground.shadeAt || Math.abs(height) > AIRBORNE_HEIGHT) {
+      if (owner) {
+        delete parent.userData.groundShadow;
+        delete parent.userData.groundShade;
+      }
+      return 0;
+    }
+    if (owner) {
+      const cover = ground.shadeAt(point.x, point.z, point.y);
+      parent.userData.groundShadow = cover;
+      const sun = this.nodes.weatherSunShare.value * this.nodes.sceneSunShadow.value;
+      const light = receivedShadowLight(
+        cover,
+        sceneShpShadowOpacity(true, look.shadowDarkness.value, sun),
+        look.vehicleShadowReceive ?? VEHICLE_SHADOW_RECEIVE,
+      );
+      if (light < 0.9999) parent.userData.groundShade = light;
+      else delete parent.userData.groundShade;
+    }
+    return (parent.userData.groundShadow as number | undefined) ?? 0;
+  }
+
+  /** See placePartsOf. */
+  placeParts(parent: Object3D, groundY: number): void {
+    placePartsOf(this, parent, groundY);
   }
 
   /** Pose this twin for the frame. True when it draws the contact footprint: the part flattened along its up axis. */
@@ -842,7 +1197,10 @@ class VoxelSurfaceMesh extends Mesh {
     const land = this.layer === 'shadow' && (this.copyIndex === 0 || this.mode.soft);
     this.onWater = false;
     this.contact = false;
+    this.ao = undefined;
+    this.castProjected = undefined;
     this.airborne = false;
+    this.groundCover = 0;
     const parent = this.parent;
     const ground = groundOf(this);
     if (!parent || !ground) {
@@ -858,16 +1216,51 @@ class VoxelSurfaceMesh extends Mesh {
     const anchor = physicalOrigin ?? origin;
     point.set(anchor.x, ground.height(anchor.x, anchor.z), anchor.z);
     const height = origin.y - point.y;
+    this.groundCover = this.layer === 'shadow' && !physicalOrigin ? this.groundShadowCover(parent, ground, height) : 0;
     const waterY = !physicalOrigin && this.mode.naval ? ground.waterHeight?.(origin.x, origin.z) : undefined;
     this.onWater = waterY !== undefined && Math.abs(origin.y - waterY) <= AIRBORNE_HEIGHT;
-    const contact = physicalOrigin || this.onWater ? undefined : contacts.get(parent);
+    let contact = physicalOrigin || this.onWater ? undefined : contacts.get(parent);
+    const sourceMaterial = Array.isArray(this.source.material) ? undefined : this.source.material;
+    const options = sourceMaterial ? contactAO.get(sourceMaterial) : undefined;
+    // Hosts with explicit ground/bridge state remain authoritative. Standalone placed voxel scenes can opt in
+    // through the same manifest without introducing a game-specific sandbox switch.
+    if (
+      !contact &&
+      options &&
+      !physicalOrigin &&
+      !this.onWater &&
+      !disabledContacts.has(parent) &&
+      Math.abs(height) <= AIRBORNE_HEIGHT
+    ) {
+      contact = automaticContacts.get(parent);
+      if (!contact) automaticContacts.set(parent, (contact = { normal: null, bottomFace: true, clearance: 0 }));
+    }
+    // A geometry cast (contactAO.cast.shape) keeps the body's twin 0 as the contact core and turns penumbra twins
+    // 1-4 of every part, turret and barrel included, into the sheared ground projection; hard review mode keeps
+    // only twin 0 and therefore only the core.
+    const projectedCast =
+      contact &&
+      !contact.footprintOnly &&
+      this.layer === 'shadow' &&
+      this.copyIndex > 0 &&
+      this.mode.soft &&
+      contactAOGeometryCast(options)
+        ? options!.cast
+        : undefined;
     // Water contact/foam always retain the penumbra, independently of land's hard review mode. A contact shadow is
     // the body's footprint alone: turret and barrel twins rest.
-    this.show(this.onWater || (land && !(contact && this.source.parent !== parent)));
+    this.show(this.onWater || (land && (!!projectedCast || !(contact && this.source.parent !== parent))));
     if (this.layer !== 'shadow' && !this.onWater) return false;
-    if (contact) {
+    if (projectedCast) this.castProjected = projectedCast;
+    else if (contact) {
       if (this.source.parent !== parent) return false;
       this.contact = true;
+      if (options && !contact.footprintOnly) {
+        if (!this.source.geometry.boundingBox) this.source.geometry.computeBoundingBox();
+        if (this.source.geometry.boundingBox && !this.source.geometry.boundingBox.isEmpty()) this.ao = options;
+      }
+      // Replace the existing contact stack, never multiply an AO layer over the cast shadow.
+      if (this.ao) this.show(this.copyIndex === 0);
       // Depth follows the ground the unit stands on (a ramp tilts the body more steeply than the terrain it is on).
       if (ground.normal && Math.abs(origin.y - ground.height(origin.x, origin.z)) < CONTACT_GROUND_TOLERANCE)
         ground.normal(origin.x, origin.z, normal);
@@ -886,12 +1279,20 @@ class VoxelSurfaceMesh extends Mesh {
       retilt.setFromUnitVectors(bodyUp, drawn);
       axisX.set(e[0]!, e[1]!, e[2]!).applyQuaternion(retilt);
       axisZ.set(e[8]!, e[9]!, e[10]!).applyQuaternion(retilt);
+      // The quad follows the hull; the sweep must keep the scene's world-space shadow direction.
+      const shadowLength = Math.hypot(shadowShear.x, shadowShear.z);
+      const dx = shadowLength > 0 ? shadowShear.x / shadowLength : 0;
+      const dz = shadowLength > 0 ? shadowShear.z / shadowLength : 0;
+      this.aoDirection.set(
+        (dx * axisX.x + dz * axisX.z) / Math.max(axisX.lengthSq(), 1e-12),
+        (dx * axisZ.x + dz * axisZ.z) / Math.max(axisZ.lengthSq(), 1e-12),
+      );
       // Three pixels to the right on screen: slide that offset along the view ray into the footprint's plane.
       const view = this.mode.toCamera;
-      const k = CONTACT_SHADOW_OFFSET;
+      const k = CONTACT_SHADOW_OFFSET * (this.ao?.offset ?? 1);
       const slide = -((drawn.x - drawn.z) * k) / drawn.dot(view);
       const copy = SHADOW_COPIES[this.copyIndex]!;
-      const soft = CONTACT_SHADOW_PENUMBRA / SHADOW_PENUMBRA;
+      const soft = this.ao ? 0 : CONTACT_SHADOW_PENUMBRA / SHADOW_PENUMBRA;
       const cx = copy.x * soft;
       const cz = copy.z * soft;
       const cy = -(drawn.x * cx + drawn.z * cz) / drawn.y;
@@ -916,7 +1317,11 @@ class VoxelSurfaceMesh extends Mesh {
       );
       // One measure per unit and frame: the first twin samples the ground under the footprint, the others reuse it.
       if (this.copyIndex === 0) {
-        const geometry = this.source.geometry;
+        if (this.ao && contactAOPartsCast(this.ao)) this.placeParts(parent, origin.y + bottom * drawn.y);
+        else this.partsExtent = 0;
+        const geometry = this.ao
+          ? contactAOQuad(this.source.geometry, this.ao, this.partsExtent)
+          : this.source.geometry;
         if (!geometry.boundingBox) geometry.computeBoundingBox();
         const box = geometry.boundingBox;
         contact.clearance = contactClearance(
@@ -959,16 +1364,21 @@ class VoxelSurfaceMesh extends Mesh {
       if (ground.normal) ground.normal(point.x, point.z, normal);
       else normal.copy(UP);
       if (physicalOrigin) shadowOriginProjection(origin, physicalOrigin, point, normal, projection);
-      else shadowProjection(point, normal, projection);
+      else shadowProjection(point, normal, projection, this.castProjected?.stretch ?? 1);
     }
     const copy = SHADOW_COPIES[this.copyIndex]!;
     // Offset in the tangent plane (including ramps), then lift along its normal. Flight never scales the penumbra.
+    const spread = this.castProjected ? (this.castProjected.penumbra ?? SHADOW_PENUMBRA) / SHADOW_PENUMBRA : 1;
+    const ox = copy.x * spread,
+      oz = copy.z * spread;
     const p = projection.elements;
-    p[12] += copy.x + copy.lift * normal.x;
-    p[13] += -(normal.x * copy.x + normal.z * copy.z) / normal.y + copy.lift * normal.y;
-    p[14] += copy.z + copy.lift * normal.z;
+    p[12] += ox + copy.lift * normal.x;
+    p[13] += -(normal.x * ox + normal.z * oz) / normal.y + copy.lift * normal.y;
+    p[14] += oz + copy.lift * normal.z;
     this.planeNormal.copy(normal);
-    this.planeConstant = normal.dot(point) + SHADOW_LIFT + copy.lift;
+    // A projected cast stays in front of its own contact core, which is lifted by the unit's slope clearance.
+    this.planeConstant =
+      normal.dot(point) + SHADOW_LIFT + copy.lift + (this.castProjected && contact ? contact.clearance * normal.y : 0);
     if (this.onWater)
       this.planeConstant +=
         this.layer === 'shadow' ? WATER_CONTACT_LIFT : this.layer === 'reflection' ? -SHADOW_COPY_LIFT : 0;
@@ -977,6 +1387,124 @@ class VoxelSurfaceMesh extends Mesh {
     for (const child of this.children) child.updateMatrixWorld(force);
     return false;
   }
+}
+
+const partBox = new Box3();
+const partA = new Vector3();
+const partB = new Vector3();
+
+/**
+ * Turret and barrel of a 'parts' cast, from the unit's other parts (their twin 0 under the same root), projected
+ * along the scene's shadow direction onto the plane at height `groundY` and expressed in this quad's local frame.
+ */
+function placePartsOf(twin: VoxelSurfaceMesh, parent: Object3D, groundY: number): void {
+  const m = twin.matrixWorld.elements;
+  const ax = m[0]!,
+    az = m[2]!,
+    bx = m[8]!,
+    bz = m[10]!,
+    tx = m[12]!,
+    tz = m[14]!;
+  const det = ax * bz - bx * az;
+  const scale = Math.sqrt(Math.abs(det)) || 1;
+  const stretch = twin.ao?.cast?.stretch ?? 1;
+  const sx = shadowShear.x * stretch,
+    sz = shadowShear.z * stretch;
+  // World point -> projected onto the plane -> quad-local (x, z).
+  const local = (v: Vector3, out: number[], at: number): void => {
+    const X = v.x + sx * (v.y - groundY) - tx,
+      Z = v.z + sz * (v.y - groundY) - tz;
+    out[at] = (X * bz - Z * bx) / det;
+    out[at + 1] = (ax * Z - az * X) / det;
+  };
+  const turret: number[] = [],
+    barrel: number[] = [];
+  let turretBox: number[] | null = null,
+    barrelRadius = 0;
+  const parts: Mesh[] = [];
+  for (const child of parent.children)
+    if (
+      child instanceof VoxelSurfaceMesh &&
+      child.layer === 'shadow' &&
+      child.copyIndex === 0 &&
+      child.source !== twin.source &&
+      child.source.parent !== parent
+    )
+      parts.push(child.source);
+  // The barrel is the part tagged so, or else the most elongated of two turret parts.
+  const elongation = (mesh: Mesh): number => {
+    const box = mesh.geometry.boundingBox!;
+    return (box.max.x - box.min.x) / Math.max(box.max.z - box.min.z, 1e-6);
+  };
+  for (const mesh of parts) if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+  const usable = parts.filter((mesh) => mesh.visible && !mesh.geometry.boundingBox!.isEmpty());
+  let barrelMesh = usable.find((mesh) => mesh.userData.voxelRole === 'barrel');
+  if (!barrelMesh && usable.length > 1) barrelMesh = usable.reduce((a, b) => (elongation(b) > elongation(a) ? b : a));
+  for (const mesh of usable) {
+    const box = partBox.copy(mesh.geometry.boundingBox!);
+    const e = mesh.matrixWorld.elements;
+    const lx = Math.hypot(e[0]!, e[1]!, e[2]!),
+      lz = Math.hypot(e[8]!, e[9]!, e[10]!);
+    const cy = (box.min.y + box.max.y) / 2,
+      cz = (box.min.z + box.max.z) / 2,
+      cx = (box.min.x + box.max.x) / 2;
+    if (mesh === barrelMesh) {
+      local(partA.set(box.min.x, cy, cz).applyMatrix4(mesh.matrixWorld), barrel, 0);
+      local(partB.set(box.max.x, cy, cz).applyMatrix4(mesh.matrixWorld), barrel, 2);
+      barrelRadius = (((box.max.z - box.min.z) / 2) * lz) / scale;
+    } else if (!turretBox) {
+      local(partA.set(cx, box.min.y, cz).applyMatrix4(mesh.matrixWorld), turret, 0);
+      local(partB.set(cx, box.max.y, cz).applyMatrix4(mesh.matrixWorld), turret, 2);
+      // The turret's own axis in the quad frame.
+      const ux = (e[0]! * bz - e[2]! * bx) / det,
+        uz = (ax * e[2]! - az * e[0]!) / det;
+      const ul = Math.hypot(ux, uz) || 1;
+      turretBox = [
+        (((box.max.x - box.min.x) / 2) * lx) / scale,
+        (((box.max.z - box.min.z) / 2) * lz) / scale,
+        ux / ul,
+        uz / ul,
+      ];
+    }
+  }
+  twin.partsTurretOn = !!turretBox;
+  if (turretBox) twin.partsTurret.fromArray(turret);
+  twin.partsTurretBox.fromArray(turretBox ?? [0, 0, 1, 0]);
+  twin.partsBarrelRadius = barrel.length ? barrelRadius : 0;
+  if (barrel.length) twin.partsBarrel.fromArray(barrel);
+  // Padding beyond the body's box that keeps every shape and its edge inside the quad.
+  const body = twin.source.geometry.boundingBox!;
+  const cast = twin.ao?.cast;
+  const edge =
+    Math.max(
+      contactAOBlendAmount(cast) > 0 ? (twin.ao?.softness ?? 0) * (1 + (cast?.spread ?? 0)) : 0,
+      cast?.penumbra ?? CONTACT_AO_PARTS_EDGE,
+    ) + 0.02;
+  let extent = 0;
+  const reach = (x: number, z: number, pad: number): void => {
+    extent = Math.max(
+      extent,
+      Math.abs(x - (body.min.x + body.max.x) / 2) + pad - (body.max.x - body.min.x) / 2,
+      Math.abs(z - (body.min.z + body.max.z) / 2) + pad - (body.max.z - body.min.z) / 2,
+    );
+  };
+  if (turretBox)
+    for (let i = 0; i < 4; i += 2) reach(turret[i]!, turret[i + 1]!, Math.hypot(turretBox[0]!, turretBox[1]!) + edge);
+  if (barrel.length) for (let i = 0; i < 4; i += 2) reach(barrel[i]!, barrel[i + 1]!, barrelRadius + edge);
+  // `scene`: the hull's own cast reaches as far as its top projects along the shear, like every engine shadow of the
+  // frame (the building and bus-stop shadows beside it), instead of a fixed manifest length.
+  twin.partsHullReach = 0;
+  if (cast?.scene) {
+    const s = twin.source.matrixWorld.elements;
+    const height = (body.max.y - body.min.y) * Math.hypot(s[4]!, s[5]!, s[6]!);
+    const hullReach = height * Math.hypot(sx, sz);
+    if (hullReach > 0) {
+      twin.partsHullReach = hullReach;
+      const d = twin.aoDirection;
+      extent = Math.max(extent, Math.max(Math.abs(d.x), Math.abs(d.y)) * hullReach + edge);
+    }
+  }
+  twin.partsExtent = Math.ceil(extent / 0.05) * 0.05;
 }
 
 /** Land/air shadow twin, switching to straight-down contact darkening at a grounded water origin. */
@@ -1019,7 +1547,6 @@ export class VoxelSoftContactMesh extends Mesh {
   private readonly zAxis = new Vector3();
   private readonly planeUp = new Vector3();
   private readonly hullCenter = new Vector3();
-  private readonly bottom = new Vector3();
   constructor(
     readonly source: Mesh,
     private readonly nodes = DEFAULT_ATMOSPHERE_NODES,
@@ -1040,6 +1567,7 @@ export class VoxelSoftContactMesh extends Mesh {
     if (!root || !ground || this.nodes.cloudTone.strength.value * this.nodes.cloudTone.contact.value <= 0) return;
     const origin = this.center.setFromMatrixPosition(root.matrixWorld);
     const contact = contacts.get(root);
+    if (contact?.footprintOnly) return;
     const height = ground.height(origin.x, origin.z);
     if (
       ground.waterHeight?.(origin.x, origin.z) !== undefined ||
@@ -1063,15 +1591,18 @@ export class VoxelSoftContactMesh extends Mesh {
     this.xAxis.y = -(this.planeUp.x * this.xAxis.x + this.planeUp.z * this.xAxis.z) / Math.max(this.planeUp.y, 0.01);
     this.zAxis.y = -(this.planeUp.x * this.zAxis.x + this.planeUp.z * this.zAxis.z) / Math.max(this.planeUp.y, 0.01);
     const base = contact ? origin.y : height;
-    box.getCenter(this.hullCenter).applyMatrix4(this.source.matrixWorld);
+    box.getCenter(this.hullCenter);
+    // A tilted hull centre moves sideways with its height. Soft contact must share the bottom footprint:
+    // combining centre x/z with bottom y made it slide downhill independently of the native shadow.
+    if (contact?.bottomFace) this.hullCenter.y = box.min.y;
+    this.hullCenter.applyMatrix4(this.source.matrixWorld);
     const dx = this.hullCenter.x - origin.x,
       dz = this.hullCenter.z - origin.z;
     origin.x = this.hullCenter.x;
     origin.z = this.hullCenter.z;
     origin.y = base - (this.planeUp.x * dx + this.planeUp.z * dz) / Math.max(this.planeUp.y, 0.01) + 0.025;
     if (contact?.bottomFace) {
-      const bottom = this.bottom.set(0, box.min.y, 0).applyMatrix4(this.source.matrixWorld);
-      origin.y = bottom.y + contact.clearance + 0.025;
+      origin.y = this.hullCenter.y + contact.clearance + 0.025;
     }
     this.matrixWorld.makeBasis(this.xAxis, this.planeUp, this.zAxis).setPosition(origin);
     this.matrixWorldNeedsUpdate = false;

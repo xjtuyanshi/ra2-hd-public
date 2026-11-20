@@ -15,7 +15,7 @@ from PIL import Image
 
 import vehicle_projection as projection
 from vehicle_projection import (BAKE_JACOBIAN, Frame, Registration, affine_point, build, build_index, camo_lock, chroma_lock, compose_sheet,
-                                linear_rgb, pack_frames, paint_channels, ramp_position, redraw_alpha, register,
+                                linear_rgb, pack_frames, paint_channels, ramp_position, redraw_alpha, register, shaded_paint_channels,
                                 sheet_matrix, similarity, steel_grade, warp)
 
 
@@ -47,6 +47,182 @@ def _prototype_camo_lock(design, redraw, sigma_ab=2.5, l_lo=1.5, l_hi=8.0, l_str
 
 
 class VehicleProjectionTests(unittest.TestCase):
+    def test_cutout_pack_preserves_interior_zero_coverage_and_validates_manifest(self):
+        alpha = self.silhouette()
+        alpha[55:65, 100:120] = 0
+        colour = np.full((*alpha.shape, 3), 100, np.float32)
+        frame = Frame(0, 0, colour, alpha, np.zeros_like(colour), np.array([80, 80]), alpha,
+                      Registration(np.array([[1., 0, 0], [0, 1., 0]]), 1, 1, 0, 0))
+        atlas, _, entries = pack_frames([frame])
+        pivot = np.array(entries[0]['pivot'])
+        x, y = np.rint(pivot + np.array([110, 60]) - frame.pivot).astype(int)
+        self.assertEqual(atlas[y, x, 3], 0)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'X.json'
+            for name in ('colour', 'paint'):
+                Image.fromarray(atlas).save(path.parent / f'{name}.png')
+            spec = {'parts': {'body': {'colour': 'colour.png', 'paint': 'paint.png'}}}
+            for cutout in (None, 0.5, 1):
+                valid = spec if cutout is None else {**spec, 'cutout': cutout}
+                self.assertEqual(len(projection.manifest_atlases(path, valid)), 2)
+            for cutout in (0, -1, 1.1, float('nan'), float('inf'), True, None, '0.5'):
+                with self.assertRaisesRegex(ValueError, 'cutout'):
+                    projection.manifest_atlases(path, {**spec, 'cutout': cutout})
+
+    def test_contact_ao_validation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'X.json'
+            for name in ('colour', 'paint'):
+                Image.new('RGBA', (4,4)).save(path.parent / f'{name}.png')
+            spec = {'parts': {'body': {'colour': 'colour.png', 'paint': 'paint.png'}}}
+            ao = dict(transmission=0.6, softness=0.055, offset=0.4)
+            self.assertEqual(len(projection.manifest_atlases(path, {**spec, 'contactAO': ao})), 2)
+            for bad in (None, True, {}, {**ao, 'softness': 0}, {**ao, 'offset': 2}, {**ao, 'transmission': float('nan')}):
+                with self.assertRaisesRegex(ValueError, 'contact AO'):
+                    projection.manifest_atlases(path, {**spec, 'contactAO': bad})
+
+    def test_contact_cast_and_house_tone_validation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'X.json'
+            for name in ('colour', 'paint'):
+                Image.new('RGBA', (4, 4)).save(path.parent / f'{name}.png')
+            spec = {'parts': {'body': {'colour': 'colour.png', 'paint': 'paint.png'}}}
+            ao = dict(transmission=0.6, softness=0.055, offset=0.4)
+            cast = dict(transmission=0.45, length=0.25, spread=1.5, fade=0.5)
+            for valid in (cast, dict(transmission=0.1, length=1, spread=0, fade=0),
+                          dict(transmission=1, length=1e-12, spread=4, fade=1),
+                          {**cast, 'shape': 'geometry', 'stretch': 3, 'penumbra': 0.012},
+                          {**cast, 'shape': 'sweep', 'stretch': 0.5, 'penumbra': 0},
+                          {**cast, 'shape': 'parts', 'stretch': 1, 'penumbra': 0.025, 'barrel': 0.35},
+                          {**cast, 'barrel': 0.1}, {**cast, 'barrel': 1},
+                          {**cast, 'shape': 'parts', 'blend': True}, {**cast, 'blend': False},
+                          {**cast, 'shape': 'parts', 'blend': 0.5}, {**cast, 'blend': 0}, {**cast, 'blend': 1},
+                          {**cast, 'shape': 'parts', 'scene': True}, {**cast, 'scene': False}):
+                self.assertEqual(len(projection.manifest_atlases(path, {**spec, 'contactAO': {**ao, 'cast': valid}})), 2)
+            invalid = [None, True, [], {}, 'cast']
+            for key, values in {'transmission': [0.099, 1.01], 'length': [0, -0.1, 1.01],
+                                'spread': [-0.1, 4.01], 'fade': [-0.1, 1.01]}.items():
+                for value in values + [float('nan'), float('inf'), -float('inf'), None, True, '0.5']:
+                    invalid.append({**cast, key: value})
+                invalid.append({k: v for k, v in cast.items() if k != key})
+            for key, values in {'shape': ['projected', '', None, True, 1],
+                                'stretch': [0.49, 4.01, float('nan'), None, True, '2'],
+                                'penumbra': [-0.01, 0.26, float('inf'), None, True, '0.02'],
+                                'barrel': [0.099, 1.01, float('nan'), None, True, '0.4'],
+                                'blend': [-0.01, 1.01, float('nan'), float('inf'), None, 'true'],
+                                'scene': [None, 1, 0, 'true']}.items():
+                invalid += [{**cast, key: value} for value in values]
+            for bad in invalid:
+                with self.subTest(cast=bad), self.assertRaisesRegex(ValueError, 'contact AO cast'):
+                    projection.manifest_atlases(path, {**spec, 'contactAO': {**ao, 'cast': bad}})
+            house = dict(first=16, count=16)
+            tone = dict(lightness=[-0.08, 0.85], chroma=0.6, gamma=1)
+            for valid in (tone, dict(lightness=[-1, 2], chroma=0, gamma=4), dict(lightness=[0, 0.93, 1.64], chroma=[0.35, 0.57], gamma=0.7),
+                          dict(lightness=[1, 1e-12], chroma=2, gamma=1e-12), {**tone, 'hue': [108, 30, -40, 0.88]},
+                          {**tone, 'hue': [0, 1e-12, -180, 2]}, {**tone, 'hue': [360, 179.9, 180, 1e-12]}):
+                self.assertEqual(len(projection.manifest_atlases(path, {**spec, 'house': {**house, 'tone': valid}})), 2)
+            invalid = [None, True, [], {}, {**tone, 'lightness': [0]}, {**tone, 'lightness': [0, 1, 0]}, {**tone, 'lightness': [0, 1, 4.5]},
+                       {**tone, 'lightness': [0, 1, 1, 1]}, {**tone, 'chroma': [0.5]}, {**tone, 'chroma': [0.5, 2.5]}, {**tone, 'chroma': [0.5, -0.1]}]
+            for hue in ([108, 30, -40], [108, 30, -40, 0.88, 1], [-1, 30, -40, 0.88], [361, 30, -40, 0.88], [108, 0, -40, 0.88],
+                        [108, 180, -40, 0.88], [108, 30, -181, 0.88], [108, 30, 181, 0.88], [108, 30, -40, 0], [108, 30, -40, 2.01],
+                        [108, 30, float('nan'), 0.88], [108, 30, '-40', 0.88], [108, True, -40, 0.88], None):
+                invalid.append({**tone, 'hue': hue})
+            for bad in [-1.01, 1.01, float('nan'), float('inf'), None, True, '0']:
+                invalid.append({**tone, 'lightness': [bad, 1]})
+            for bad in [0, -0.1, 2.01, float('nan'), float('inf'), None, True, '1']:
+                invalid.append({**tone, 'lightness': [0, bad]})
+            for key, values in {'chroma': [-0.1, 2.01], 'gamma': [0, -0.1, 4.01]}.items():
+                for value in values + [float('nan'), float('inf'), None, True, '1']:
+                    invalid.append({**tone, key: value})
+                invalid.append({k: v for k, v in tone.items() if k != key})
+            for bad in invalid:
+                with self.subTest(tone=bad), self.assertRaisesRegex(ValueError, 'house tone'):
+                    projection.manifest_atlases(path, {**spec, 'house': {**house, 'tone': bad}})
+
+    def test_dark_blob_frames_flag_only_an_out_of_family_hole(self):
+        frames, page = [], np.zeros((60, 60 * 8, 4), np.uint8)
+        for k in range(8):
+            x = 60 * k
+            page[5:55, x + 5:x + 55] = (180, 170, 150, 255)    # the hull
+            page[10:14, x + 10:x + 30, :3] = 10                 # a small dark vent in every facing
+            frames.append({'k': k, 'rect': [x, 0, 60, 60]})
+        page[20:50, 60 * 3 + 15:60 * 3 + 45, :3] = 0           # facing 3 lost its turret well: a 900 px hole
+        page[20:50, 60 * 5 + 15:60 * 5 + 45, 3] = 0             # a transparent cut-out is not a blob
+        found = projection.dark_blob_frames(page, frames)
+        self.assertEqual([f['k'] for f in found], [3])
+        self.assertEqual(found[0]['blob'], 900)
+        self.assertEqual(found[0]['neighbours'], 80)
+        page[20:50, 60 * 3 + 15:60 * 3 + 45, :3] = 150          # patched: nothing left to flag
+        self.assertEqual(projection.dark_blob_frames(page, frames), [])
+        # Shade that grows smoothly with facing (a side turned from the light) is not a lost surface.
+        for k, rows in enumerate((4, 8, 16, 30, 16, 8, 4, 4)):
+            page[16:16 + rows, 60 * k + 5:60 * k + 55, :3] = 12
+        self.assertEqual(projection.dark_blob_frames(page, frames), [])
+
+    def test_toned_paint_channels_pack_light_and_remove_small_components(self):
+        mask = np.zeros((20, 30), np.float32)
+        mask[2:18, 2:28] = 0.8
+        mask[0, 29] = 1
+        diffuse = np.linspace(-1, 3, mask.size).reshape(mask.shape)
+        specular = np.linspace(-0.5, 1.5, mask.size).reshape(mask.shape)
+        originals = [a.copy() for a in (mask, diffuse, specular)]
+        paint = projection.toned_paint_channels(mask, diffuse, specular)
+        self.assertEqual(paint.dtype, np.float32)
+        np.testing.assert_array_equal(paint[2:18, 2:28, 0], mask[2:18, 2:28])
+        np.testing.assert_allclose(paint[2:18, 2:28, 1], np.clip(specular[2:18, 2:28], 0, 1), atol=1e-7)
+        np.testing.assert_allclose(paint[2:18, 2:28, 2], np.clip(diffuse[2:18, 2:28] / 2, 0, 1), atol=1e-7)
+        np.testing.assert_array_equal(paint[mask == 0], 0)
+        np.testing.assert_array_equal(paint[0, 29], 0)
+        self.assertTrue(np.isfinite(np.rint(paint * 255).astype(np.uint8)).all())
+        for actual, original in zip((mask, diffuse, specular), originals):
+            np.testing.assert_array_equal(actual, original)
+        single = projection.toned_paint_channels(mask, 3, -1, min_area=1)
+        np.testing.assert_array_equal(single[0, 29], [1, 0, 1])
+        np.testing.assert_array_equal(projection.toned_paint_channels(np.zeros((2, 2)), 1, 1), 0)
+        # Diagonal neighbours form one 8-connected component, exactly as in the legacy helper.
+        diagonal = np.eye(3, dtype=np.float32)
+        np.testing.assert_array_equal(projection.toned_paint_channels(diagonal, 1, 0.25, min_area=3)[..., 0], diagonal)
+        np.testing.assert_array_equal(projection.toned_paint_channels(diagonal, 1, 0.25, min_area=4), 0)
+
+    def test_receiver_layers_share_colour_layout_and_preserve_yaw_order(self):
+        frames = []
+        for k in range(3):
+            alpha = self.silhouette()
+            factors = np.stack([np.full(alpha.shape, (i+1)/8) for i in range(8)])
+            factors[:,60:65,80:90] *= .5
+            frames.append(Frame(k,k*8,np.full((*alpha.shape,3),100),alpha,np.zeros((*alpha.shape,3)),np.array([80,80]),alpha,
+                                Registration(np.array([[1.,0,0],[0,1.,0]]),1,1,0,0),factors))
+        colour, _, entries = pack_frames(frames, max_width=240)
+        layers = projection.pack_shadow_frames(frames,entries,(colour.shape[1],colour.shape[0]))
+        self.assertEqual(layers.shape, (8,*colour.shape))
+        for frame, entry in zip(frames,entries):
+            x,y = np.rint(np.array(entry['pivot']) + [85,62]-frame.pivot).astype(int)
+            np.testing.assert_array_equal(layers[:,y,x,0],np.rint(np.arange(1,9)/8*.5*255))
+            rx,ry,w,h = entry['rect']
+            self.assertEqual(layers[0,ry-1,rx,0],32)  # Nearest receiver continues into the gutter.
+        frames[0].shadow[0,0,0]=np.nan
+        with self.assertRaisesRegex(ValueError,'finite'):
+            projection.pack_shadow_frames(frames,entries,(colour.shape[1],colour.shape[0]))
+        frames[0].shadow=None
+        with self.assertRaisesRegex(ValueError,'eight'):
+            projection.pack_shadow_frames(frames,entries,(colour.shape[1],colour.shape[0]))
+
+    def test_receiver_manifest_validation_prevents_partial_installs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'X.json'
+            names=[f'shadow_{i}.png' for i in range(8)]
+            for name in ['colour.png','paint.png',*names]: Image.new('RGB',(20,12),'white').save(path.parent/name)
+            part={'colour':'colour.png','paint':'paint.png','size':[20,12],'shadow':{'layers':names}}
+            spec={'parts':{'body':part}}
+            self.assertEqual(len(projection.manifest_atlases(path,spec)),10)
+            for bad in [None,{}, {'layers':names[:7]}, {'layers':names[:7]+['../x.png']}]:
+                with self.assertRaisesRegex(ValueError,'shadow'):
+                    projection.manifest_atlases(path,{'parts':{'body':{**part,'shadow':bad}}})
+            Image.new('RGB',(19,12)).save(path.parent/names[3])
+            with self.assertRaisesRegex(ValueError,'dimensions'): projection.manifest_atlases(path,spec)
+            (path.parent/names[3]).unlink()
+            with self.assertRaisesRegex(ValueError,'missing shadow'): projection.manifest_atlases(path,spec)
+
     def silhouette(self):
         a = np.zeros((128, 192), np.float32)
         cv2.rectangle(a, (36, 48), (140, 94), 1, -1)
@@ -125,6 +301,32 @@ class VehicleProjectionTests(unittest.TestCase):
         self.assertEqual(paint[10, 20, 0], 0)
         self.assertEqual(paint[10, 1, 0], 0)
         self.assertFalse(paint_channels(colour, mask, source, mask * 0, ramp).any())
+
+    def test_shaded_paint_keeps_redraw_shading_and_neutralises_its_hue(self):
+        ramp = np.stack([np.linspace(250, 40, 16), np.linspace(30, 4, 16), np.linspace(30, 4, 16)], -1)
+        colour = np.zeros((20, 30, 3), np.float32)
+        colour[:, :, 0] = np.linspace(40, 140, 30)[None]  # a shaded red drum: dark to light across x
+        colour[:, :, 1] = colour[:, :, 0] * 0.4
+        colour[:, :, 2] = colour[:, :, 0] * 0.35
+        house = np.zeros((20, 30), np.float32)
+        house[2:18, 2:28] = 1
+        house[0, 29] = 1  # one-texel speck
+        out, paint = shaded_paint_channels(colour, house, ramp, 0.2, 0.65, exposure=1.5)
+        self.assertEqual(paint[0, 29, 0], 0)
+        np.testing.assert_array_equal(out[0, 29], colour[0, 29])
+        inside = paint[..., 0] > 0
+        np.testing.assert_allclose(paint[inside, 0], 0.65)
+        np.testing.assert_allclose(paint[inside, 1], 0.2)
+        # the ratio carries the shading: monotonic across the drum
+        self.assertTrue(np.all(np.diff(paint[10, 2:28, 2]) > 0))
+        # grey of the same luminance under the paint (after the renderer's exposure)
+        lum = lambda c: linear_rgb(np.clip(c * 1.5, 0, 255)) @ np.array([0.2126, 0.7152, 0.0722])
+        np.testing.assert_allclose(out[inside][:, 0], out[inside][:, 2], atol=1e-3)
+        np.testing.assert_allclose(lum(out[inside]), lum(colour[inside]), rtol=1e-3)
+        # the shader's remapped paint (ramp entry x 2 x ratio) has the redraw's luminance
+        entry = linear_rgb(ramp[3])
+        remapped = entry[None] * (2 * paint[inside, 2])[:, None]
+        np.testing.assert_allclose(remapped @ np.array([0.2126, 0.7152, 0.0722]), lum(colour[inside]), rtol=1e-3)
 
     def test_building_turret_builds_a_turret_only_type(self):
         # A building's voxel turret (library id 'GUN:turret') has no body: its sheet set is the turret part alone, and

@@ -48,7 +48,9 @@ import type { Ra2SceneLighting } from '../ra2/sceneLighting';
  */
 
 /** How much HD adds around the engine's own effects (LiveEffectsDriver.style). */
-export type EffectStyle = 'faithful' | 'enhanced';
+// `faithful` is the historical default. Explicit hd-fx=faithful selects `native`,
+// so existing entries keep their garnish until the owner opts into the new preset.
+export type EffectStyle = 'faithful' | 'enhanced' | 'native';
 
 /** Anim data the live view needs (lepton coordinates, stable identity); the optional fields are the bridge's H1. */
 export interface LiveAnim {
@@ -101,6 +103,8 @@ export interface LiveBullet {
   owner?: number;
   /** Drawn in the firing house's unit colours, not the effect palette (the nuclear missiles). */
   ownerPalette?: boolean;
+  /** Engine-selected unowned SHP palette, authoritative over legacy sidecar metadata. */
+  palette?: 'default' | 'anim';
   /** Leptons per logic frame. */
   velocity?: { x: number; y: number; z: number };
   source?: { x: number; y: number; z: number };
@@ -520,7 +524,7 @@ export class LiveEffectsDriver {
       for (let i = 0; i < tailCount; i++)
         this.beams.push(this.beamTail[(tailCursor - tailCount + i + BEAM_LIGHTS) % BEAM_LIGHTS]!);
       this.effects.enhancedBeams = this.garnishEnabled && this.style === 'enhanced';
-      this.effects.setBeams(now, this.beamSpecs());
+      this.effects.setBeams(now, this.beamSpecs(), this.style !== 'native');
     }
   }
 
@@ -545,7 +549,7 @@ export class LiveEffectsDriver {
         seed: (Math.floor(this.logicFrame / 2) * 7919 + Math.round(beam.target.x + beam.target.y * 3)) >>> 0,
       };
     });
-    return this.decorativeBeams.length ? [...native, ...this.decorativeBeams] : native;
+    return this.style !== 'native' && this.decorativeBeams.length ? [...native, ...this.decorativeBeams] : native;
   }
 
   /** Replace decorative geometry without retriggering native beam flashes on display refreshes. */
@@ -568,8 +572,9 @@ export class LiveEffectsDriver {
     if (this.effects.enhancedBeams !== enhancedBeams) {
       this.effects.enhancedBeams = enhancedBeams;
       // A style switch also redraws a paused bolt; ordinary presented frames only advance its shader clock.
-      this.effects.setBeams(now, this.beamSpecs());
+      this.effects.setBeams(now, this.beamSpecs(), this.style !== 'native');
     }
+    if (this.style === 'native') return;
     for (const tracked of this.systems.values()) {
       const { system } = tracked;
       if (system.behaviour !== 'fire' || now < tracked.nextEmit || this.hidden(system.x, system.y, system.z)) continue;
@@ -762,7 +767,7 @@ export class LiveEffectsDriver {
         draw: flat ? 'flat' : 'card',
         pass,
         depth,
-        glow: cardGlows(a, index, alpha, resolved.remap),
+        glow: this.style !== 'native' && cardGlows(a, index, alpha, resolved.remap),
         category: tracked.row.c,
         ...(tracked.row.sceneLit ? { sceneLit: true } : {}),
         ...nativeZ,
@@ -950,7 +955,7 @@ export class LiveEffectsDriver {
 
   private garnish(tracked: TrackedAnim, now: number, wind: Vector3): void {
     const { row, at } = tracked;
-    if (!this.garnishEnabled) return;
+    if (!this.garnishEnabled || this.style === 'native') return;
     // The live view never shakes the camera (rows marked `shake` included): the HD picture must stay aligned with the
     // game's own selection boxes, health bars and cursor, which do not shake.
     if (row.fx === 'none' || row.fx === 'bolt') return;

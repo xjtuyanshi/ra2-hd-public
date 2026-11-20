@@ -40,6 +40,7 @@ import {
 } from '../src/live/effectSprites';
 import { EFFECT_TABLE } from '../src/live/effectTable';
 import { hdSize, LiveEffectsDriver, type LiveAnim } from '../src/live/effects';
+import { LEVEL_HEIGHT } from '../src/world';
 import type { Ra2Cache } from '../src/ra2/cache';
 import { assignPainterBias, painterObject } from '../src/ra2/painterOrder';
 import { cardPush } from '../src/ra2/sprites';
@@ -130,6 +131,67 @@ function fixture() {
   };
   return { driver, hd, resolved, hdAnim, hdPageState, push, cards, explode, muzzleFlash, sparkFlash };
 }
+
+describe('explicit native effect preset', () => {
+  it('keeps native art and alpha without HD replacement, glow or muzzle garnish', () => {
+    const f = fixture();
+    f.driver.style = 'native';
+    f.push({ frame: 0, type: 'GUNFIRE', translucent: false });
+    const cards = f.cards().out;
+    expect(cards.find((c) => c.draw === 'card')).toMatchObject({
+      frame: f.resolved.sprite.frames[0],
+      alpha: 1,
+      glow: false,
+    });
+    expect(cards.every((c) => !c.hd)).toBe(true);
+    expect(f.hdAnim).not.toHaveBeenCalled();
+    expect(f.muzzleFlash).not.toHaveBeenCalled();
+  });
+
+  it('suppresses added flame and beam light, preserving the native beam on decorative updates', () => {
+    const layer = {
+      setBeams: vi.fn(),
+      explode: vi.fn(),
+      flame: vi.fn(),
+      bulletDot: vi.fn(),
+      enhancedBeams: false,
+    } as unknown as EffectsLayer;
+    const driver = new LiveEffectsDriver(layer, () => false);
+    driver.style = 'native';
+    const beam = {
+      source: { x: 256, y: 512, z: 104 },
+      target: { x: 768, y: 512, z: 0 },
+      kind: 'laser' as const,
+      colour: [240, 0, 0] as [number, number, number],
+    };
+    driver.push(
+      {
+        anims: [{ id: 1, uid: 1, type: 'TWLT070', x: 0, y: 0, z: 0 }],
+        particleSystems: [{ id: 2, uid: 2, behaviour: 'fire', x: 0, y: 0, z: 0 }],
+        bullets: [{ id: 3, uid: 3, x: 0, y: 0, z: 0 }],
+        beams: [beam],
+      },
+      10,
+      1,
+      new Vector3(),
+    );
+    driver.frame(1, new Vector3());
+    driver.setDecorativeBeams(1, [
+      { from: new Vector3(), to: new Vector3(1, 1, 1), colour: new Vector3(1, 1, 1), bolt: true, seed: 1 },
+    ]);
+    expect(layer.explode).not.toHaveBeenCalled();
+    expect(layer.flame).not.toHaveBeenCalled();
+    expect(layer.bulletDot).not.toHaveBeenCalled();
+    const calls = vi.mocked(layer.setBeams).mock.calls;
+    expect(calls.every((c) => c[2] === false)).toBe(true);
+    expect(calls.at(-1)![1]).toHaveLength(1);
+    expect(calls.at(-1)![1][0]).toMatchObject({
+      from: new Vector3(1, LEVEL_HEIGHT, 2),
+      to: new Vector3(3, 0, 2),
+      bolt: false,
+    });
+  });
+});
 
 describe('HD anim opacity', () => {
   it('joins the native step centres smoothly, holds the opaque head and remains monotone through the tail', () => {

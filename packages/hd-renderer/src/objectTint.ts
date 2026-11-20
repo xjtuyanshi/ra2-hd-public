@@ -106,9 +106,29 @@ const NONE = new Vector4(1, 0, 0, 0);
  */
 export const meshObjectTint: ShaderNode = uniform(new Vector4(1, 0, 0, 0))
   .setName('objectTint')
-  .onObjectUpdate(
-    ({ object }: { object?: Object3D | null }) => (object?.userData.objectTint as Vector4 | undefined) ?? NONE,
-  );
+  .onObjectUpdate(({ object }: { object?: Object3D | null }) => meshTintOf(object));
+
+const combined = new Vector4();
+
+/**
+ * The tint `meshObjectTint` uploads for `object`: its own `userData.objectTint`, its light factor times the ground
+ * shade of the unit it belongs to (`userData.groundShade` on it or up to three ancestors: a ground vehicle standing in
+ * a building's shadow, see voxelShadow.ts VEHICLE_SHADOW_RECEIVE). The shade is a light level like the engine's tint,
+ * applied in display scale, so it composes with the Iron Curtain's pulse and the like.
+ */
+export function meshTintOf(object: Object3D | null | undefined): Vector4 {
+  const tint = (object?.userData.objectTint as Vector4 | undefined) ?? NONE;
+  let shade = 1;
+  for (let o = object, depth = 0; o && depth < 4; o = o.parent, depth++) {
+    const value = o.userData.groundShade;
+    if (typeof value === 'number') {
+      shade = value;
+      break;
+    }
+  }
+  if (!(shade < 0.9999)) return tint;
+  return combined.set(Math.max(0, tint.x * shade), tint.y, tint.z, tint.w);
+}
 
 /** Give a mesh its tint (`target` is reused when the mesh already has one); undefined removes it. */
 export function setMeshObjectTint(mesh: Object3D, tint: ObjectTint | undefined): void {

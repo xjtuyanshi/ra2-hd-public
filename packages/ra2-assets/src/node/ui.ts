@@ -1,7 +1,15 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Palette, ShpFile } from 'ra2-formats';
-import { buildCursorAtlas, buildMarkAtlas, rasterizeUiFrame, rasterizeUiStrip, type MarkDefinition } from '../ui.ts';
+import {
+  buildCursorAtlas,
+  buildMarkAtlas,
+  buildPlaceArt,
+  buildPowerArt,
+  rasterizeUiFrame,
+  rasterizeUiStrip,
+  type MarkDefinition,
+} from '../ui.ts';
 import { encodePng } from './png.ts';
 
 export interface CameoDefinition {
@@ -106,4 +114,23 @@ export function writeMarks(options: {
   writeFileSync(join(options.out, manifest.file), encodePng(image));
   writeFileSync(join(options.out, 'marks.json'), JSON.stringify(manifest));
   return { marks: manifest.marks.length, width: image.width, height: image.height };
+}
+
+/** Writes power.json (see buildPowerArt) for the listed sides. */
+export function writePowerArt(options: {
+  out: string;
+  entries: readonly { side: number; shape: ShpFile; palette: Palette }[];
+}): { sides: string[] } {
+  const manifest = buildPowerArt(options.entries);
+  mkdirSync(options.out, { recursive: true });
+  writeFileSync(join(options.out, 'power.json'), JSON.stringify(manifest));
+  return { sides: Object.keys(manifest.sides) };
+}
+
+/** Writes place.json (see buildPlaceArt). */
+export function writePlaceArt(options: { out: string; shape: ShpFile }): { frames: number } {
+  const manifest = buildPlaceArt(options.shape);
+  mkdirSync(options.out, { recursive: true });
+  writeFileSync(join(options.out, 'place.json'), JSON.stringify(manifest));
+  return { frames: manifest.frames.length };
 }

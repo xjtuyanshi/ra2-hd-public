@@ -81,7 +81,11 @@ export class EffectArt {
       .then(async (library) => {
         // Palettes first, so a resolved anim always has its row. The unit palette of the map's theater is only
         // needed when the type library (which already holds it with house rows) is missing.
-        const keys = ['anim', ...(this.libraryPalettes ? [] : [`unit.${this.theater}`])];
+        const keys = [
+          'anim',
+          ...(library.palettes.palette ? ['palette'] : []),
+          ...(this.libraryPalettes ? [] : [`unit.${this.theater}`]),
+        ];
         for (const key of keys) {
           const file = library.palettes[key];
           if (!file) continue;

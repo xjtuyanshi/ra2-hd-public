@@ -259,6 +259,36 @@ function fakeInstall(
   } as unknown as InstallView & Pick<GameInstall, 'read'>;
 }
 
+describe('native terrain disguise art', () => {
+  it('collects unplaced TerrainTypes with theater aliases, terrain palette and their own shadow', () => {
+    const install = fakeInstall(
+      {
+        'plm01.tem': makeShp(
+          [32, 32],
+          [
+            { x: 12, y: 4, w: 8, h: 20, fill: 10 },
+            { x: 15, y: 20, w: 12, h: 6, fill: 1 },
+          ],
+        ),
+      },
+      {
+        'rulesmd.ini': '[TerrainTypes]\n0=TREE03\n1=MISSING\n[TREE03]\nImage=PALM\n',
+        'artmd.ini': '[PALM]\nImage=PLM01\nTheater=yes\n',
+      },
+    );
+    const collected = collectTypeLibrary(install, 'temperate');
+    expect(collected.terrains).toEqual({ TREE03: { sprite: 'tree:TREE03' } });
+    expect(collected.types.TREE03).toBeUndefined();
+    const packed = packSprites(collected.collector.sprites, { format: 'indexed', maxPage: 2048 });
+    const tree = packed.entries['tree:TREE03']!;
+    expect(tree).toMatchObject({ palette: 'iso', remap: false });
+    expect(tree.frames).toHaveLength(1);
+    expect(tree.shadows).toHaveLength(1);
+    expect(tree.frames[0]!.rect.slice(2)).toEqual([8, 20]);
+    expect(tree.shadows![0]!.rect.slice(2)).toEqual([12, 6]);
+  });
+});
+
 const RULES = `
 [BuildingTypes]
 0=GAPOWR

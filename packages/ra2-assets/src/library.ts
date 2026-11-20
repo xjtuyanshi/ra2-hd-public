@@ -85,6 +85,8 @@ export interface TypeLibrary {
   overlayExtractor?: { tool: string; counts: Record<string, number>; warnings: string[] };
   /** Every rules [SmudgeTypes] entry whose theater art resolved; absent in older libraries. */
   smudges?: Record<string, LibrarySmudge>;
+  /** Terrain art can also be selected by a live techno's disguise; it need not be placed on the starting map. */
+  terrains?: Record<string, { sprite: string }>;
   /** Diagnostics of a later smudges-only append; the original extraction record is preserved. */
   smudgeExtractor?: { tool: string; counts: Record<string, number>; warnings: string[] };
   /**
@@ -182,7 +184,7 @@ export interface LibraryType {
    */
   drawOffset: [x: number, y: number];
   lighting: LightingClass;
-  /** Palette indices 16..31 take the owner's colour scheme (art Remapable=, default yes). */
+  /** Art Remapable= (default yes) for SHP art. Voxel technos always use the owner's colour scheme. */
   remap: boolean;
   /** rules InvisibleInGame=yes (lamp posts and other light-source dummies): the engine never draws it. */
   invisible?: boolean;
@@ -192,6 +194,8 @@ export interface LibraryType {
   refinery?: true;
   /** rules UnloadingClass (harvesters, miners, Siege Chopper): voxel id of the model shown while unloading/deployed. */
   unloadingVoxel?: string;
+  /** rules NoSpawnAlt=yes (V3, Dreadnought): auxiliary `<image>WO` voxel id drawn while all spawned units are away. */
+  spawnAwayVoxel?: string;
   /** rules DeployingAnim= SHP (e.g. the Siege Chopper's deploy): anim sprite id, played once. */
   deployingAnim?: string;
   /**
@@ -336,6 +340,8 @@ export interface ScenarioType {
   refinery?: true;
   /** rules UnloadingClass: a voxel id of the theatre library. */
   unloadingVoxel?: string;
+  /** rules NoSpawnAlt=yes: auxiliary empty-rack voxel id of the theatre library. */
+  spawnAwayVoxel?: string;
   /** rules DeployingAnim: an anim sprite id of the theatre library. */
   deployingAnim?: string;
   /** Building voxel turret: a voxel id of the theatre library, with the scenario's TurretAnimX/Y/ZAdjust. */
@@ -365,6 +371,7 @@ export function scenarioLibraryType(stock: LibraryType, entry: ScenarioType): Li
     harvester: _harvester,
     refinery: _refinery,
     unloadingVoxel: _unloadingVoxel,
+    spawnAwayVoxel: _spawnAwayVoxel,
     deployingAnim: _deployingAnim,
     building,
     ...art
@@ -375,6 +382,7 @@ export function scenarioLibraryType(stock: LibraryType, entry: ScenarioType): Li
   if (entry.harvester) type.harvester = true;
   if (entry.refinery) type.refinery = true;
   if (entry.unloadingVoxel) type.unloadingVoxel = entry.unloadingVoxel;
+  if (entry.spawnAwayVoxel) type.spawnAwayVoxel = entry.spawnAwayVoxel;
   if (entry.deployingAnim) type.deployingAnim = entry.deployingAnim;
   if (building) {
     const { turretVoxel: _turretVoxel, ...body } = building;

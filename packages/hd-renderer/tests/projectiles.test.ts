@@ -137,3 +137,31 @@ describe('voxel projectile painter entries', () => {
     expect(cards[0]).toMatchObject({ palette: 'unit:neutral', glow: false });
   });
 });
+
+describe('engine projectile converter selection', () => {
+  it('keeps ordinary PALETTE.PAL shells solid and respects an explicit animation converter or firing-house override', () => {
+    const f = fixture(),
+      cards: EffectInstance[] = [];
+    f.projectiles.update([bullet({ type: 'SHELL', palette: 'default' })], [], () => false, cards);
+    expect(cards[0]).toMatchObject({ palette: 'fx:palette', glow: false, alpha: 1 });
+    cards.length = 0;
+    f.projectiles.update([bullet({ type: 'SHELL', palette: 'anim' })], [], () => false, cards);
+    expect(cards[0]).toMatchObject({ palette: 'fx:anim', glow: true });
+    cards.length = 0;
+    f.projectiles.update(
+      [bullet({ type: 'SHELL', palette: 'anim', ownerPalette: true, owner: 4 })],
+      [],
+      () => false,
+      cards,
+    );
+    expect(cards[0]).toMatchObject({ palette: 'fx:anim', glow: true });
+    cards.length = 0;
+    f.projectiles.update(
+      [bullet({ type: 'SHELL', palette: 'default', ownerPalette: true, owner: 4 })],
+      [],
+      () => false,
+      cards,
+    );
+    expect(cards[0]).toMatchObject({ palette: 'unit:4', glow: false });
+  });
+});

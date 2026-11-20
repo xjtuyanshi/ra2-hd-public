@@ -25,6 +25,7 @@ import { float, lights, texture as textureNode, uniform, uv, vec2, vec4 } from '
 import { GLINT_CAPACITY, GlintLayer } from '../src/live/glintLayer';
 // @ts-expect-error r186 exposes this internal module without a matching @types/three declaration.
 import RenderObject from 'three/src/renderers/common/RenderObject.js';
+import { LineStrokes } from '../src/lineStrokes';
 import { InstancedQuad } from '../src/instancedQuad';
 import { SpriteLayer, type SpriteInstance } from '../src/ra2/sprites';
 import { spriteLookFor } from '../src/ra2/spriteLook';
@@ -1369,5 +1370,15 @@ describe('r186 vertex and uniform binding budget', () => {
     expect(assertLimits(quad).buffers.length).toBeLessThanOrEqual(2);
     [...objects, quad].forEach(dispose);
     nodes.dispose();
+  });
+});
+
+describe('painted line stroke shader budget', () => {
+  it('compiles endpoint/color/opacity attributes at full capacity and smaller uniform limits', () => {
+    const layer = new LineStrokes(uniform(new Vector3(1, 0, 0)), uniform(new Vector3(0, 1, 0)), 1 / 42, uniform(1));
+    layer.set([{ from: new Vector3(), to: new Vector3(2, 1, 3), color: [0.5, 0.5, 1], alpha: 0.5 }]);
+    assertLimits(layer.mesh);
+    assertLimits(layer.mesh, 16384);
+    layer.dispose();
   });
 });
