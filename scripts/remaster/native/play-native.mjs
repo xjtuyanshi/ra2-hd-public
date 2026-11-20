@@ -1348,6 +1348,8 @@ export async function runLauncher(arguments_, environment = process.env) {
       const gameStatus = JSON.parse(await readFile(statusPath, 'utf8'));
       normalClosure = gameStatus.running === false && gameStatus.exitCode === 0;
       if (!normalClosure) throw new Error('游戏异常退出。请查看本次启动记录中的 launcher.log 和 wine.log。');
+      // The game's own Quit ends the session: no Ctrl-C needed (the owner's window used to wait on him).
+      console.log('游戏已正常退出，本次启动器自动收尾，无需按 Ctrl-C。');
     }
   } finally {
     try {

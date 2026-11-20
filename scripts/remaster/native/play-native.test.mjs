@@ -1087,7 +1087,7 @@ test('film readiness accepts observed successful playback outside a modal and re
   assert.equal(nativeFilmReady({}, state), false);
 });
 
-for (const mode of ['default', 'stopFailure', 'owner', 'pageCrash'])
+for (const mode of ['default', 'stopFailure', 'owner', 'pageCrash', 'gameQuit'])
   test(
     `CLI lifecycle uses real Vite plus a synthetic authenticated agent; ${
       mode === 'stopFailure'
@@ -1096,13 +1096,16 @@ for (const mode of ['default', 'stopFailure', 'owner', 'pageCrash'])
           ? 'owner mode keeps tool output and the tokened address out of the terminal'
           : mode === 'pageCrash'
             ? 'a page server that dies mid-match is restarted on its port while the game keeps running'
-            : 'SIGINT restores only its DLL and frees both ports'
+            : mode === 'gameQuit'
+              ? "quitting from the game's own menu ends the launcher by itself, without Ctrl-C"
+              : 'SIGINT restores only its DLL and frees both ports'
     }`,
     { timeout: 45000 },
     async (t) => {
       const stopFailure = mode === 'stopFailure';
       const pageCrash = mode === 'pageCrash';
-      const owner = mode === 'owner' || pageCrash;
+      const gameQuit = mode === 'gameQuit';
+      const owner = mode === 'owner' || pageCrash || gameQuit;
       const { dir, target } = await fixture(t);
       const prefix = join(dir, 'prefix');
       await mkdir(prefix);
@@ -1162,9 +1165,12 @@ if (args[0] === 'winepath.exe') {
   });
   await writeFile(status, JSON.stringify({pid:123456, handshake:true, running:true}));
   const timer = setInterval(async () => {
-    try { await access(stop); } catch { return; }
+    try { await access(stop); } catch {
+      try { await access(${JSON.stringify(join(dir, 'quit-now'))}); } catch { return; }
+    }
     clearInterval(timer);
     await writeFile(status, JSON.stringify({pid:123456, handshake:true, running:false, exitCode:0}));
+    for (const client of server.clients) client.terminate();
     server.close(() => process.exit(0));
   }, 50);
 }
@@ -1349,7 +1355,15 @@ if (args[0] === 'winepath.exe') {
         assert.equal(terminal.headers.get('X-Native-Session-Wait'), 'terminal');
       }
       if (stopFailure) await symlink(join(dir, 'missing-stop-parent', 'stop'), join(runPath, 'stop'));
-      child.kill('SIGINT');
+      // The player quits from the game menu: the game process ends by itself and nobody presses Ctrl-C.
+      if (gameQuit) {
+        const quitAt = Date.now();
+        await writeFile(join(dir, 'quit-now'), '');
+        await Promise.race([exit, delay(15000)]);
+        assert.equal(exited, true, output);
+        assert.ok(Date.now() - quitAt < 15000);
+        assert.match(output, /游戏已正常退出，本次启动器自动收尾，无需按 Ctrl-C。/);
+      } else child.kill('SIGINT');
       await nativeClosed;
       assert.equal(await exit, 0, output);
       assert.deepEqual(await terminal.json(), { state: 'closed' });

@@ -125,10 +125,15 @@ Validate the whole active screen signature, all visible controls, required text/
 Unknown screen/control, missing theme/art/text, unverified custom metadata or incomplete enumeration hides the whole layer.
 A matching generation is mandatory even for an otherwise recognized screen; zero/absent/mismatch always shows the whole original.
 Never cover only understood buttons while an unknown popup or list remains underneath.
-Activating pointer releases, Escape, focused-button Space and default-button Enter hide the layer immediately.
+Activating pointer releases, Escape, focused-button Space and default-button Enter withdraw the verified snapshot at once.
 A changed complete dialog tree may restore it on the next poll; an unchanged tree requires two consecutive
 fresh snapshots, allowing no-op buttons to recover while rejecting the first responsive pre-swap tree.
-This input stabilization is supplementary: the shared capture generation remains the authority for every displayed picture.
+This input stabilization is supplementary: the shared capture generation remains the authority for every verified picture.
+While a menu is unverified (an activation, a native redraw that advanced the generation, a query reporting no or an
+incomplete menu), the last verified picture of the same frame size stands in for at most `MENU_HOLD_MS` (750 ms,
+`src/ui/pages/game/hdMenuHold.ts`); a newly verified dialog replaces it directly, battle or a disabled view clears it,
+and a menu that stays unverified longer shows the whole original. Without the hold every Skirmish Setup interaction
+flipped to the original picture for 8-24 frames (2026-11-20, 20 real-rate interactions: 313 original frames before, 0 after).
 Preserve existing HD/original switching; no overlay may survive after its dialog closes or session stops.
 Compare original and HD at 1:1 in the owner's wide fullscreen frame at DPR 1.5; record the actual display and viewport.
 Inspect every button/state and highest-risk child route, including real list-end scrolling and checkbox toggles.

@@ -17,6 +17,7 @@ import {
 } from '../../packages/hd-renderer/src/ui/uiAssets';
 import { startHdUi } from '../../src/ui/pages/game/hdUi';
 import * as uiAssetsModule from '../../packages/hd-renderer/src/ui/uiAssets';
+import { MENU_HOLD_MS } from '../../src/ui/pages/game/hdMenuHold';
 import { MENU_SNAPSHOT_RETAIN_MS, startHdMenus } from '../../src/ui/pages/game/hdMenus';
 import { menuSliderParts, menuSliderPlateFactor, menuSliderPlatePixels } from '../../src/ui/pages/game/hdMenuSlider';
 import type { VmFrameRenderer } from '../../src/ui/pages/game/vmFrameRenderer';
@@ -340,10 +341,11 @@ describe('HD menu atomic fallback', () => {
     expect(menuDrawing.calls.some(({ name }) => name === 'fillRect')).toBe(false);
     pictureGeneration = 8;
     picturePresented!();
-    // A new picture can arrive without a click or a different HWND tree.
-    expect(canvas.style.display).toBe('none');
+    // A new picture can arrive without a click or a different HWND tree: the verified picture holds (hdMenuHold.ts)
+    // instead of flipping to the original, until the next poll verifies the new picture or the hold runs out.
     paint();
-    expect(canvas.dataset.fallback).toBe('picture-generation');
+    expect(canvas.style.display).toBe('block');
+    expect(canvas.dataset.held).toBe('picture-generation');
     pictureGeneration = 7;
     picturePresented!();
     paint();
@@ -393,6 +395,11 @@ describe('HD menu atomic fallback', () => {
     polls.shift()!();
     await settle();
     paint();
+    // A reported absence holds the last verified picture briefly (the query reports none while controls redraw) and
+    // shows the original picture once it outlasts the hold.
+    now += MENU_HOLD_MS + 1;
+    picturePresented!();
+    paint();
     expect(canvas.style.display).toBe('none');
     polls.shift()!();
     await settle();
@@ -413,27 +420,40 @@ describe('HD menu atomic fallback', () => {
     polls.shift()!();
     screen.dispatchEvent(new MenuPointerEvent('pointerdown', 650, 110, 1));
     screen.dispatchEvent(new MenuPointerEvent('pointerup', 650, 110, 0));
-    expect(canvas.style.display).toBe('none');
+    // An activation withholds the snapshot until the dialog is observed again; meanwhile the clicked dialog's
+    // verified picture holds (no flip to the original picture, hdMenuHold.ts).
+    paint();
+    expect(canvas.style.display).toBe('block');
+    expect(canvas.dataset.held).toBe('input-transition');
     resolveOld(snapshot());
     await settle();
     paint();
-    expect(canvas.style.display).toBe('none');
+    expect(canvas.dataset.held).toBe('input-transition');
     polls.shift()!();
     await settle();
     paint();
-    // An ACK only consumes the click: a responsive old dialog can remain
-    // available for the first post-click poll while its swap is posted.
-    expect(canvas.style.display).toBe('none');
+    // An ACK only consumes the click: the unchanged dialog is restored from the second fresh post-click snapshot.
+    expect(canvas.style.display).toBe('block');
+    expect(canvas.dataset.held).toBe('input-transition');
     polls.shift()!();
     await settle();
     paint();
     expect(canvas.style.display).toBe('block');
+    expect(canvas.dataset.held).toBeUndefined();
     windowEvents.dispatchEvent(new MenuKeyboardEvent('Escape'));
-    expect(canvas.style.display).toBe('none');
+    paint();
+    expect(canvas.dataset.held).toBe('input-transition');
+    // A dialog that stays unverified past the hold shows the original picture.
+    getMenuSnapshot.mockResolvedValue({ ...snapshot(), complete: false });
+    now += MENU_HOLD_MS + 1;
     polls.shift()!();
     await settle();
     paint();
     expect(canvas.style.display).toBe('none');
+    getMenuSnapshot.mockResolvedValue(snapshot());
+    polls.shift()!();
+    await settle();
+    paint();
     polls.shift()!();
     await settle();
     paint();
@@ -445,11 +465,8 @@ describe('HD menu atomic fallback', () => {
     await settle();
     paint();
     windowEvents.dispatchEvent(new MenuKeyboardEvent('Enter'));
-    expect(canvas.style.display).toBe('none');
-    polls.shift()!();
-    await settle();
     paint();
-    expect(canvas.style.display).toBe('none');
+    expect(canvas.dataset.held).toBe('input-transition');
     const newDialog = snapshot();
     newDialog.dialogHwnd = 10;
     newDialog.controls[0]!.hwnd = 10;
@@ -460,7 +477,9 @@ describe('HD menu atomic fallback', () => {
     polls.shift()!();
     await settle();
     paint();
+    // A different dialog replaces the held picture directly.
     expect(canvas.style.display).toBe('block');
+    expect(canvas.dataset.held).toBeUndefined();
     menus!.dispose();
     expect(unsubscribePicture).toHaveBeenCalledOnce();
   });

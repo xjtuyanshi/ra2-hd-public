@@ -173,7 +173,8 @@ match anyway, the launcher restarts it on the same port, token and environment (
 times per session, appending to `page.log`) and keeps the game running; with the WebSocket off, Vite's page client
 cannot reload the running match when the server returns. The terminal observer established before the restart is
 lost, so a later normal quit reads as a lost connection on that page. When the restarts are exhausted, the terminal
-says that the match continues in Chrome and waits for Ctrl-C or the game's own exit.
+says that the match continues in Chrome and waits for Ctrl-C or the game's own exit. When the game exits by itself
+(quitting from its menu), the launcher restores the DLL and ends without waiting for Ctrl-C.
 
 Ordinary development servers keep the watcher but never enter `.tmp*` scratch folders or Wine prefixes
 (`dosdevices`, `drive_c`), wherever they appear (`WATCH_IGNORED_PATTERNS` in `vite.config.ts`). A prefix links

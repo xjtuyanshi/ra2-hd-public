@@ -23,6 +23,7 @@ import {
   type CoverageGlyphTarget,
 } from '../../../graphics/text/coverageGlyphFit';
 import { drawMenuSlider, menuSliderParts } from './hdMenuSlider';
+import { MenuHold } from './hdMenuHold';
 
 interface ButtonArt {
   normal: string;
@@ -484,6 +485,12 @@ export async function startHdMenus(
     let localPointer: { x: number; y: number } | null = null;
     let down = false;
     let pressedControl: number | null = null;
+    // The last verified picture stands in through native redraws and activations (hdMenuHold.ts).
+    const hold = new MenuHold<MenuSnapshot>();
+    let holdTimer: ReturnType<typeof setTimeout> | undefined;
+    // Label of the current hold for diagnostics (canvas.dataset.held); every unverified moment holds at most MENU_HOLD_MS.
+    // The native query also reports no menu or an incomplete one for a few polls while controls redraw, so those hold too.
+    let holdable: 'input-transition' | null = null;
     const hide = (reason: string) => {
       canvas.style.display = 'none';
       canvas.dataset.fallback = reason;
@@ -492,7 +499,8 @@ export async function startHdMenus(
     };
     const render = () => {
       request = null;
-      if (disposed || !enabled || !snapshot) {
+      if (disposed || !enabled || host.battleActive?.()) {
+        hold.clear();
         hide('inactive');
         return;
       }
@@ -501,20 +509,33 @@ export async function startHdMenus(
         return;
       }
       const size = host.frameSize();
-      if (!size || size.width !== snapshot.width || size.height !== snapshot.height) {
-        hide('picture-size');
+      const now = performance.now();
+      const reason = !snapshot
+        ? (holdable ?? 'no-snapshot')
+        : !size || size.width !== snapshot.width || size.height !== snapshot.height
+          ? 'picture-size'
+          : !snapshot.generation || snapshot.generation !== host.pictureGeneration?.()
+            ? 'picture-generation'
+            : null;
+      if (reason !== null && reason !== 'picture-size') hold.begin(now);
+      const standIn =
+        reason !== null && reason !== 'picture-size' && size ? hold.standIn(now, size.width, size.height) : null;
+      const view = reason === null ? snapshot! : standIn;
+      if (!view || !size) {
+        hide(reason ?? 'inactive');
         return;
       }
-      if (!snapshot.generation || snapshot.generation !== host.pictureGeneration?.()) {
-        hide('picture-generation');
-        return;
+      if (standIn) {
+        // Re-check when the hold runs out, even if no frame or poll arrives meanwhile.
+        clearTimeout(holdTimer);
+        holdTimer = setTimeout(schedule, (hold.remaining(now) ?? 0) + 5);
       }
-      const screen = identifyYrHdMenu(snapshot);
+      const screen = identifyYrHdMenu(view);
       if (!screen) {
         hide('unknown-dialog');
         return;
       }
-      const controls = snapshot.controls.filter((control) => control.visible && control.hwnd !== snapshot!.dialogHwnd);
+      const controls = view.controls.filter((control) => control.visible && control.hwnd !== view.dialogHwnd);
       if (
         art.controlSkin === 'vector-v1' &&
         controls.some(
@@ -614,9 +635,7 @@ export async function startHdMenus(
         }
       }
       const pointer =
-        (document.pointerLockElement === host.screen ? host.pointerPosition?.() : null) ??
-        localPointer ??
-        snapshot.pointer;
+        (document.pointerLockElement === host.screen ? host.pointerPosition?.() : null) ?? localPointer ?? view.pointer;
       controls.forEach((control, index) => {
         const text = texts[index]!;
         const r = control.rect;
@@ -809,7 +828,13 @@ export async function startHdMenus(
       }
       canvas.style.display = 'block';
       canvas.dataset.screen = screen;
-      canvas.dataset.generation = String(snapshot.generation);
+      canvas.dataset.generation = String(view.generation);
+      if (standIn) canvas.dataset.held = reason ?? '';
+      else {
+        hold.shown(view);
+        holdable = null;
+        delete canvas.dataset.held;
+      }
       delete canvas.dataset.fallback;
     };
     const schedule = () => {
@@ -818,7 +843,7 @@ export async function startHdMenus(
     // The native picture can change without input or a dialog-root change.
     // Invalidate before the browser paints that picture, not at the next poll.
     const unsubscribeFrame = host.onFramePresented?.(() => {
-      if (!snapshot || snapshot.generation !== host.pictureGeneration?.()) hide('picture-generation');
+      // A changed native picture is checked by render(): the verified picture holds until the next poll verifies it.
       schedule();
     });
     const dialogTree = (value: MenuSnapshot) =>
@@ -876,7 +901,7 @@ export async function startHdMenus(
         if (!disposed && revision === inputRevision) {
           snapshot = null;
           transitionCandidate = null;
-          hide('snapshot-unavailable');
+          schedule();
         }
       }
       if (!disposed) timer = window.setTimeout(poll, snapshot || transitionTree !== null ? 80 : 250);
@@ -951,7 +976,9 @@ export async function startHdMenus(
       transitionTree = snapshot ? dialogTree(snapshot) : transitionTree;
       transitionCandidate = null;
       snapshot = null;
-      hide('input-transition');
+      // The activated dialog's picture holds until the swapped (or unchanged) dialog is observed.
+      holdable = 'input-transition';
+      schedule();
     };
     const resize = new ResizeObserver(schedule);
     resize.observe(host.screen);
@@ -970,6 +997,7 @@ export async function startHdMenus(
         unsubscribeFrame?.();
         abort.abort();
         clearTimeout(timer);
+        clearTimeout(holdTimer);
         if (request !== null) cancelAnimationFrame(request);
         resize.disconnect();
         host.screen.removeEventListener('pointermove', pointer);
