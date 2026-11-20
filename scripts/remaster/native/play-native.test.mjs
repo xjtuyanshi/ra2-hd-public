@@ -1087,19 +1087,22 @@ test('film readiness accepts observed successful playback outside a modal and re
   assert.equal(nativeFilmReady({}, state), false);
 });
 
-for (const mode of ['default', 'stopFailure', 'owner'])
+for (const mode of ['default', 'stopFailure', 'owner', 'pageCrash'])
   test(
     `CLI lifecycle uses real Vite plus a synthetic authenticated agent; ${
       mode === 'stopFailure'
         ? 'failed stop-file delivery still restores its DLL and frees both ports'
         : mode === 'owner'
           ? 'owner mode keeps tool output and the tokened address out of the terminal'
-          : 'SIGINT restores only its DLL and frees both ports'
+          : mode === 'pageCrash'
+            ? 'a page server that dies mid-match is restarted on its port while the game keeps running'
+            : 'SIGINT restores only its DLL and frees both ports'
     }`,
     { timeout: 45000 },
     async (t) => {
       const stopFailure = mode === 'stopFailure';
-      const owner = mode === 'owner';
+      const pageCrash = mode === 'pageCrash';
+      const owner = mode === 'owner' || pageCrash;
       const { dir, target } = await fixture(t);
       const prefix = join(dir, 'prefix');
       await mkdir(prefix);
@@ -1309,7 +1312,7 @@ if (args[0] === 'winepath.exe') {
       assert.equal((await fetch(`${statusUrl}?flush=terminal`, { method: 'POST' })).status, 404);
       // Establish headers before native attachment; intentionally do not consume
       // the terminal body until the launcher and both servers have exited.
-      const terminal = await fetch(`${statusUrl}?wait=terminal`, statusOptions);
+      let terminal = await fetch(`${statusUrl}?wait=terminal`, statusOptions);
       assert.equal(terminal.headers.get('X-Native-Session-Wait'), 'terminal');
       const abandoned = new AbortController();
       await fetch(`${statusUrl}?wait=terminal`, { ...statusOptions, signal: abandoned.signal });
@@ -1318,6 +1321,33 @@ if (args[0] === 'winepath.exe') {
       t.after(() => agent.close());
       const nativeClosed = new Promise((resolve) => agent.once('closed', resolve));
       await agent.connect();
+      if (pageCrash) {
+        // The 2026-11-19 failure: the page server ran out of heap 14 minutes into a match and the launcher then
+        // closed a game that was still running. Kill the real Vite process the way V8's heap limit does.
+        let agentClosed = false;
+        agent.once('closed', () => {
+          agentClosed = true;
+        });
+        const { execFileSync } = await import('node:child_process');
+        const listeners = execFileSync('lsof', ['-nP', `-iTCP:${url.port}`, '-sTCP:LISTEN', '-t'], { encoding: 'utf8' })
+          .trim()
+          .split('\n')
+          .map(Number);
+        assert.ok(listeners.length > 0);
+        for (const pid of listeners) process.kill(pid, 'SIGKILL');
+        const recovered = Date.now() + 30000;
+        while (!output.includes('游戏页面服务已恢复') && !exited && Date.now() < recovered) await delay(100);
+        assert.match(output, /游戏页面服务意外停止，正在原端口重新启动（第 1 次）；游戏和 Chrome 里的对局继续运行。/);
+        assert.match(output, /游戏页面服务已恢复，对局未中断。/);
+        assert.equal(exited, false, output);
+        assert.equal(agentClosed, false);
+        assert.equal(JSON.parse(await readFile(join(runPath, 'status.json'), 'utf8')).running, true);
+        await assert.rejects(terminal.json());
+        assert.deepEqual(await (await fetch(statusUrl, statusOptions)).json(), { state: 'running' });
+        assert.match(await readFile(join(runPath, 'launcher-output.log'), 'utf8'), /Page server exited .*; restart 1/);
+        terminal = await fetch(`${statusUrl}?wait=terminal`, statusOptions);
+        assert.equal(terminal.headers.get('X-Native-Session-Wait'), 'terminal');
+      }
       if (stopFailure) await symlink(join(dir, 'missing-stop-parent', 'stop'), join(runPath, 'stop'));
       child.kill('SIGINT');
       await nativeClosed;

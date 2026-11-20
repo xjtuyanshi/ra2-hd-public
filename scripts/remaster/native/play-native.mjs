@@ -37,6 +37,8 @@ import {
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const packageDirectory = join(repository, 'packages/native-host');
+// Page-server restarts allowed in one session before the launcher stops trying (the match keeps running either way).
+export const PAGE_SERVER_RESTARTS = 5;
 const help = `Usage: scripts/remaster/native/play-native.sh [--open] [--fullscreen] [--size WxH] [--view classic|moderate|wide] [--hd-marks] [--hd-option key=value]... [--owner]
 
 Required environment:
@@ -1036,34 +1038,47 @@ export async function runLauncher(arguments_, environment = process.env) {
     await mkdir(gameRoot);
     await symlink(gameDirectory, join(gameRoot, 'ra2'), 'dir');
     const { open } = await import('node:fs/promises');
-    const pageLog = await open(join(runDirectory, 'page.log'), 'wx', 0o600);
-    try {
-      page = start(process.execPath, [vite, '--host', '127.0.0.1', '--port', String(ports.page), '--strictPort'], {
-        env: {
-          ...wine.environment,
-          RA2_DEV_HTTP: '1',
-          RA2_GAME_ROOT: gameRoot,
-          RA2_PERF_LOG: feelLogPath,
-          RA2_NATIVE_SESSION_STATUS: sessionStatusPath,
-          RA2_NATIVE_LAUNCH_STATUS: statusPath,
-          RA2_NATIVE_SESSION_TOKEN: token,
-          RA2_NATIVE_VIEWPORT_STATUS: requestedSize ? '' : viewportStatusPath,
-        },
-        stdio: ['ignore', pageLog.fd, pageLog.fd],
-      });
-    } finally {
-      await pageLog.close();
-    }
-    const startupDeadline = Date.now() + 30000;
-    for (;;) {
-      if (stopping || page.exited) throw new Error('游戏页面在启动时退出。请查看本次记录中的 page.log。');
+    const pageEnvironment = {
+      ...wine.environment,
+      RA2_DEV_HTTP: '1',
+      // No source watcher and no Vite WebSocket (vite.config.ts): the server's memory stays flat however long the
+      // match runs, and a restarted server cannot make Vite's page client reload the running match.
+      RA2_PLAY_SERVER: '1',
+      RA2_GAME_ROOT: gameRoot,
+      RA2_PERF_LOG: feelLogPath,
+      RA2_NATIVE_SESSION_STATUS: sessionStatusPath,
+      RA2_NATIVE_LAUNCH_STATUS: statusPath,
+      RA2_NATIVE_SESSION_TOKEN: token,
+      RA2_NATIVE_VIEWPORT_STATUS: requestedSize ? '' : viewportStatusPath,
+    };
+    /** Start the page server on this session's port; true once it answers, false if it exits or stays silent. */
+    async function startPage(logFlags) {
+      const pageLog = await open(join(runDirectory, 'page.log'), logFlags, 0o600);
       try {
-        const response = await fetch(origin, { signal: AbortSignal.timeout(1000) });
-        if (response.ok) break;
-      } catch {}
-      if (Date.now() >= startupDeadline) throw new Error('游戏页面未能在 30 秒内启动。请查看本次记录中的 page.log。');
-      await delay(100);
+        page = start(process.execPath, [vite, '--host', '127.0.0.1', '--port', String(ports.page), '--strictPort'], {
+          env: pageEnvironment,
+          stdio: ['ignore', pageLog.fd, pageLog.fd],
+        });
+      } finally {
+        await pageLog.close();
+      }
+      const deadline = Date.now() + 30000;
+      for (;;) {
+        if (stopping || page.exited) return false;
+        try {
+          const response = await fetch(origin, { signal: AbortSignal.timeout(1000) });
+          if (response.ok) return true;
+        } catch {}
+        if (Date.now() >= deadline) return false;
+        await delay(100);
+      }
     }
+    if (!(await startPage('wx')))
+      throw new Error(
+        stopping || page.exited
+          ? '游戏页面在启动时退出。请查看本次记录中的 page.log。'
+          : '游戏页面未能在 30 秒内启动。请查看本次记录中的 page.log。',
+      );
     terminalEndpoint = new URL('/__native/session?flush=terminal', origin);
     const url = new URL(origin);
     url.search = new URLSearchParams({
@@ -1221,8 +1236,8 @@ export async function runLauncher(arguments_, environment = process.env) {
     }
     await launchOwnedGame();
     if (requestedSize) await announcePage('请在 Chrome 打开上面的游戏网址。保留本窗口；按 Ctrl-C 可退出本次游戏。');
-    async function waitForViewportRestart(current) {
-      while (!stopping && !current.exited && !page.exited) {
+    async function waitForViewportRestart(current, currentPage) {
+      while (!stopping && !current.exited && !currentPage.exited) {
         if (!requestedSize) {
           const state = JSON.parse(await readFile(viewportStatusPath, 'utf8'));
           if (state.restarting === true && state.ready === false && state.viewport) return state.viewport;
@@ -1271,15 +1286,46 @@ export async function runLauncher(arguments_, environment = process.env) {
           if (error.code !== 'ENOENT') throw error;
         });
     }
+    // The page holds its own connection to the game's agent; only its later page loads, HD art fetches and session
+    // records need this server. If the server dies mid-match, restart it on the same port and token instead of
+    // ending a match that is still running in Chrome.
+    let pageRestarts = 0;
+    let pageLost = false;
+    async function restartPage() {
+      while (pageRestarts < PAGE_SERVER_RESTARTS && !stopping && !launcher.exited) {
+        detail(
+          `Page server exited (code ${page.code}, ${page.error?.message ?? 'no spawn error'}); restart ${pageRestarts + 1}`,
+        );
+        kill(page, 'SIGKILL');
+        await Promise.race([page.closedDone, delay(2000, undefined, { ref: false })]);
+        pageRestarts++;
+        console.log(
+          `游戏页面服务意外停止，正在原端口重新启动（第 ${pageRestarts} 次）；游戏和 Chrome 里的对局继续运行。`,
+        );
+        if (await startPage('a')) {
+          console.log('游戏页面服务已恢复，对局未中断。');
+          return true;
+        }
+      }
+      if (!stopping && !launcher.exited)
+        console.log(
+          '游戏页面服务无法恢复：对局仍在 Chrome 窗口中继续，但新的高清贴图和记录可能无法载入。打完后在本窗口按 Ctrl-C 结束。',
+        );
+      return false;
+    }
     let resizeCount = 0;
     for (;;) {
       const nextViewport = await Promise.race([
         launcher.done.then(() => null),
-        page.done.then(() => null),
         stopRequested.then(() => null),
-        waitForViewportRestart(launcher),
+        ...(pageLost ? [] : [page.done.then(() => null), waitForViewportRestart(launcher, page)]),
       ]);
-      if (!nextViewport || stopping || page.exited || launcher.exited) break;
+      if (stopping || launcher.exited) break;
+      if (!pageLost && page.exited) {
+        pageLost = !(await restartPage());
+        continue;
+      }
+      if (!nextViewport) break;
       const nextResolution = await resolutionForViewport(nextViewport);
       await publishSessionState('restarting');
       console.log('窗口大小或视野改变了，正在重新打开菜单，约 20 秒……');
@@ -1295,7 +1341,6 @@ export async function runLauncher(arguments_, environment = process.env) {
       await publishSessionState('running');
       console.log(`菜单已按新的画面重新打开：${resolution.width}×${resolution.height}。`);
     }
-    if (!stopping && page.exited) throw new Error('游戏页面已停止，正在关闭本次游戏。');
     if (!stopping && launcher.error) throw launcher.error;
     if (!stopping && launcher.code !== 0)
       throw new Error(`游戏启动器异常退出，退出码 ${launcher.code}。请查看本次启动记录。`);

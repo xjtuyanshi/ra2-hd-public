@@ -139,6 +139,20 @@ bash packages/native-host/build.sh
 
 The C tests cover the skipped Bink copies before a handle's first decode, deadline backoff, complete-image cadence, membership/removals, ACK generations, page equality, read caching and exact protected reads. The native build needs the configured MinGW tools and vendored sources. Cadence tests model a fast consumer at 16 ms boundaries and verify immediate reset/revision/rewind eligibility, clock rounding and reconnect cleanup. They do not establish live logic FPS, HD smoothness or original-executable behavior. Measure same-scene HD/original windows at slider 5 after minute 10 separately.
 
+## Native launcher page-server regressions
+
+`pnpm run check` includes `tests/basic/devServerWatch.test.ts`: a real Vite dev server built from `vite.config.ts`
+must not enter `.tmp*` scratch folders or Wine-prefix `dosdevices`/`drive_c` links (an ordinary source link stays
+watched, so the check is not vacuous), and `RA2_PLAY_SERVER=1` must start with no watcher and no WebSocket. The
+launcher lifecycle runs separately, with real Vite and a synthetic authenticated agent; its `pageCrash` case kills the
+page server mid-session and requires a same-port restart while the game, its agent socket and status stay running:
+
+```bash
+node --test --test-name-pattern="CLI lifecycle" scripts/remaster/native/play-native.test.mjs
+```
+
+These do not establish heap behavior over a real match; that needs a sampled real skirmish.
+
 ## Save and cold-load regression
 
 `pnpm run check` runs the asset-free OLE callback, storage metadata, asynchronous file-open, time conversion, and window-order regressions: `tests/basic/vm/olePersistence.e2e.test.ts`, `tests/basic/shimOleStorage.test.ts`, `tests/basic/vmCore.test.ts`, `tests/basic/shimFile.test.ts`, `tests/basic/shimWindowZOrder.test.ts`, and `tests/basic/shimScrollbarOcclusion.test.ts`. These do not replace the real RA2/YR save/load regressions:

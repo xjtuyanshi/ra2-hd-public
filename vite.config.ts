@@ -318,6 +318,22 @@ const HD_CURSOR_DIR = (() => {
 })();
 const HD_CACHE_TYPES: Record<string, string> = { '.json': 'application/json', '.png': 'image/png' };
 
+/**
+ * Directories the source watcher must never enter, wherever they appear under the root. Scratch folders (`.tmp*`,
+ * gitignored) and Wine prefixes are never imported, and a prefix links `dosdevices/z:` to the filesystem root and
+ * `drive_c/users/<name>/*` to the real home folders. chokidar follows those links and keeps every directory it reaches
+ * in memory: a job's `.tmp-sync2/wine-prefix` inside a play checkout grew the page server by about 4.7 MB/s until V8's
+ * heap limit stopped it 14 minutes into a match, and the launcher then closed the game (2026-11-19 crash1 report).
+ */
+export const WATCH_IGNORED_PATTERNS = ['**/.tmp*/**', '**/dosdevices/**', '**/drive_c/**'];
+
+/**
+ * RA2_PLAY_SERVER=1 (the native play launcher) serves a running match: no file watcher and no Vite WebSocket. A play
+ * page never hot-updates (hmr is off for every page), and Vite's client reloads the page when its WebSocket comes back
+ * after a server restart, which would interrupt the match the launcher just kept alive.
+ */
+const PLAY_SERVER = process.env.RA2_PLAY_SERVER === '1';
+
 /** Serve the private cache and optional cursor layer, preserving game-owned filename casing. */
 export function serveHdCache(req: IncomingMessage, res: ServerResponse): void {
   res.setHeader('Cache-Control', 'no-store');
@@ -545,15 +561,19 @@ export default defineConfig({
     strictPort: true,
     // These files are served on demand, never imported modules. Ignore each root and its descendants
     // so resource links, archived checkouts and growing launch logs cannot expand the source watcher.
-    watch: {
-      ignored: [
-        ...['gameres', 'game', '.worktrees', 'packages/native-host/build'].map((directory) =>
-          resolve(repositoryDirectory, directory),
-        ),
-        GAME_DIR,
-        HD_CACHE_DIR,
-      ],
-    },
+    watch: PLAY_SERVER
+      ? null
+      : {
+          ignored: [
+            ...['gameres', 'game', '.worktrees', 'packages/native-host/build'].map((directory) =>
+              resolve(repositoryDirectory, directory),
+            ),
+            GAME_DIR,
+            HD_CACHE_DIR,
+            ...WATCH_IGNORED_PATTERNS,
+          ],
+        },
+    ...(PLAY_SERVER ? { ws: false as const } : {}),
     // VMs and long regressions are stateful; code changes must not reload pages or destroy VMs under test.
     hmr: false,
     // Disable caching in development to prevent stale modules during hot updates/hard reloads (previously mixed old and new map.ts code).
