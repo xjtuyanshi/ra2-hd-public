@@ -1,4 +1,4 @@
-import { Mesh, type BufferGeometry, type Group, type Vector3 } from 'three/webgpu';
+import { Mesh, type BufferGeometry, type EventDispatcher, type Group, type Object3D, type Vector3 } from 'three/webgpu';
 import type { VoxelModel } from '../../../ra2-assets/src/manifest';
 import { localLightLift } from '../atmosphere';
 import type { HdRenderer } from '../HdRenderer';
@@ -508,10 +508,32 @@ export class VoxelUnits {
   /** Take a unit out of the scene (geometry stays cached for the next instance of its type). */
   dispose(unit: VoxelUnit): void {
     this.setCaptureCode(unit, NOT_CAPTURED_CODE);
-    for (const waiting of this.pending.values()) waiting.delete(unit);
-    for (const sets of this.smoothSets.values()) for (const record of sets.values()) record.units.delete(unit);
+    // Match by root: build() registered its own instance, while callers (LiveView's Visual) pass a copy that only
+    // shares the root and turret. Deleting by identity left every unit ever built, with its meshes and shadow twins,
+    // in these sets for the rest of the session (2026-11-20 crash1 report).
+    const root = unit.root;
+    for (const waiting of this.pending.values())
+      for (const entry of waiting) if (entry.root === root) waiting.delete(entry);
+    for (const sets of this.smoothSets.values())
+      for (const record of sets.values())
+        for (const entry of record.units) if (entry.root === root) record.units.delete(entry);
     for (const standIn of this.standIns.values()) standIn.units.delete(unit.root);
     if (unit.root instanceof VoxelRoot) unit.root.disposeOpacityMaterials();
     unit.root.removeFromParent();
+    releaseRenderObjects(unit.root);
   }
+}
+
+/**
+ * three's WebGPU renderer keeps one RenderObject per drawn (object, material, pass) and frees it only on a 'dispose'
+ * event from that object, its material or its geometry. A voxel unit's geometries and materials are shared and cached
+ * for the next unit of its type, so removing a unit from the scene alone left its RenderObjects, and through them its
+ * body, turret and every shadow/water/contact twin, reachable for the rest of the session: about 2.3 MB/min of page
+ * heap and 800 detached VoxelShadowMesh per two minutes in an 8-player match (2026-11-20 crash1 report). The object's
+ * own event releases just those RenderObjects; shared geometry and materials stay cached.
+ */
+export function releaseRenderObjects(root: Object3D): void {
+  root.traverse((object) =>
+    (object as unknown as EventDispatcher<{ dispose: object }>).dispatchEvent({ type: 'dispose' }),
+  );
 }
