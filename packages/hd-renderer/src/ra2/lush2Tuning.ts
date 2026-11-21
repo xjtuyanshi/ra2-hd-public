@@ -1,7 +1,12 @@
 import type { HdRenderer } from '../HdRenderer';
 import type { AliveOptions } from '../livingWorld';
 import { mountTuningPanel } from '../ui/tuningPanel';
-import { applyLush2, lush2Defaults, LUSH2_SCHEMA } from './lush2Tone';
+import { applyLush2, lush2Defaults, LUSH2_SCHEMA, type Lush2MappingOptions, type Lush2Values } from './lush2Tone';
+
+export interface Lush2TuningMood {
+  recommended?: Lush2Values;
+  mapping?: Lush2MappingOptions;
+}
 
 /** A bridge/bench owns this controller; current means exactly no tone, with the entry's original alive options. */
 export function mountLush2Tuning(
@@ -11,11 +16,13 @@ export function mountLush2Tuning(
   currentAlive: AliveOptions,
   returnFocus?: () => void,
   textEntryActive?: () => boolean,
+  mood?: Lush2TuningMood,
 ) {
-  let values = lush2Defaults(theater);
+  const recommended = mood?.recommended ? { ...mood.recommended } : lush2Defaults(theater);
+  let values = { ...recommended };
   let enabled = true;
   const apply = () => {
-    if (enabled) hd.setAlive(applyLush2(hd.settings, theater, values));
+    if (enabled) hd.setAlive(applyLush2(hd.settings, theater, values, mood?.mapping));
     else {
       hd.settings.groundTone = null;
       hd.settings.tone = null;
@@ -28,7 +35,7 @@ export function mountLush2Tuning(
     returnFocus,
     textEntryActive,
     schema: LUSH2_SCHEMA,
-    recommended: lush2Defaults(theater),
+    recommended,
     storageKey: `hd-lush2-v7:${theater}`,
     get: () => ({ ...values }),
     set: (next) => {

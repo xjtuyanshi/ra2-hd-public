@@ -171,12 +171,17 @@ export const LUSH2_SHORE = Object.freeze({ width: 1.6, noiseScale: 0.8, noiseAmp
 // smoothstep^-1(0.9) - smoothstep^-1(0.1), with a representative unit-gradient projection.
 // Irregular noise has varying local slopes; this is a nominal normal-to-edge width, not a universal width.
 const penumbraSpan = (softness: number) => ((softness / 0.7) * 2.25 * Math.SQRT1_2) / 0.6083997886818166;
+export interface Lush2MappingOptions {
+  snowWhite?: number;
+  neutralGradeLuma?: number;
+}
 export function lush2Defaults(theater: string | undefined): Lush2Values {
   return { ...LUSH2_DEFAULTS[theater && Object.hasOwn(LUSH2_DEFAULTS, theater) ? (theater as Theater) : 'temperate'] };
 }
 export function lush2Mapping(
   values: Lush2Values,
   theater: string | undefined,
+  options?: Lush2MappingOptions,
 ): { tone: CloudToneParams; alive: AliveOptions } {
   const snow = theater === 'snow';
   return {
@@ -203,8 +208,8 @@ export function lush2Mapping(
       bounce: 0.08,
       bounceHeight: 0.75,
       cloudTintShare: snow ? 0 : 0.1,
-      snowWhite: snow ? 1 : 0.75,
-      neutralGradeLuma: 0.8,
+      snowWhite: options?.snowWhite ?? (snow ? 1 : 0.75),
+      neutralGradeLuma: options?.neutralGradeLuma ?? 0.8,
       neutralGradeTint: [1, 1, 1],
       snowGate: snow ? [0.4, 0.7, 0.38, 0.5] : [0.42, 0.45, 0.3, 0.35],
       bareDepth: 1,
@@ -312,8 +317,9 @@ export function applyLush2(
   settings: HdSettings,
   theater: string | undefined,
   values = lush2Defaults(theater),
+  options?: Lush2MappingOptions,
 ): AliveOptions {
-  const mapped = lush2Mapping(values, theater);
+  const mapped = lush2Mapping(values, theater, options);
   settings.groundTone = null;
   settings.tone = null;
   settings.cloudTone = mapped.tone;

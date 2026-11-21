@@ -103,6 +103,7 @@ import type { Weather } from '../src/contract';
 import { parseWeatherParams, weatherSettings } from '../src/weatherParams';
 import { parseSceneLighting } from './sceneLighting';
 import { parseWaterStyle } from '../src/ra2/waterStyles';
+import { applyMapMood, applyMapMoodLook, mapMoodLush2, parseMapMood } from '../src/ra2/mapMood';
 import { applyMoistTone, parseToneStyle } from '../src/ra2/moistTone';
 import { applyToneOverrides } from './tone';
 import { applyGroundOverrides } from './ground';
@@ -166,8 +167,17 @@ applyVoxelShadowParams(params, live.hd.nodes);
 // &look=golden: the enhanced look preset (src/HdRenderer.ts LOOK_PRESETS; pair it with &hours=16.5), for effect reviews
 // in the lighting they will be seen with.
 const lookPreset = params.get('look') as LookPreset | null;
+const mapMoodMode = parseMapMood(params.get('mood') ?? params.get('hd-mood'));
+const mapMoodLighting = live.world.mapLight?.base ?? live.world.cache?.manifest.lighting;
 if (lookPreset && lookPreset in LOOK_PRESETS) {
   applyLookPreset(live.hd.settings, lookPreset);
+  applyMapMoodLook(
+    live.hd.settings,
+    live.theater,
+    mapMoodLighting,
+    mapMoodMode,
+    lookPreset === 'cinematic' || lookPreset === 'golden',
+  );
   live.hd.applySettings();
 }
 // &set=key:value,...: numeric setting overrides after the look (A/B reviews of one knob at the same camera/lighting);
@@ -194,18 +204,41 @@ if (overrides.length) {
 }
 // Tone follows all look overrides, so its theatre grade starts from the actual look.
 if (params.has('tone')) {
-  const toneAlive = applyMoistTone(live.hd.settings, live.theater, parseToneStyle(params.get('tone')));
-  if (toneAlive) live.hd.setAlive(toneAlive);
+  const toneStyle = parseToneStyle(params.get('tone'));
+  const toneAlive = applyMoistTone(live.hd.settings, live.theater, toneStyle);
+  const moodAlive = applyMapMood(live.hd.settings, {
+    theater: live.theater,
+    lighting: mapMoodLighting,
+    mode: mapMoodMode,
+    enhancedLook: false,
+    toneStyle,
+    toneAlive,
+  });
+  if (moodAlive) live.hd.setAlive(moodAlive);
   applyToneOverrides(live.hd.settings.tone, params.get('toneset'));
+  live.hd.applySettings();
+} else if (mapMoodMode === 'map' && live.theater === 'snow') {
+  live.hd.setAlive({ ...parseAliveParams(params), clouds: false, cloud: 0 });
   live.hd.applySettings();
 }
 if (params.has('ground')) {
   applyGroundOverrides(live.hd.settings.groundTone, params.get('ground'));
   live.hd.applySettings();
 }
+const tuneMood = mapMoodLush2(live.theater, mapMoodLighting, mapMoodMode);
 const tune =
   params.get('tone') === 'lush2' && params.get('tune') === '1'
-    ? mountLush2Tuning(canvas.parentElement!, live.hd, live.theater, parseAliveParams(params))
+    ? mountLush2Tuning(
+        canvas.parentElement!,
+        live.hd,
+        live.theater,
+        mapMoodMode === 'map' && live.theater === 'snow'
+          ? { ...parseAliveParams(params), clouds: false, cloud: 0 }
+          : parseAliveParams(params),
+        undefined,
+        undefined,
+        { recommended: tuneMood.values, mapping: tuneMood.mapping },
+      )
     : undefined;
 // The bench owns the panel and releases it before the view/device on explicit disposal or page teardown.
 if (tune) {
