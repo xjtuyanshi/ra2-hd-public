@@ -266,7 +266,8 @@ remain separate acceptance.
 
 `packages/ra2-assets/python/test_library_repack.py` uses a synthetic library to
 check exact native/HD/mask transfers, aliases, offsets, source immutability and
-unrelated-type residency, including higher-density material pages. It requires Pillow and NumPy and uses Python's installed `unittest` runner:
+unrelated-type residency, including higher-density material pages, the mip phase
+moved frames keep, and side-ordered bundling from a rules `Owner=` table. It requires Pillow and NumPy and uses Python's installed `unittest` runner:
 
 ```bash
 python3 -B packages/ra2-assets/python/test_library_repack.py
