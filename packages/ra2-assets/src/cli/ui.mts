@@ -70,7 +70,8 @@ try {
     } else if (command === 'place') {
       const bytes = install.read(YR_UI.placeShape);
       if (!bytes) throw new Error(`Missing ${YR_UI.placeShape}`);
-      console.log(JSON.stringify({ ...writePlaceArt({ out, shape: ShpFile.parse(bytes) }), out }));
+      const palette = install.palette(values.palette ?? YR_UI.placePalette);
+      console.log(JSON.stringify({ ...writePlaceArt({ out, shape: ShpFile.parse(bytes), palette }), out }));
     } else if (command === 'power') {
       console.log(JSON.stringify({ ...writePowerArt({ out, entries: yrPowerShapes(install) }), out }));
     } else if (command === 'marks') {

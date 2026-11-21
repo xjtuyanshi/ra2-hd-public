@@ -8,6 +8,7 @@ import { Palette, ShpFile, parseIni, idFromName } from 'ra2-formats';
 import {
   buildCursorAtlas,
   buildMarkAtlas,
+  buildPlaceArt,
   buildPowerArt,
   rasterizeUiFrame,
   rasterizeUiStrip,
@@ -414,5 +415,33 @@ describe('power bar art', () => {
   it('rejects a shape without five frames or an invalid side', () => {
     expect(() => buildPowerArt([{ side: 3, shape, palette }])).toThrow();
     expect(() => buildPowerArt([{ side: 0, shape: { ...shape, count: 4 } as unknown as ShpFile, palette }])).toThrow();
+  });
+});
+
+describe('placement grid art', () => {
+  it('keeps row spans and adds the palette colour only to frames drawn with a single palette index', () => {
+    const mixed = art();
+    const hex = (index: number) =>
+      `#${[...mixed.palette.rgba(index)]
+        .slice(0, 3)
+        .map((channel) => channel.toString(16).padStart(2, '0'))
+        .join('')}`;
+    // The fixture's frames use indices 1 and 2 together: no flat colour can stand for them.
+    const both = buildPlaceArt(mixed.shape, mixed.palette);
+    expect(both.canvas).toEqual({ width: 60, height: 48 });
+    expect(both.frames).toHaveLength(3);
+    expect(both.frames[0]!.rows).toEqual([
+      [1, 2, 2],
+      [1, 3, 3],
+    ]);
+    expect(both.frames.map((frame) => frame.colour)).toEqual([undefined, undefined, undefined]);
+    // Same shape with one index per frame.
+    const bytes = mixed.bytes.slice();
+    bytes.set([1, 0, 1, 1, 2, 2, 0, 2], 80);
+    const flat = buildPlaceArt(ShpFile.parse(bytes), mixed.palette);
+    expect(flat.frames.map((frame) => frame.colour)).toEqual([hex(1), hex(2), undefined]);
+    expect(hex(1)).not.toBe(hex(2));
+    // Without a palette the manifest is the outline only, as before.
+    expect(buildPlaceArt(ShpFile.parse(bytes)).frames.every((frame) => frame.colour === undefined)).toBe(true);
   });
 });

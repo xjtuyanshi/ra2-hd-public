@@ -20,6 +20,12 @@ export const YR_UI = Object.freeze({
   /** Placement grid cells: CellClass 0x47EC90 draws [0x8A03FC] (loaded from this shape) with CC_Draw_Shape 0x4AED70. */
   placeShape: 'place.shp',
   /**
+   * The cells are drawn with the ConvertClass at [0x87F6C4] (edx at 0x47EFA8), plain blitter, intensity 1000. On the
+   * pinned build an original picture shows the free and blocked cells in exactly this palette's entries 125 and 231
+   * (measured against the HD layer drawing those values in the same captures, ui2 job).
+   */
+  placePalette: 'palette.pal',
+  /**
    * Battlefield marks drawn from one shape with one palette. Rank: 0x70A990 draws [0xAC147C] (loaded from the pips
    * shape at 0x5F770A) frame 14 for veteran and 15 for elite at the bracket corner (0x70AA4F); frame 19, a 2x2
    * square for negative veterancy (0x74FFF0), has no diagonal and needs no art. The palette is confirmed by exact live

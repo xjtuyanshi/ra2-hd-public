@@ -259,32 +259,46 @@ export function buildPowerArt(
 /**
  * Building placement grid shapes (YR PLACE.SHP): every frame's opaque pixels as row spans so the HD layer can redraw
  * each cell as a vector polygon at any density. `rows` entries are `[x0, x1, y]` in canvas pixels with `x1` exclusive;
- * the game draws the canvas centred on the cell anchor (offset `-(width >> 1), -(height >> 1)`).
+ * the game draws the canvas centred on the cell anchor (offset `-(width >> 1), -(height >> 1)`). `colour` is the
+ * palette colour of a frame whose opaque pixels all use one palette index (every YR frame does), absent otherwise:
+ * the game draws these frames with the plain blitter, so the cell is that flat colour.
  */
 export interface PlaceArtManifest {
   version: 1;
   canvas: { width: number; height: number };
-  frames: { rows: [number, number, number][] }[];
+  frames: { rows: [number, number, number][]; colour?: string }[];
 }
 
-export function buildPlaceArt(shape: ShpFile): PlaceArtManifest {
+export function buildPlaceArt(shape: ShpFile, palette?: Palette): PlaceArtManifest {
   if (shape.count < 3 || shape.cx < 1 || shape.cy < 1 || shape.cx > 256 || shape.cy > 256 || shape.count > 256)
     throw new Error('Unexpected placement shape');
   const frames: PlaceArtManifest['frames'] = [];
   for (let index = 0; index < shape.count; index++) {
     const frame = shape.frame(index);
     const rows: [number, number, number][] = [];
+    const indices = new Set<number>();
     for (let y = 0; y < frame.cy; y++) {
       let first = -1,
         last = -1;
-      for (let x = 0; x < frame.cx; x++)
-        if (frame.pixels[y * frame.cx + x]) {
+      for (let x = 0; x < frame.cx; x++) {
+        const index = frame.pixels[y * frame.cx + x]!;
+        if (index) {
           if (first < 0) first = x;
           last = x;
+          indices.add(index);
         }
+      }
       if (first >= 0) rows.push([frame.x + first, frame.x + last + 1, frame.y + y]);
     }
-    frames.push({ rows });
+    const [only] = indices;
+    const colour =
+      palette && indices.size === 1
+        ? `#${[...palette.rgba(only!)]
+            .slice(0, 3)
+            .map((channel) => channel.toString(16).padStart(2, '0'))
+            .join('')}`
+        : undefined;
+    frames.push({ rows, ...(colour ? { colour } : {}) });
   }
   return { version: 1, canvas: { width: shape.cx, height: shape.cy }, frames };
 }

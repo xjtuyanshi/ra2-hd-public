@@ -128,8 +128,8 @@ export function writePowerArt(options: {
 }
 
 /** Writes place.json (see buildPlaceArt). */
-export function writePlaceArt(options: { out: string; shape: ShpFile }): { frames: number } {
-  const manifest = buildPlaceArt(options.shape);
+export function writePlaceArt(options: { out: string; shape: ShpFile; palette?: Palette }): { frames: number } {
+  const manifest = buildPlaceArt(options.shape, options.palette);
   mkdirSync(options.out, { recursive: true });
   writeFileSync(join(options.out, 'place.json'), JSON.stringify(manifest));
   return { frames: manifest.frames.length };
