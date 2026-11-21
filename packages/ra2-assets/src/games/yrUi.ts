@@ -32,13 +32,15 @@ export const YR_UI = Object.freeze({
    * pixel matches, not by the address alone.
    */
   /**
-   * Health marks drawn by TechnoClass::DrawHealthBar 0x6F64A0, in the order of the draw journal's mark shapes
-   * (src/games/yr/commandOverlayReader.ts YR_MARK_SHAPES): [0xAC147C] health ticks and building pips, [0xAC1478] the
-   * bar frame, both with the ConvertClass at [0x87F6C4] like the rank marks below.
+   * Battlefield marks drawn by TechnoClass::DrawHealthBar 0x6F64A0, DrawPips 0x709A90 and DrawVeterancy 0x70A990, in
+   * the order of the draw journal's mark shapes (src/games/yr/commandOverlayReader.ts YR_MARK_SHAPES): [0xAC147C]
+   * health ticks, building pips, ammo pips and rank chevrons; [0xAC1478] the mobile health-bar frame; [0xAC1480]
+   * passenger, garrison and special pips, all drawn with the ConvertClass at [0x87F6C4].
    */
   pipShapes: [
     { id: 'pips', file: 'pips.shp' },
     { id: 'pipbrd', file: 'pipbrd.shp' },
+    { id: 'pips2', file: 'pips2.shp' },
   ],
   pipPalette: 'palette.pal',
   markShape: 'pips.shp',

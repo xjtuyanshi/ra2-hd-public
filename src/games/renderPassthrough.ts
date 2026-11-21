@@ -41,6 +41,20 @@ export const RENDER_PASSTHROUGH = {
   brackets: 256,
   /** Health bars: the frame and health ticks of mobile objects and the health pip row of buildings. */
   healthBars: 512,
+  /** Control-group number box, outline and digit of grouped objects. */
+  controlGroups: 1024,
+  /** Primary-factory label box, outline and localized text on buildings. */
+  primaryLabel: 2048,
+  /** Veterancy / rank chevrons of veteran and elite objects. */
+  veterancy: 4096,
+  /** Passenger, garrison, ammo and special-state pips of objects. */
+  unitPips: 8192,
+  /** Mind-control link wave arcs and end squares. */
+  mindControlLines: 16384,
+  /** Translucent building sprite preview shown while placing a building. */
+  buildingGhost: 32768,
+  /** Hold-Z planning paths, persistent guard/attack-move lines, and waypoint badges/numbers. */
+  planningLines: 65536,
 } as const;
 
 export const RENDER_PASSTHROUGH_ALL =
@@ -52,7 +66,14 @@ export const RENDER_PASSTHROUGH_OVERLAYS =
   RENDER_PASSTHROUGH.rallyLines |
   RENDER_PASSTHROUGH.waypointLines |
   RENDER_PASSTHROUGH.brackets |
-  RENDER_PASSTHROUGH.healthBars;
+  RENDER_PASSTHROUGH.healthBars |
+  RENDER_PASSTHROUGH.controlGroups |
+  RENDER_PASSTHROUGH.primaryLabel |
+  RENDER_PASSTHROUGH.veterancy |
+  RENDER_PASSTHROUGH.unitPips |
+  RENDER_PASSTHROUGH.mindControlLines |
+  RENDER_PASSTHROUGH.buildingGhost |
+  RENDER_PASSTHROUGH.planningLines;
 export const RENDER_PASSTHROUGH_SUPPORTED = RENDER_PASSTHROUGH_ALL | RENDER_PASSTHROUGH_OVERLAYS;
 
 /**

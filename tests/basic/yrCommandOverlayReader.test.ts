@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { GATE_JOURNAL, GATE_JOURNAL_MAGIC } from '../../src/games/shared/guestGates';
+import { GATE_JOURNAL, GATE_JOURNAL_MAGIC, GATE_NO_ANCHOR } from '../../src/games/shared/guestGates';
 import { createByteViewAccessor } from '../../src/games/shared/memoryAccessor';
-import { readYrCommandOverlay, readYrCommandOverlayStatus } from '../../src/games/yr/commandOverlayReader';
+import {
+  YR_BITFONT_VTABLE,
+  YR_MARK_SHAPES,
+  readYrCommandOverlay,
+  readYrCommandOverlayStatus,
+} from '../../src/games/yr/commandOverlayReader';
+import { YR_STATE_OFFSETS, YR_STATE_VTABLES } from '../../src/games/yr/stateReader';
 import { YR_JOURNAL_BYTES, YR_JOURNAL_KIND, YR_JOURNAL_SCOPE } from '../../src/games/yr/tacticalPassthrough';
 
 const BASE = 0x20000;
@@ -57,6 +63,7 @@ function journal(
 
 const dwords = (parts: Record<number, number>) => {
   const out = new Array(32).fill(0);
+  out[GATE_JOURNAL.anchor / 4] = GATE_NO_ANCHOR;
   for (const [at, value] of Object.entries(parts)) out[Number(at) / 4] = value;
   return out;
 };
@@ -316,11 +323,202 @@ describe('YR 命令叠加层参数日志读取', () => {
     expect(readYrCommandOverlay(journal([]), range)?.marks).toBeUndefined();
     // Unknown slot, foreign scope, wild coordinates or a torn pointer: unknown, never a partial list.
     const status = (v2: MarkOptions) => readYrCommandOverlayStatus(journal([], { v2 }), range).status;
-    expect(status({ marks: [[header(2, true), 0, 1, 1, 0, 1, 1, 1]] })).toBe('mark');
+    expect(status({ marks: [[header(YR_MARK_SHAPES.length, true), 0, 1, 1, 0, 1, 1, 1]] })).toBe('mark');
     expect(status({ marks: [[YR_JOURNAL_KIND.mark | (3 << 8), 0, 1, 1, 0, 1, 1, 1]] })).toBe('mark');
     expect(status({ marks: [[header(0, true), 16, 1 << 20, 1, 0, 1, 1, 1]] })).toBe('mark');
     expect(status({ marks: [[header(0, true), -1, 1, 1, 0, 1, 1, 1]] })).toBe('mark');
     expect(status({ marks: [], markSkew: 4 })).toBe('mark-pointer');
     expect(status({ marks: [], markSkew: -GATE_JOURNAL.markSize })).toBe('mark-pointer');
+  });
+  it('解码控制组与主要建筑的 BitFont 文本、边框矩形、心灵控制裁剪方块、老兵与乘客弹药标记组及建造虚影去重', () => {
+    const extra = 0x10_0000;
+    const bytes = new Uint8Array(BASE + YR_JOURNAL_BYTES + extra);
+    const view = new DataView(bytes.buffer);
+    // Fake BitFont at 0x80000, FontSet at 0x80100, index table at 0x81000 (0x20000 bytes), glyph data at 0xA2000.
+    const FONT = BASE + YR_JOURNAL_BYTES + 0x1000;
+    const SET = FONT + 0x100;
+    const INDEX = FONT + 0x1000;
+    const DATA = INDEX + 0x20000;
+    view.setUint32(FONT + 0x00, YR_BITFONT_VTABLE, true);
+    view.setUint32(FONT + 0x04, SET, true);
+    view.setInt32(FONT + 0x18, 2, true); // rowPitch = 2 (up to 16 px wide)
+    view.setInt32(SET + 0x04, 2, true);
+    view.setInt32(SET + 0x08, 3, true); // height = 3
+    view.setInt32(SET + 0x10, 2, true); // glyphCount = 2
+    view.setInt32(SET + 0x14, 7, true); // stride = 1 + 2 * 3 = 7
+    view.setUint32(SET + 0x18, INDEX, true);
+    view.setUint32(SET + 0x1c, DATA, true);
+    // Glyph 1 = '主' (U+4E3B), width 10, rows: 0x80 0x00, 0xFF 0xC0, 0x20 0x00
+    view.setUint16(INDEX + 0x4e3b * 2, 1, true);
+    bytes.set([10, 0x80, 0x00, 0xff, 0xc0, 0x20, 0x00], DATA);
+    // Glyph 2 = '要' (U+8981), width 9, rows: 0x7F 0x80, 0x10 0x00, 0x40 0x80
+    view.setUint16(INDEX + 0x8981 * 2, 2, true);
+    bytes.set([9, 0x7f, 0x80, 0x10, 0x00, 0x40, 0x80], DATA + 7);
+    // Fake PendingObject BuildingClass at DATA + 0x1000, BuildingTypeClass at DATA + 0x2000, HouseClass at DATA + 0x4000
+    const BLDG = DATA + 0x1000;
+    const BTYPE = DATA + 0x2000;
+    const HOUSE = DATA + 0x4000;
+    view.setUint32(BLDG, YR_STATE_VTABLES.building, true);
+    view.setUint32(BLDG + YR_STATE_OFFSETS.buildingType, BTYPE, true);
+    view.setUint32(BLDG + YR_STATE_OFFSETS.owner, HOUSE, true);
+    view.setUint32(BTYPE, YR_STATE_VTABLES.buildingType, true);
+    'GAPOWR'.split('').forEach((ch, idx) => (bytes[BTYPE + YR_STATE_OFFSETS.typeId + idx] = ch.charCodeAt(0)));
+    view.setInt32(HOUSE + YR_STATE_OFFSETS.houseArrayIndex, 2, true);
+    view.setInt32(HOUSE + YR_STATE_OFFSETS.houseColorScheme, 5, true);
+
+    const packedAnchor = (410 & 0xffff) | (-12 << 16);
+    const textRec = dwords({
+      0: YR_JOURNAL_KIND.text,
+      12: FONT,
+      16: 0x887314,
+      20: 0x120000,
+      24: 412,
+      28: 198,
+      32: 0,
+      36: 0,
+      // wideString at +40: '主' (0x4E3B), '要' (0x8981), NUL
+      40: 0x4e3b | (0x8981 << 16),
+      44: 0,
+      // slot 0 (+68): foreColor 0xf800, tabWidth 0, charSpacing 1
+      68: 0xf800,
+      72: 0,
+      76: 1,
+      // slot 1 (+84): clip minX=0, minY=0, maxX=984, maxY=618
+      84: 0,
+      88: 0,
+      92: 984,
+      96: 618,
+      // slot 2 (+100): byte +1 = useClip = 1
+      100: 0x0100,
+      116: YR_JOURNAL_SCOPE.primaryLabel,
+      120: BLDG,
+      124: packedAnchor,
+    });
+    const rectOutline = dwords({
+      0: YR_JOURNAL_KIND.rect,
+      12: 0x120000,
+      16: 0xffe0,
+      68: 410,
+      72: 196,
+      76: 24,
+      80: 14,
+      116: YR_JOURNAL_SCOPE.unitPips,
+      120: 0x17c4_d1c0,
+      124: packedAnchor,
+    });
+    const mcSquare = dwords({
+      0: YR_JOURNAL_KIND.fillRectEx,
+      12: 0x886fa0,
+      16: 0x120000,
+      20: 0xf81f,
+      68: 0,
+      72: 0,
+      76: 984,
+      80: 618,
+      84: 300,
+      88: 250,
+      92: 3,
+      96: 3,
+      116: YR_JOURNAL_SCOPE.mindControlLine,
+      120: 0x17c4_d1c0,
+    });
+    const ghostSlice = () =>
+      dwords({
+        0: YR_JOURNAL_KIND.shape,
+        16: 0,
+        20: 0x1111,
+        24: 0x2222,
+        28: 0x604,
+        68: 500,
+        72: 320,
+        84: 440,
+        88: 260,
+        92: 120,
+        96: 60,
+        116: YR_JOURNAL_SCOPE.buildingGhost,
+        120: BLDG,
+      });
+    const records = [textRec, rectOutline, mcSquare, ghostSlice(), ghostSlice()];
+    const markHeader = (scope: number, slot: number) =>
+      YR_JOURNAL_KIND.mark | (scope << 8) | (slot << 16) | (1 << 24);
+    const marks = [
+      [markHeader(YR_JOURNAL_SCOPE.unitPips, 2), 1, 405, 210, 0x600, 0x17c4_d1c0, 410, 204],
+      [markHeader(YR_JOURNAL_SCOPE.veterancy, 0), 15, 420, 212, 0xe00, 0x17c4_d1c0, 410, 204],
+      [markHeader(YR_JOURNAL_SCOPE.planningNodes, 3), 76, 520, 340, 0x400, 0, 0, 0],
+    ];
+    const capacity = Math.floor((MARK_BASE - GATE_JOURNAL.records) / GATE_JOURNAL.recordSize);
+    view.setUint32(BASE + GATE_JOURNAL.magic, GATE_JOURNAL_MAGIC, true);
+    view.setUint32(BASE + GATE_JOURNAL.version, 2, true);
+    view.setUint32(BASE + GATE_JOURNAL.markBase, BASE + MARK_BASE, true);
+    view.setUint32(BASE + GATE_JOURNAL.markPointer, BASE + MARK_BASE + marks.length * GATE_JOURNAL.markSize, true);
+    view.setUint32(BASE + GATE_JOURNAL.recordBytes, GATE_JOURNAL.recordSize, true);
+    view.setUint32(BASE + GATE_JOURNAL.capacity, capacity, true);
+    view.setUint32(BASE + GATE_JOURNAL.stamp, 11, true);
+    view.setUint32(
+      BASE + GATE_JOURNAL.writePointer,
+      BASE + GATE_JOURNAL.records + records.length * GATE_JOURNAL.recordSize,
+      true,
+    );
+    records.forEach((rec, i) =>
+      rec.forEach((v, j) => view.setInt32(BASE + GATE_JOURNAL.records + i * GATE_JOURNAL.recordSize + j * 4, v, true)),
+    );
+    marks.forEach((m, i) =>
+      m.forEach((v, j) => view.setInt32(BASE + MARK_BASE + i * GATE_JOURNAL.markSize + j * 4, v, true)),
+    );
+
+    const read = readYrCommandOverlayStatus(createByteViewAccessor(bytes), range);
+    expect(read.status).toBe('ok');
+    const overlay = read.overlay!;
+    expect(overlay.texts).toHaveLength(1);
+    expect(overlay.texts![0]).toMatchObject({
+      source: 'primary-label',
+      owner: BLDG,
+      anchor: { x: 410, y: -12 },
+      text: '主要',
+      colour: 0xf800,
+      clip: { x: 0, y: 0, width: 984, height: 618 },
+    });
+    expect(overlay.texts![0]!.glyphs).toEqual([
+      { x: 412, y: 198, width: 10, height: 3, rows: [1, 0x3ff, 4] },
+      { x: 423, y: 198, width: 9, height: 3, rows: [0x1fe, 8, 0x102] },
+    ]);
+    expect(overlay.strokes).toEqual([
+      {
+        source: 'control-group',
+        rear: false,
+        owner: 0x17c4_d1c0,
+        anchor: { x: 410, y: -12 },
+        kind: 'rect',
+        colour: 0xffe0,
+        rect: { x: 410, y: 196, width: 24, height: 14 },
+      },
+      {
+        source: 'mind-control-line',
+        rear: false,
+        owner: 0x17c4_d1c0,
+        kind: 'fill',
+        colour: 0xf81f,
+        rect: { x: 300, y: 250, width: 3, height: 3 },
+        clip: { x: 0, y: 0, width: 984, height: 618 },
+      },
+    ]);
+    // Duplicate pass-0 and pass-1 ghost slices collapse to one slice.
+    expect(overlay.buildingGhost).toEqual([
+      {
+        type: 'GAPOWR',
+        house: 2,
+        colorIndex: 5,
+        frame: 0,
+        x: 500,
+        y: 320,
+        flags: 0x604,
+        clip: { x: 440, y: 260, width: 120, height: 60 },
+      },
+    ]);
+    expect(overlay.marks?.map((m) => [m.group, m.shape, m.frame])).toEqual([
+      ['unit-pips', 2, 1],
+      ['veterancy', 0, 15],
+      ['waypoint', 3, 76],
+    ]);
   });
 });
