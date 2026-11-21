@@ -370,9 +370,23 @@ export function wrapFacing(facing: number): number {
   return ((facing % 256) + 256) % 256;
 }
 
-/** Column-major world matrix, matching three.js and including parent yaw, scale and ground tilt. */
-export function facingFromMatrix(matrix: ArrayLike<number>): number {
-  const theta = Math.atan2(-matrix[2]!, matrix[0]!);
+/** `untilt` (column-major 3x3, see voxelArticulation.ts) applied to the matrix's rotated offset; absent = level. */
+function untilted(untilt: ArrayLike<number> | undefined, x: number, y: number, z: number): Point3 {
+  if (!untilt) return [x, y, z];
+  return [
+    untilt[0]! * x + untilt[3]! * y + untilt[6]! * z,
+    untilt[1]! * x + untilt[4]! * y + untilt[7]! * z,
+    untilt[2]! * x + untilt[5]! * y + untilt[8]! * z,
+  ];
+}
+
+/**
+ * Column-major world matrix, matching three.js and including parent yaw and scale. `untilt` is the inverse of the
+ * body tilt applied after the yaw (ramp or ground): with it the facing is the level body's, whatever the slope.
+ */
+export function facingFromMatrix(matrix: ArrayLike<number>, untilt?: ArrayLike<number>): number {
+  const axis = untilted(untilt, matrix[0]!, matrix[1]!, matrix[2]!);
+  const theta = Math.atan2(-axis[2], axis[0]);
   return wrapFacing(((Math.PI / 2 - theta) * 256) / (2 * Math.PI));
 }
 
@@ -389,12 +403,17 @@ export function projectVoxelPoint(
   matrix: ArrayLike<number>,
   frame: Pick<ProjectionFrame, 'pivot' | 'facing'>,
   jacobian: ProjectionJacobian,
+  untilt?: ArrayLike<number>,
 ): Point2 {
-  const theta = Math.atan2(-matrix[2]!, matrix[0]!);
+  const axis = untilted(untilt, matrix[0]!, matrix[1]!, matrix[2]!);
+  const theta = Math.atan2(-axis[2], axis[0]);
   const delta = Math.PI / 2 - (2 * Math.PI * frame.facing) / 256 - theta;
-  const x = matrix[0]! * local[0] + matrix[4]! * local[1] + matrix[8]! * local[2];
-  const y = matrix[1]! * local[0] + matrix[5]! * local[1] + matrix[9]! * local[2];
-  const z = matrix[2]! * local[0] + matrix[6]! * local[1] + matrix[10]! * local[2];
+  const [x, y, z] = untilted(
+    untilt,
+    matrix[0]! * local[0] + matrix[4]! * local[1] + matrix[8]! * local[2],
+    matrix[1]! * local[0] + matrix[5]! * local[1] + matrix[9]! * local[2],
+    matrix[2]! * local[0] + matrix[6]! * local[1] + matrix[10]! * local[2],
+  );
   const c = Math.cos(delta),
     s = Math.sin(delta);
   const d: Point3 = [c * x + s * z, y, -s * x + c * z];

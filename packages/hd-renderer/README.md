@@ -1766,8 +1766,12 @@ unit's geometry set by the variant and rebuilds the visual when the look changes
 engine-selected image; a farm without variant pages draws every load with the base page.
 
 The projection layer reads `<base>/index.json`, each listed type's manifest, and colour/paint atlases. It uses
-the mesh's complete world matrix (including parent turret yaw, scale and ground tilt) to select adjacent baked
-facings and project local positions through the recorded orthographic Jacobian. Turret and barrel share the
+the mesh's complete world matrix (including parent turret yaw and scale) with the body's surface tilt taken out
+again (`voxelArticulation.ts` `meshSurfaceUntilt`, the inverse of the ramp or ground tilt the voxel root applied
+after the yaw) to select adjacent baked facings and project local positions through the recorded orthographic
+Jacobian. The pages show the level body, so the lookup must be the level body's: the picture then stays on the
+mesh and tilts with it as the engine's ramp matrix tilts the voxel. A lookup through the tilted matrix kept the
+picture level and only cut a tilted window out of it (missing hull, dark engine-art fallback on ramps). Turret and barrel share the
 turret atlas and pivot. Four atlas reads per fragment blend coverage-weighted colour and house paint; no
 per-unit JavaScript update is added to the frame loop. Texture coordinates have a top-left origin, `flipY=false`,
 and explicit sRGB decoding matching the VPL LUT. Frame metadata uses uniform arrays; atlases use trilinear

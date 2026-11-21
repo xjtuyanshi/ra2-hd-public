@@ -1,9 +1,11 @@
 import { setObjectGroundAnchor } from '../objectGroundAnchor';
-import type { VoxelArticulation } from './voxelArticulation';
+import type { VoxelArticulation, VoxelSurfaceTilt } from './voxelArticulation';
 import {
   BufferAttribute,
   BufferGeometry,
   Group,
+  Matrix3,
+  Matrix4,
   Mesh,
   MeshStandardNodeMaterial,
   Object3D,
@@ -649,6 +651,7 @@ export { voxelFill };
 const UP = new Vector3(0, 1, 0);
 const groundNormal = new Vector3();
 const tilt = new Quaternion();
+const tiltMatrix = new Matrix4();
 /** A unit whose origin is within this height of the ground stands on it and follows its slope. */
 const ON_GROUND = 0.05;
 /** Keep contact pixels ahead of the deck card's small clearance; never lift the mesh or its shadow. */
@@ -682,6 +685,8 @@ export class VoxelUnit extends Group {
   /** Up vector the game draws this body with (world axes), when its host reports one; null = follow the ground. */
   private surfaceUp: Vector3 | null = null;
   private readonly surfaceUpValue = new Vector3(0, 1, 0);
+  /** Inverse of the tilt updateMatrix applied after the yaw; page lookups of the parts take it out again. */
+  readonly surfaceTilt: VoxelSurfaceTilt = { inverse: new Matrix3() };
 
   constructor() {
     super();
@@ -695,6 +700,7 @@ export class VoxelUnit extends Group {
     mesh.userData.voxelLookClass = this.lookClass;
     mesh.userData.voxelLocalLight = this.localLight;
     mesh.userData.voxelArticulation = this.articulation;
+    mesh.userData.voxelSurfaceTilt = this.surfaceTilt;
     // Each part has an outline of its own for the frame's outline pass (silhouette.ts): a turret over its hull too.
     mesh.userData.silhouette = silhouetteCode(this.silhouetteSerial, this.partMeshes.length);
     this.partMeshes.push(mesh);
@@ -830,19 +836,21 @@ export class VoxelUnit extends Group {
   }
 
   override updateMatrix(): void {
-    if (this.surfaceUp) {
-      tilt.setFromUnitVectors(UP, this.surfaceUp).multiply(this.quaternion);
-      this.matrix.compose(this.position, tilt, this.scale);
-      this.matrixWorldNeedsUpdate = true;
-      return;
+    let up: Vector3 | null = this.surfaceUp;
+    if (!up) {
+      const ground = groundOf(this);
+      const { x, y, z } = this.position;
+      if (ground?.normal && Math.abs(y - ground.height(x, z)) < ON_GROUND) {
+        ground.normal(x, z, groundNormal);
+        up = groundNormal;
+      }
     }
-    const ground = groundOf(this);
-    const { x, y, z } = this.position;
-    if (ground?.normal && Math.abs(y - ground.height(x, z)) < ON_GROUND) {
-      ground.normal(x, z, groundNormal);
-      tilt.setFromUnitVectors(UP, groundNormal).multiply(this.quaternion);
-      this.matrix.compose(this.position, tilt, this.scale);
+    if (up) {
+      tilt.setFromUnitVectors(UP, up);
+      this.surfaceTilt.inverse.setFromMatrix4(tiltMatrix.makeRotationFromQuaternion(tilt)).transpose();
+      this.matrix.compose(this.position, tilt.multiply(this.quaternion), this.scale);
     } else {
+      this.surfaceTilt.inverse.identity();
       this.matrix.compose(this.position, this.quaternion, this.scale);
     }
     this.matrixWorldNeedsUpdate = true;

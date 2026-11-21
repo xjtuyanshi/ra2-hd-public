@@ -25,7 +25,7 @@ import {
   vec3,
   vec4,
 } from 'three/tsl';
-import { meshRelativeYaw } from './voxelArticulation';
+import { meshRelativeYaw, meshSurfaceUntilt } from './voxelArticulation';
 import type { ShaderNode } from '../tsl';
 import type { VoxelProjectionInputs, VoxelProjectionState } from './voxelProjection';
 import { highlightExponent } from './spriteLook';
@@ -79,7 +79,8 @@ interface ProjectionBasis {
 }
 
 /**
- * Exactly four atlas samples, independent of instance count. Positions and yaw follow the complete mesh matrix.
+ * Exactly four atlas samples, independent of instance count. Positions and yaw follow the complete mesh matrix
+ * with the body's surface tilt removed (voxelArticulation.ts meshSurfaceUntilt).
  * `part` is the slot set the drawn object's part is bound to; `house` (a part with house paint or without) is the
  * only thing about a part that changes the shader.
  */
@@ -104,7 +105,9 @@ export function projectedVoxelColour(
   // 0 for pages with baked form light: every mesh form term below (and the caller's formAO) scales by it.
   const formLight: ShaderNode = float(1).sub(part.baked.clamp());
   const matrix = basis?.matrix ?? modelWorldMatrix;
-  const axis: ShaderNode = matrix.mul(vec4(1, 0, 0, 0)).xyz;
+  // The body's tilt (ramp, ground) is taken out again: facing and page positions are those of the level body the
+  // pages show, so the picture is fixed to the mesh and tilts with it instead of staying level behind it.
+  const axis: ShaderNode = meshSurfaceUntilt.mul(matrix.mul(vec4(1, 0, 0, 0)).xyz);
   const theta: ShaderNode = axis.z.negate().atan(axis.x).toVar();
   const facing: ShaderNode = fract(
     float(Math.PI / 2)
@@ -116,7 +119,9 @@ export function projectedVoxelColour(
   const k1: ShaderNode = k0.add(1).mod(part.frameCount);
   const fraction: ShaderNode = fract(f);
   const weight: ShaderNode = mix(step(0.5, fraction), fraction, state.blend.clamp()).toVar();
-  const worldOffset: ShaderNode = matrix.mul(vec4(basis?.position ?? positionLocal, 0)).xyz.toVar();
+  const worldOffset: ShaderNode = meshSurfaceUntilt
+    .mul(matrix.mul(vec4(basis?.position ?? positionLocal, 0)).xyz)
+    .toVar();
   const jx = part.jacobianX,
     jy = part.jacobianY;
   const yaw: ShaderNode = fract(meshRelativeYaw.div(2 * Math.PI)).mul(8);

@@ -8,6 +8,7 @@ import {
   HemisphereLight,
   LinearFilter,
   LinearMipmapLinearFilter,
+  Matrix3,
   Matrix4,
   Mesh,
   MeshBasicNodeMaterial,
@@ -57,12 +58,17 @@ import {
   VOXEL_REFLECTION_TINT,
   voxelReflectionColour,
 } from '../src/ra2/voxelReflectionColour';
-import { buildVoxelGeometry, instantiateVoxel, projectVoxelMaterials, updateVoxelNativeDepth } from '../src/ra2/voxels';
+import {
+  buildVoxelGeometry,
+  instantiateVoxel,
+  projectVoxelMaterials,
+  updateVoxelNativeDepth,
+  VoxelUnit as VoxelRoot,
+} from '../src/ra2/voxels';
 import { buildSmoothVoxelGeometry } from '../src/ra2/voxelSmoothGeometry';
 import { smoothVoxelOptions, buildSmoothSection, type SmoothMeshData } from '../src/ra2/voxelSmooth';
 import { smoothVoxelPartGeometries } from '../src/ra2/voxelSmoothGeometry';
 import type { SmoothSectionBuilder } from '../src/ra2/voxelSmoothPool';
-import { VoxelUnit as VoxelRoot } from '../src/ra2/voxels';
 import { syntheticSection } from './fixtures/syntheticVoxels';
 import type { VoxelModel } from '../../ra2-assets/src/manifest';
 import { VoxelUnits } from '../src/live/voxelUnits';
@@ -168,6 +174,62 @@ describe('voxel projection coordinate contract', () => {
     const result = projectVoxelPoint(local, m.elements, frame, spec.jacobian);
     result.forEach((v, i) => expect(v).toBeCloseTo(expected[i]!, 10));
     expect(projectVoxelPoint([0, 0, 0], m.elements, frame, spec.jacobian)).toEqual(frame.pivot);
+  });
+});
+
+describe('voxel projection on a tilted body', () => {
+  // The engine's edge-ramp matrix is a 29.31 degree rotation about a horizontal axis (src/games/yr/unitTilt.ts).
+  const ramp = (29.31 * Math.PI) / 180;
+  const tilts: [string, Vector3][] = [
+    ['east edge ramp', new Vector3(Math.sin(ramp), Math.cos(ramp), 0)],
+    ['north edge ramp', new Vector3(0, Math.cos(ramp), -Math.sin(ramp))],
+    ['corner ramp', new Vector3(0.26, 0.93, -0.26).normalize()],
+  ];
+  const tilted = (facing: number, up: Vector3) => {
+    const tilt = new Quaternion().setFromUnitVectors(new Vector3(0, 1, 0), up);
+    const untilt = new Matrix3().setFromMatrix4(new Matrix4().makeRotationFromQuaternion(tilt)).transpose();
+    const m = new Matrix4().makeRotationFromQuaternion(tilt).multiply(worldMatrix(facing));
+    m.setPosition(66.5, 0.8165, 53.5);
+    return { m, untilt };
+  };
+  it.each(tilts)('keeps every body point on its level page pixel and facing on an %s', (_name, up) => {
+    const spec = manifest();
+    const local: [number, number, number] = [0.4, 0.15, -0.22];
+    for (const facing of [0, 37, 64, 128, 200.5]) {
+      const { m, untilt } = tilted(facing, up);
+      expect(facingFromMatrix(m.elements, untilt.elements)).toBeCloseTo(facing, 8);
+      for (const frame of [spec.parts.body!.frames[3]!, spec.parts.body!.frames[9]!]) {
+        const level = projectVoxelPoint(local, worldMatrix(facing).elements, frame, spec.jacobian);
+        const onRamp = projectVoxelPoint(local, m.elements, frame, spec.jacobian, untilt.elements);
+        onRamp.forEach((v, i) => expect(v).toBeCloseTo(level[i]!, 8));
+      }
+    }
+  });
+  it('without the untilt a tilted body samples a different pixel (the level picture seen through a tilted window)', () => {
+    const spec = manifest();
+    const { m } = tilted(64, tilts[0]![1]);
+    const frame = spec.parts.body!.frames[4]!;
+    const local: [number, number, number] = [0.4, 0.15, -0.22];
+    const level = projectVoxelPoint(local, worldMatrix(64).elements, frame, spec.jacobian);
+    const raw = projectVoxelPoint(local, m.elements, frame, spec.jacobian);
+    expect(Math.hypot(raw[0] - level[0], raw[1] - level[1])).toBeGreaterThan(1);
+  });
+  it('a voxel root publishes the inverse of the tilt it applies, and identity when level', () => {
+    const root = new VoxelRoot();
+    root.rotation.y = 0.7;
+    root.setSurfaceUp(tilts[2]![1]);
+    root.updateMatrix();
+    const yawOnly = new Matrix4().makeRotationY(0.7);
+    const back = new Matrix4()
+      .setFromMatrix3(root.surfaceTilt.inverse)
+      .multiply(new Matrix4().extractRotation(root.matrix));
+    back.elements.forEach((v, i) => expect(v).toBeCloseTo(yawOnly.elements[i]!, 8));
+    root.setSurfaceUp(new Vector3(0, 1, 0));
+    root.updateMatrix();
+    expect(root.surfaceTilt.inverse.elements).toEqual(new Matrix3().elements);
+    root.setSurfaceUp(null);
+    root.updateMatrix();
+    expect(root.surfaceTilt.inverse.elements).toEqual(new Matrix3().elements);
   });
 });
 
