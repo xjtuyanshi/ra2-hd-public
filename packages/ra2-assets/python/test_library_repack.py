@@ -8,7 +8,7 @@ from PIL import Image
 from library_repack import repack, copy_tree_links
 
 
-def _assert_repack(tmp_path, material_scale):
+def _assert_repack(tmp_path, material_scale, bundle_below=0):
     source=tmp_path/'src'; source.mkdir()
     pixels=np.arange(16*16,dtype=np.uint8).reshape(16,16)
     Image.fromarray(pixels).save(source/'indexed.png')
@@ -25,10 +25,12 @@ def _assert_repack(tmp_path, material_scale):
     (source/'normals.json').write_text(json.dumps({'version':1,'pages':{'0':{'file':'normal.png','atlas':'hd.png','width':32,'height':32,'scale':2,'materialWidth':16*material_scale,'materialHeight':16*material_scale,'frames':3}}}))
     before={f.name:f.read_bytes() for f in source.iterdir()}
     dest=tmp_path/'out';copy_tree_links(source,dest)
-    receipt=repack(source,dest,64)
+    receipt=repack(source,dest,64,bundle_below)
     got=json.loads((dest/'library.json').read_text())
     a,b=got['types']['A']['atlasPages'],got['types']['B']['atlasPages']
-    assert len(a)==len(b)==1 and a!=b and 0 not in a+b
+    assert len(a)==len(b)==1 and 0 not in a+b
+    # Small families bundled: both types depend on the one shared page; otherwise each has its own.
+    assert (a==b) if bundle_below else (a!=b)
     frames=got['sprites']['building:A']['frames']
     assert frames[0]==frames[1] and frames[0]['offset']==[-9,12]
     assert receipt['aliases_shared']==1 and receipt['exact_transfers']==3
@@ -48,6 +50,10 @@ class LibraryRepackTests(unittest.TestCase):
     def test_aliases_masks_offsets_and_dependency_selection(self):
         with tempfile.TemporaryDirectory() as directory:
             _assert_repack(Path(directory), 1)
+
+    def test_small_families_share_a_bundle_page_exactly(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _assert_repack(Path(directory), 1, bundle_below=10_000)
 
     def test_rejects_misaligned_hd_reference_arrays_before_output(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -145,4 +145,39 @@ describe('sprite layer ground shadow probe', () => {
       nodes.dispose();
     }
   });
+  it('answers the same with many shadows in one layer (ground-block index) as the frame mask says', () => {
+    // 400 terrain-object shadows on a 20 x 20 grid of cells, some negative: more than the size that builds the index.
+    const shadows: SpriteInstance[] = [];
+    for (let i = 0; i < 400; i++)
+      shadows.push({
+        anchor: new Vector3((i % 20) * 3 - 20, 0, Math.floor(i / 20) * 3 - 20),
+        frame,
+        palette: 'unit',
+        push: 0,
+        shadow: true,
+        terrainShadow: true,
+      });
+    const { nodes, sprites } = layer(shadows);
+    try {
+      const occupancy = readIndexedOccupancy({ texture: new DataTexture(bytes, W, W), width: W, height: W })!;
+      let covered = 0;
+      for (let k = 0; k < 4000; k++) {
+        // Deterministic points: half beside a shadow's draw point, half scattered, some outside every box.
+        const near = k % 2 === 0 ? shadows[(k * 31) % shadows.length]!.anchor : null;
+        const x = near ? near.x + (((k * 7919) % 61) - 30) / 100 : ((k * 7919) % 9000) / 100 - 30;
+        const z = near ? near.z + (((k * 104729) % 61) - 30) / 100 : ((k * 104729) % 9000) / 100 - 30;
+        let expected = 0;
+        for (const s of shadows) {
+          const [tx, ty] = shadowTexelAt(s, x, z);
+          expected = Math.max(expected, frameOccupancy(occupancy, W, W, frame.rect, tx, ty));
+        }
+        expect(sprites.groundShadowAt(x, z, 0)).toBe(expected);
+        if (expected > 0) covered++;
+      }
+      expect(covered).toBeGreaterThan(20);
+    } finally {
+      sprites.mesh.dispose();
+      nodes.dispose();
+    }
+  });
 });

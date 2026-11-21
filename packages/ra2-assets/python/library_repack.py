@@ -45,7 +45,33 @@ def write_new(path, data):
         out.write(data)
 
 
-def repack(source, output, max_side=1024):
+def bundle_small(families, bundle_below, max_side, gutter=4):
+    """Merge the small type families of one source page into shared pages.
+
+    A family is one type's art from one source page, so a scene with many small types (ore and gem overlays, smudges,
+    fences, small civilian objects) otherwise needs one page, and one draw per pass, for each of them. Families whose
+    packed area is below `bundle_below` native pixels are packed together, in name order, into bundles of at most
+    about four fifths of a page; larger families keep pages of their own. 0 keeps every family separate.
+    """
+    if not bundle_below:
+        return families
+    large, bundles, current, current_area = [], [], [], 0
+    cap = max_side * max_side * 4 // 5
+    for family, records in families:
+        area = sum((r[2] + gutter * 2) * (r[3] + gutter * 2) for r in dict.fromkeys(record[3] for record in records))
+        if area >= bundle_below:
+            large.append((family, records))
+            continue
+        if current and current_area + area > cap:
+            bundles.append(current); current, current_area = [], 0
+        current.append((family, records)); current_area += area
+    if current:
+        bundles.append(current)
+    merged = [(f'bundle:{bundle[0][0]}+{len(bundle) - 1}', [record for _, records in bundle for record in records]) for bundle in bundles]
+    return large + merged
+
+
+def repack(source, output, max_side=1024, bundle_below=0):
     start = time.monotonic()
     library = json.loads((source / 'library.json').read_text())
     if not isinstance(library.get('spriteAtlasesHd'), list) or len(library['spriteAtlasesHd']) != len(library['spriteAtlases']):
@@ -102,7 +128,7 @@ def repack(source, output, max_side=1024):
                 im = Image.open(source / file); im.load(); images[key] = im
                 if im.size != (native_ref['width'] * scale, native_ref['height'] * scale):
                     raise ValueError(f'{file}: invalid page dimensions')
-            for family, records in sorted(families):
+            for family, records in bundle_small(sorted(families), bundle_below, max_side):
                 rects = list(dict.fromkeys(record[3] for record in records))
                 aliases += len(records) - len(rects)
                 # Four native pixels reproduce bilinear neighborhoods and the first mip levels.
@@ -172,6 +198,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--source',type=Path,required=True); p.add_argument('--out',type=Path,required=True)
     p.add_argument('--theaters',nargs='+',default=['newurban']);p.add_argument('--max-side',type=int,default=1024)
+    p.add_argument('--bundle-below',type=int,default=0,help='native pixel area below which a type family shares pages with other small families of its source page (0: one family per page)')
     a=p.parse_args()
     source=a.source.absolute(); out=a.out.absolute()
     if out.exists() or out.is_symlink(): raise ValueError('output farm must be new')
@@ -189,7 +216,7 @@ def main():
                     for f in lib.iterdir(): (out/child.name/lib.name/f.name).symlink_to(f.absolute())
                 else: (out/child.name/lib.name).symlink_to(lib.absolute())
         else: (out/child.name).symlink_to(child.absolute())
-    result={theater:repack(source/'_library'/theater,out/'_library'/theater,a.max_side) for theater in a.theaters}
+    result={theater:repack(source/'_library'/theater,out/'_library'/theater,a.max_side,a.bundle_below) for theater in a.theaters}
     print(json.dumps(result,indent=2))
 
 if __name__ == '__main__': main()

@@ -1766,6 +1766,14 @@ function spriteGraphFor(cache: Ra2Cache, features: SpriteGraphFeatures): SpriteG
  * the engine pixel relative to the draw point (1 cell x = 30 px right and 15 down, 1 cell z = 30 px left and 15 down,
  * the inverse of the decal placement) moved into the frame's rect.
  */
+/** Ground blocks of the shadow-probe index (cells a side), its key stride and the layer size from which it is built. */
+const PROBE_BUCKET_CELLS = 8;
+const PROBE_BUCKET_STRIDE = 1 << 16;
+const PROBE_GRID_MIN = 24;
+function probeBucket(x: number, z: number): number {
+  return Math.floor(x / PROBE_BUCKET_CELLS) * PROBE_BUCKET_STRIDE + Math.floor(z / PROBE_BUCKET_CELLS);
+}
+
 export function shadowTexelAt(s: Pick<SpriteInstance, 'anchor' | 'frame'>, x: number, z: number): [number, number] {
   const gx = x - s.anchor.x;
   const gz = z - s.anchor.z;
@@ -1882,6 +1890,9 @@ export class SpriteLayer {
   private probeShadows: SpriteInstance[] = [];
   private probeBoxes = new Float32Array(0);
   private probeDirty = true;
+  /** Union of probeBoxes (min x, min z, max x, max z) and, for layers with many shadows, their indices by ground block. */
+  private readonly probeBounds = new Float32Array(4);
+  private probeGrid: Map<number, number[]> | null = null;
   /**
    * Whether the uploaded instances give each enhanced-look ground pass anything to draw: 'under' decals and contact
    * shades, 'over' SHP shadows and wet reflections, 'overDepth' ordinary (non-infantry) SHP shadows, the only ones that
@@ -2096,11 +2107,16 @@ export class SpriteLayer {
    * again from its file, only its shadow frames, once (indexedMasks.ts); until that read is through it reports 0.
    */
   groundShadowAt(x: number, z: number, y: number): number {
-    if (!this.layerShown()) return 0;
     if (this.probeDirty) this.rebuildProbe();
     const boxes = this.probeBoxes;
     const shadows = this.probeShadows;
     if (shadows.length === 0) return 0;
+    // Every vehicle asks every layer every frame: most layers have no such shadow near the point at all.
+    const bounds = this.probeBounds;
+    if (x < bounds[0]! || z < bounds[1]! || x > bounds[2]! || z > bounds[3]!) return 0;
+    const bucket = this.probeGrid?.get(probeBucket(x, z));
+    if (this.probeGrid && !bucket) return 0;
+    if (!this.layerShown()) return 0;
     const occupancy = this.occupancy();
     // A page uploaded straight from its decoded bitmap keeps no pixels on the CPU (every live library page): its
     // shadow frames are read again from the page's file, a rectangle at a time (indexedMasks.ts).
@@ -2108,7 +2124,9 @@ export class SpriteLayer {
     if (!occupancy && !source) return 0;
     const { width, height } = this.indexedAtlas;
     let best = 0;
-    for (let i = 0; i < shadows.length; i++) {
+    const count = bucket ? bucket.length : shadows.length;
+    for (let n = 0; n < count; n++) {
+      const i = bucket ? bucket[n]! : n;
       const o = i * 4;
       if (x < boxes[o]! || z < boxes[o + 1]! || x > boxes[o + 2]! || z > boxes[o + 3]!) continue;
       const s = shadows[i]!;
@@ -2171,6 +2189,40 @@ export class SpriteLayer {
       }
       boxes.set([s.anchor.x + minX, s.anchor.z + minZ, s.anchor.x + maxX, s.anchor.z + maxZ], i * 4);
     });
+    const bounds = this.probeBounds;
+    bounds[0] = bounds[1] = Infinity;
+    bounds[2] = bounds[3] = -Infinity;
+    for (let o = 0; o < boxes.length; o += 4) {
+      bounds[0] = Math.min(bounds[0], boxes[o]!);
+      bounds[1] = Math.min(bounds[1], boxes[o + 1]!);
+      bounds[2] = Math.max(bounds[2], boxes[o + 2]!);
+      bounds[3] = Math.max(bounds[3], boxes[o + 3]!);
+    }
+    // A map's terrain objects are thousands of shadows in one layer: bucket them by ground block, indices ascending,
+    // so a probe walks the few boxes that can hold its point in the same order as the full list.
+    this.probeGrid = null;
+    if (list.length > PROBE_GRID_MIN) {
+      const grid = new Map<number, number[]>();
+      for (let i = 0; i < list.length; i++) {
+        const o = i * 4;
+        const x0 = Math.floor(boxes[o]! / PROBE_BUCKET_CELLS);
+        const z0 = Math.floor(boxes[o + 1]! / PROBE_BUCKET_CELLS);
+        const x1 = Math.floor(boxes[o + 2]! / PROBE_BUCKET_CELLS);
+        const z1 = Math.floor(boxes[o + 3]! / PROBE_BUCKET_CELLS);
+        if (!Number.isFinite(x0 + z0 + x1 + z1) || (x1 - x0 + 1) * (z1 - z0 + 1) > 4096) {
+          this.probeGrid = null;
+          return;
+        }
+        for (let bz = z0; bz <= z1; bz++)
+          for (let bx = x0; bx <= x1; bx++) {
+            const key = bx * PROBE_BUCKET_STRIDE + bz;
+            const bucket = grid.get(key);
+            if (bucket) bucket.push(i);
+            else grid.set(key, [i]);
+          }
+      }
+      this.probeGrid = grid;
+    }
   }
 
   /** With unchanged membership/metadata, interpolation only updates the retained records and skips ordering. */
