@@ -1,4 +1,5 @@
 import { parsePlaceArt, type PlaceArt } from './commandOverlayView';
+import { parseMarkArt, type MarkArt } from './markView';
 import { parsePowerArtSide, type PowerArt } from './powerBar';
 import type { Rect } from './sidebarView';
 
@@ -154,6 +155,8 @@ export interface UiAssets {
   power?(side: number): PowerArt | null;
   /** Optional placement grid shapes (`_ui/place/place.json`); null keeps the game's own placement grid. */
   place?(): PlaceArt | null;
+  /** Optional health mark shapes (`_ui/pips/pips.json`); null keeps the game's own health bars. */
+  marks?(): MarkArt | null;
 }
 
 /** One UI controller owns this cache and closes its bitmaps, including late results, on disposal. */
@@ -165,6 +168,8 @@ export function createUiAssets(base = '/hd-cache/_ui'): UiAssets & { dispose(): 
   const power = new Map<number, PowerArt | null>();
   let place: PlaceArt | null = null;
   let placeStarted = false;
+  let marks: MarkArt | null = null;
+  let marksStarted = false;
   let powerManifest: Promise<Record<string, unknown> | null> | null = null;
   let index: CameoIndex | null = null;
   let indexStarted = false;
@@ -493,6 +498,16 @@ export function createUiAssets(base = '/hd-cache/_ui'): UiAssets & { dispose(): 
         });
       }
       return place;
+    },
+    marks() {
+      if (disposed) return null;
+      if (!marksStarted) {
+        marksStarted = true;
+        void json<unknown>(`${base}/pips/pips.json`).then((value) => {
+          if (!disposed) marks = parseMarkArt(value);
+        });
+      }
+      return marks;
     },
     power(side) {
       if (disposed) return null;

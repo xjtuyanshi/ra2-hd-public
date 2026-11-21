@@ -11,6 +11,7 @@ import {
   installYrTacticalPassthrough,
   yrPassthroughOriginalBytes,
   YR_JOURNAL_BYTES,
+  YR_JOURNAL_MARK_BYTES,
   yrPassthroughSwitches,
 } from '../../src/games/yr/tacticalPassthrough';
 import { YR_RUNTIME_HOOKS } from '../../src/games/yr/runtimeHooks';
@@ -66,14 +67,20 @@ describe('YR 1.001 原生叠加层直通补丁', () => {
     expect(names(true)).toEqual(
       expect.arrayContaining(['overlay:drag-band', 'overlay:placement:0', 'overlay:placement:1']),
     );
-    const { memory, reserve } = imageWithOriginals(0x10000, true);
+    const { memory, reserve } = imageWithOriginals(0x20000, true);
     const result = installYrTacticalPassthrough(memory, reserve, undefined, { journal: true });
     if (!result.ok)
       throw new Error(`install: ${result.reason} ${JSON.stringify(result.mismatches.map((m) => m.name))}`);
     const { control, gates } = result;
     for (const site of yrPassthroughOriginalBytes({ journal: true }))
       expect([...memory.read_memory(site.address, site.bytes.length)], site.name).not.toEqual(site.bytes);
-    expect(control.journal).toEqual({ address: expect.any(Number), size: YR_JOURNAL_BYTES });
+    expect(control.journal).toMatchObject({ address: expect.any(Number), size: YR_JOURNAL_BYTES });
+    // Version 2 block: 287 argument records, then the compact mark area (health bars).
+    expect(readU32(memory, control.journal!.address + GATE_JOURNAL.version)).toBe(2);
+    expect(readU32(memory, control.journal!.address + GATE_JOURNAL.capacity)).toBe(287);
+    expect(readU32(memory, control.journal!.address + GATE_JOURNAL.markBase)).toBe(
+      control.journal!.address + YR_JOURNAL_BYTES - YR_JOURNAL_MARK_BYTES,
+    );
     expect(control.journal!.address % 0x1000).toBe(0);
     expect(readU32(memory, control.journal!.address + GATE_JOURNAL.magic)).toBe(GATE_JOURNAL_MAGIC);
     expect(control.supported).toBe(RENDER_PASSTHROUGH_SUPPORTED);
@@ -113,6 +120,15 @@ describe('YR 1.001 原生叠加层直通补丁', () => {
       expect.arrayContaining(['overlay:bracket:rear', 'overlay:world-line', 'blit:surface-line-colour']),
     );
     expect(box).not.toContain('overlay:action-line');
+    expect(box).not.toContain('overlay:health-bar');
+    // Health bars: the bar routine's scope and its unscoped pip callee, with the recording shape blitter.
+    expect(control.set(memory, RENDER_PASSTHROUGH.healthBars)).toBe(true);
+    const bars = readGateSwitches(memory, gates, 'pending');
+    expect(bars).toEqual(
+      expect.arrayContaining(['overlay:health-bar', 'overlay:health-bar:pips', 'overlay:record', 'blit:shape']),
+    );
+    expect(bars).not.toContain('overlay:bracket:rear');
+    expect(names(false)).not.toContain('overlay:health-bar');
     expect(control.set(memory, 1 << 10)).toBe(false);
   });
   it('任一站点不符时整体不安装、不写任何字节', () => {

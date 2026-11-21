@@ -8,6 +8,7 @@ import { Palette, ShpFile, parseIni, idFromName } from 'ra2-formats';
 import {
   buildCursorAtlas,
   buildMarkAtlas,
+  buildPipArt,
   buildPlaceArt,
   buildPowerArt,
   rasterizeUiFrame,
@@ -443,5 +444,37 @@ describe('placement grid art', () => {
     expect(hex(1)).not.toBe(hex(2));
     // Without a palette the manifest is the outline only, as before.
     expect(buildPlaceArt(ShpFile.parse(bytes)).frames.every((frame) => frame.colour === undefined)).toBe(true);
+  });
+});
+
+describe('battlefield mark art', () => {
+  const frames = [
+    { x: 3, y: 5, cx: 2, cy: 2, pixels: [1, 0, 2, 2] },
+    { x: 0, y: 0, cx: 0, cy: 0, pixels: [] },
+    { x: 7, y: 6, cx: 2, cy: 1, pixels: [0, 0] },
+  ];
+  const shape = { cx: 16, cy: 16, count: 3, frame: (index: number) => frames[index] } as unknown as ShpFile;
+  const rgb = new Uint8Array(768);
+  rgb.set([0, 63, 0], 3);
+  rgb.set([3, 13, 13], 6);
+  const palette = Palette.parse(rgb);
+  it('keeps the caller order, each frame crop and its exact palette colours; empty frames are null', () => {
+    const manifest = buildPipArt([
+      { id: 'pips', shape, palette },
+      { id: 'pipbrd', shape, palette },
+    ]);
+    expect(manifest.version).toBe(1);
+    expect(manifest.shapes.map((entry) => entry.id)).toEqual(['pips', 'pipbrd']);
+    const [first, second, third] = manifest.shapes[0]!.frames;
+    expect(manifest.shapes[0]).toMatchObject({ width: 16, height: 16 });
+    expect(first).toMatchObject({ x: 3, y: 5, width: 2, height: 2 });
+    expect(first!.rows[0]!.split(' ')[1]).toBe('.');
+    expect(first!.rows[0]!.split(' ')[0]).toMatch(/^#00[0-9a-f]{2}00$/);
+    expect(first!.rows[1]!.split(' ')[0]).toBe(first!.rows[1]!.split(' ')[1]);
+    expect([second, third]).toEqual([null, null]);
+  });
+  it('rejects an empty list and an implausible shape', () => {
+    expect(() => buildPipArt([])).toThrow();
+    expect(() => buildPipArt([{ id: 'x', shape: { ...shape, cx: 400 } as unknown as ShpFile, palette }])).toThrow();
   });
 });

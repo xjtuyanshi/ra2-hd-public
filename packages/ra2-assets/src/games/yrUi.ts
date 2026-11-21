@@ -31,6 +31,16 @@ export const YR_UI = Object.freeze({
    * square for negative veterancy (0x74FFF0), has no diagonal and needs no art. The palette is confirmed by exact live
    * pixel matches, not by the address alone.
    */
+  /**
+   * Health marks drawn by TechnoClass::DrawHealthBar 0x6F64A0, in the order of the draw journal's mark shapes
+   * (src/games/yr/commandOverlayReader.ts YR_MARK_SHAPES): [0xAC147C] health ticks and building pips, [0xAC1478] the
+   * bar frame, both with the ConvertClass at [0x87F6C4] like the rank marks below.
+   */
+  pipShapes: [
+    { id: 'pips', file: 'pips.shp' },
+    { id: 'pipbrd', file: 'pipbrd.shp' },
+  ],
+  pipPalette: 'palette.pal',
   markShape: 'pips.shp',
   markPalette: 'palette.pal',
   marks: [

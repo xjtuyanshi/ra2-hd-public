@@ -4,6 +4,7 @@ import type { Palette, ShpFile } from 'ra2-formats';
 import {
   buildCursorAtlas,
   buildMarkAtlas,
+  buildPipArt,
   buildPlaceArt,
   buildPowerArt,
   rasterizeUiFrame,
@@ -125,6 +126,17 @@ export function writePowerArt(options: {
   mkdirSync(options.out, { recursive: true });
   writeFileSync(join(options.out, 'power.json'), JSON.stringify(manifest));
   return { sides: Object.keys(manifest.sides) };
+}
+
+/** Writes pips.json (see buildPipArt). */
+export function writePipArt(options: {
+  out: string;
+  entries: readonly { id: string; shape: ShpFile; palette: Palette }[];
+}): { shapes: { id: string; frames: number }[] } {
+  const manifest = buildPipArt(options.entries);
+  mkdirSync(options.out, { recursive: true });
+  writeFileSync(join(options.out, 'pips.json'), JSON.stringify(manifest));
+  return { shapes: manifest.shapes.map((shape) => ({ id: shape.id, frames: shape.frames.filter(Boolean).length })) };
 }
 
 /** Writes place.json (see buildPlaceArt). */

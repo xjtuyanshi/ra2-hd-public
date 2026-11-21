@@ -13,6 +13,8 @@ import {
   placementCellsDrawable,
   rgb565ToCss,
   spansToPolygon,
+  strokeCentre,
+  strokeWidth,
 } from '../../packages/hd-renderer/src/ui/commandOverlayView';
 
 function recording() {
@@ -177,7 +179,7 @@ describe('命令叠加层 HD 绘制', () => {
     ]);
     expect(dashRuns({ x: 0, y: 0 }, { x: 5, y: 0 }, { pattern: [], offset: 0 })).toEqual([]);
   });
-  it('线条：1 帧像素宽、穿过端点像素中心并两端各延半像素，抗锯齿描边；3x3 端点方块对齐设备像素', () => {
+  it('线条：整数设备像素线宽，端点落在对齐后的像素中心、圆头；3x3 端点方块大小固定并对齐设备像素', () => {
     const { ctx, calls } = recording();
     const strokes: CommandStroke[] = [
       { kind: 'fill', colour: 0x0540, rect: { x: 264, y: 284, width: 3, height: 3 } },
@@ -188,15 +190,40 @@ describe('命令叠加层 HD 绘制', () => {
     expect(square.args).toEqual([660, 710, 8, 8]);
     expect(square.style.fillStyle).toBe('rgb(0,170,0)');
     const stroke = calls.find((c) => c.name === 'stroke')!;
-    expect(stroke.style.lineWidth).toBe(2.5);
+    expect(stroke.style.lineWidth).toBe(3);
+    expect(stroke.style.lineCap).toBe('round');
     expect(stroke.style.strokeStyle).toBe('rgb(0,170,0)');
-    const [mx, my] = calls.find((c) => c.name === 'moveTo')!.args as [number, number];
-    const [lx, ly] = calls.find((c) => c.name === 'lineTo')!.args as [number, number];
-    // 46 pixels along y; half a pixel step is (30/45/2, 0.5) frame pixels.
-    expect(mx).toBeCloseTo((266.5 - 30 / 90) * 2.5, 6);
-    expect(my).toBeCloseTo(286 * 2.5, 6);
-    expect(lx).toBeCloseTo((296.5 + 30 / 90) * 2.5, 6);
-    expect(ly).toBeCloseTo(332 * 2.5, 6);
+    // Centres of the end pixels, moved onto the centre of the three device pixels the stroke covers there.
+    expect(calls.find((c) => c.name === 'moveTo')!.args).toEqual([666.5, 716.5]);
+    expect(calls.find((c) => c.name === 'lineTo')!.args).toEqual([741.5, 828.5]);
+    // The same line in every view: one whole-number width, never the fractional scale.
+    expect([1, 1.8, 2, 2.4, 2.5007, 3, 3.2].map(strokeWidth)).toEqual([1, 2, 2, 2, 3, 3, 3]);
+    for (const scale of [2, 2.5007, 3.0004]) {
+      const width = strokeWidth(scale);
+      for (const v of [0, 7, 266, 1213]) {
+        const edge = strokeCentre(v, scale, width) - width / 2;
+        expect(Number.isInteger(edge)).toBe(true);
+        expect(Math.abs(edge + width / 2 - (v + 0.5) * scale)).toBeLessThanOrEqual(0.5);
+      }
+    }
+  });
+  it('横线与竖线：整设备像素的实心条，粗细恒定，不经抗锯齿；单像素线为一个方块', () => {
+    const { ctx, calls } = recording();
+    drawCommandStrokes(
+      ctx,
+      [
+        { kind: 'line', colour: 0xffff, from: { x: 549, y: 82 }, to: { x: 549, y: 104 } },
+        { kind: 'line', colour: 0xffff, from: { x: 30, y: 9 }, to: { x: 21, y: 9 } },
+        { kind: 'line', colour: 0xffff, from: { x: 5, y: 5 }, to: { x: 5, y: 5 } },
+      ],
+      2.5007,
+    );
+    expect(calls.filter((c) => c.name === 'stroke')).toHaveLength(0);
+    expect(calls.filter((c) => c.name === 'fillRect').map((c) => c.args)).toEqual([
+      [1373, 205, 3, 58],
+      [53, 22, 25, 3],
+      [12, 12, 3, 3],
+    ]);
   });
   it('虚线每段单独描边；rear 过滤按引擎的前后两遍', () => {
     const pattern = [1, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 0, 0, 0].map(Boolean);
@@ -210,20 +237,24 @@ describe('命令叠加层 HD 绘制', () => {
     });
     const both = recording();
     drawCommandStrokes(both.ctx, [line(true), line(false)], 2);
-    expect(both.calls.filter((c) => c.name === 'moveTo')).toHaveLength(6);
+    expect(both.calls.filter((c) => c.name === 'fillRect')).toHaveLength(6);
     const front = recording();
     drawCommandStrokes(front.ctx, [line(true), line(false)], 2, false);
-    const moves = front.calls.filter((c) => c.name === 'moveTo').map((c) => c.args);
-    expect(moves).toEqual([
-      [0, 21],
-      [16, 21],
-      [32, 21],
+    expect(front.calls.filter((c) => c.name === 'fillRect').map((c) => c.args)).toEqual([
+      [0, 20, 10, 2],
+      [16, 20, 10, 2],
+      [32, 20, 8, 2],
     ]);
-    expect(front.calls.filter((c) => c.name === 'lineTo').map((c) => c.args)).toEqual([
-      [10, 21],
-      [26, 21],
-      [40, 21],
-    ]);
+    // A slanted dashed line keeps square run ends half a pixel beyond its end pixels.
+    const slanted = recording();
+    drawCommandStrokes(
+      slanted.ctx,
+      [{ kind: 'line', colour: 0xfd7d, from: { x: 0, y: 0 }, to: { x: 19, y: 38 }, dash: { pattern, offset: 0 } }],
+      2,
+    );
+    expect(slanted.calls.filter((c) => c.name === 'moveTo')).toHaveLength(5);
+    expect(slanted.calls.find((c) => c.name === 'stroke')!.style.lineCap).toBe('butt');
+    expect(slanted.calls.find((c) => c.name === 'moveTo')!.args).toEqual([0.5, 0]);
   });
   it('建筑选择框：后半部里汇于后下角的三条边被建筑挡住，不画；后上角与前半部保留', () => {
     const edge = (rear: boolean, a: [number, number], b: [number, number]): CommandStroke => ({
@@ -259,6 +290,8 @@ describe('命令叠加层 HD 绘制', () => {
     expect(hiddenRearBoxEdges(rear.map((line) => ({ ...line, source: 'rally-line' }))).size).toBe(0);
     const { ctx, calls } = recording();
     drawCommandStrokes(ctx, [...rear, ...front], 1);
-    expect(calls.filter((c) => c.name === 'stroke')).toHaveLength(rear.length + front.length - 3);
+    // Three vertical edges remain (bars); the eight slanted ones are strokes.
+    expect(calls.filter((c) => c.name === 'stroke')).toHaveLength(8);
+    expect(calls.filter((c) => c.name === 'fillRect')).toHaveLength(3);
   });
 });

@@ -220,13 +220,14 @@ switches it off for the session. Only native 16-bit pictures use it; indexed and
 
 ## Command overlays from the draw journal (`hd-cmd=1`, native route, development)
 
-The drag band, the building placement grid, the action lines of selected units, the rally-point lines and the selection
-box of buildings are redrawn by the HD page at device density from the game's own leaf draw calls, and the game's
+The drag band, the building placement grid, the action lines of selected units, the rally-point lines, the selection
+box of buildings and the health bars (bar frame and health ticks of mobile objects, health pip row of buildings) are
+redrawn by the HD page at device density from the game's own leaf draw calls, and the game's
 pixels for them are removed. Nothing is inferred from game state: the arguments the engine passed to its primitives are
 the state.
 
 - **Gates** (`src/games/yr/tacticalPassthrough.ts`; categories `dragBand` 8, `placement` 16, `commandLines` 32,
-  `rallyLines` 64, `waypointLines` 128, `brackets` 256, none part of `RENDER_PASSTHROUGH_ALL`). Each element's caller
+  `rallyLines` 64, `waypointLines` 128, `brackets` 256, `healthBars` 512, none part of `RENDER_PASSTHROUGH_ALL`). Each element's caller
   runs inside a journal *scope* (scope count and scope id in the depth word, `src/games/shared/guestGates.ts`); only
   primitives that carry a `record` spec react. They append a 128-byte record (ecx, edx, stack arguments, up to three
   pointed-to blocks copied because they live on the caller's stack, and the id of the enclosing scope) instead of
@@ -240,7 +241,16 @@ the state.
   | Rally-point lines | `call 0x6DA9D0` at `0x6D4648` / `0x6D46CF` | `+0x4C` dashed line (pattern `0x842930`: a black line and two house-colour lines one pixel apart) |
   | Waypoint paths | `call 0x6DAD60` at `0x6D463F` / `0x6D46C6` | `+0x4C`, `+0x50` (see Limits) |
   | Selection box of buildings | building vtable `+0x10C` DrawBehind `0x6F60D0` (rear half, scope id) and TacticalClass vtable `+0x60` `0x6DBB60` (every edge) | `+0x34` depth-tested line |
+  | Health bars | entry of `TechnoClass::DrawHealthBar` `0x6F64A0` (vtable `+0x44C` of every techno class, no direct caller); its callee `DrawPips` `0x709A90` is entered *unscoped* (`unscope` action), so passenger and ammo pips and the group number stay native | `CC_Draw_Shape` `0x4AED70` with the shape `[0xAC147C]` (PIPS.SHP: ticks, building pips) or `[0xAC1478]` (PIPBRD.SHP: bar frame), as compact marks |
 
+  Health bars are many small draws per frame (18 for one selected vehicle), so they are not 128-byte records but
+  *compact marks* (`GateMarkSpec`, 32 bytes) in a separate area at the end of the journal block (2048 marks; block
+  version 2): shape slot, frame, the point and blitter flags passed, the object (`esi` of the bar routine) and the
+  object's screen point of that draw (the two dwords at `edi`, the routine's location argument). The frame is the
+  engine's decision: PIPS frame 16 / 17 / 18 for a mobile object's green / yellow / red ticks (Rules thresholds at
+  `+0x1700` / `+0x1708`, compared at `0x6F69BC` / `0x6F69DE`), frame 1 / 2 / 4 for a building's filled pips and frame 0
+  for its empty ones; the number of marks is the engine's tick or pip count. When the area is full the remaining
+  draws of that frame run natively and are counted (`marksFallback`): nothing is dropped.
   Journal memory (36 KiB, 287 records) is reserved only when the host asks
   (`installYrTacticalPassthrough(..., { journal: true })`; the native host does).
 - **Frame coherence**: the passthrough redraw stub rewinds the journal at the start of every `GScreenClass::Render`
@@ -264,20 +274,50 @@ the state.
     the game keeps its own grid. Frame 0 is placeable, frame 2 and above blocked (frame = slope + 2). Both of the
     game's passes use the plain opaque blitter, so the grid lies over buildings and units in the original picture
     too; the HD grid is drawn once, on top.
-  - A line is one frame pixel wide through the centres of the end pixels the game passed, extended half a pixel at
-    each end, stroked anti-aliased at the view scale. A dashed line is stroked run by run from the game's pattern and
-    phase (`dashRuns` mirrors `0x4C0750`, including its end swap), so the dash length and the marching speed are the
+  - Every stroke of the layer is `strokeWidth(scale)` device pixels wide: the view scale rounded to a whole number
+    (2 / 3 / 3 for the wide / moderate / classic views). The scale is not a round number (3456 device pixels over a
+    1382-pixel frame is 2.5007), and a stroke exactly that wide covers two or three device pixels with a grey fringe
+    depending on where it falls, so neighbouring lines of one box looked unequal. A horizontal or vertical line is a
+    filled bar on whole device pixels. Any other line is stroked anti-aliased between the centres of its end pixels,
+    snapped to the centre of the device pixels the stroke covers there (`strokeCentre`), with round ends, so the edges
+    meeting at a box corner close cleanly. A dashed line is stroked run by run from the game's pattern and phase
+    (`dashRuns` mirrors `0x4C0750`, including its end swap), so the dash length and the marching speed are the
     game's: the phase comes from the logic frame counter (`(0x7FFFFFFF - frame) % 15` for action lines). End squares
-    are filled rectangles snapped to device pixels.
+    keep one device size (`round(3 x scale)`) centred on their true centre; the drag band's four bars have the same
+    width as every other stroke.
   - Selection box: every recorded edge is drawn except the three that meet at the rear bottom corner of the box
     (`hiddenRearBoxEdges`), which the original hides behind the building it draws afterwards.
+  - Health bars (`packages/hd-renderer/src/ui/markView.ts`, art `_ui/pips/pips.json` from `pnpm hd:ui -- pips`: every
+    frame of PIPS.SHP and PIPBRD.SHP with its exact `palette.pal` colours). The marks of one object are composed once
+    into a small picture, cached by content, and drawn with one image copy per frame on whole device pixels. Frames
+    whose crop is a solid rectangle (bar frame, ticks) are redrawn as rectangles on a device-pixel lattice: every tick
+    `round(2 x scale)` device pixels wide, the frame's lines `round(scale)` thick on all four sides (plain nearest
+    scaling at 2.5 gives ticks of two widths). Shaped frames (building pips) are enlarged by three Scale2x steps and
+    resampled smoothly to the device size, each pip on whole device pixels, in the game's draw order. A mark is
+    placed like the game places it: the point is the centre of the shape canvas when flag `0x200` is set, plus the
+    frame's crop offset. Without the art, or once a mark arrives that has no frame in it, the health bars are handed
+    back to the game (`capabilities().marks`); `hd-cmd-bars=0` does the same for A/B checks.
+  - Marks follow the presented object: the layer moves the marks of one object by the distance between the screen
+    point the game drew them around (journalled with the marks) and the point where the HD view presents that object
+    now (`LiveView.presentedPixel`: a mobile object's shown pose on the presented camera, a building's engine
+    position), on every HD frame. Bar and body therefore move as one, in device-pixel steps, whichever logic frame
+    the journal shows; no frame bookkeeping is involved. The journal's anchor was measured to be the object's
+    position one logic frame before the state it arrives with. The layer redraws after an HD frame only when a mark
+    group's device position changed, and does no canvas work at all while the overlay is empty.
 - **Limits**:
   - The original tests the selection-box edges against its depth buffer: in an original picture the edges at ground
     level and the lowest 15 to 19 pixels of the vertical edges are missing, as are the parts behind taller art. The
     HD layer has no such buffer (with the object passthrough on, the game's own buffer is not filled either) and draws
     those edges completely, so the HD box shows more of the box than the original.
-  - Health bars, pips, group numbers and rank marks stay native pixels: they share shape draws with the fixed-mark
-    and mark-follow paths above, and are not journalled. Mobile units have no box in this game, only the bar.
+  - Passenger and ammo pips, group numbers, the primary-building label and rank marks stay native pixels (rank marks
+    with the sharp art above; the others step-smoothed) and follow their object through the mark-follow path above in
+    whole engine pixels, while the HD bar follows in device pixels. Mobile units have no box in this game, only the
+    bar.
+  - The bar frame is drawn by the game with blitter flag `0x800` (darkened through the lighting buffer, like the rank
+    marks); the HD bar is drawn at full brightness. Bars are not clipped to the rectangle the game passed: the
+    sidebar's opaque native pixels cover the layer there.
+  - At a view scale where `2 x scale` is not close to a whole number the HD bar is up to half a device pixel per tick
+    longer or shorter than the original (anchored at its first tick); at the three named views it is exact.
   - Waypoint paths (hold the waypoint key) were observed to stay native: their thick line is not drawn through the
     scoped `0x6DAD60` primitives, and the draw site was not identified. Mind-control links (`0x472160`), the building
     ghost and the node marks of paths also stay native.

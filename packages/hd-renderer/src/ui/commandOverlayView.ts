@@ -1,3 +1,12 @@
+import {
+  drawCommandMarks,
+  type CommandMark,
+  type DrawnMarkGroup,
+  type MarkArt,
+  type MarkCanvas,
+  type MarkSpriteCache,
+} from './markView';
+
 /**
  * Native-resolution drawing of the command overlays the game journals at its leaf draw calls (drag band, placement
  * grid). Structural input only: this package never imports the application's game contracts. Coordinates are frame
@@ -31,6 +40,17 @@ export interface CommandOverlay {
   rectangles: { rect: CommandRect; clip: CommandRect; colour: number }[];
   placementCells: { frame: number; x: number; y: number; flags: number; clip: CommandRect; pass?: 0 | 1 }[];
   strokes?: CommandStroke[];
+  /** Small shape draws of battlefield marks (health bars), see markView.ts. */
+  marks?: CommandMark[];
+}
+
+/** What drawing the marks needs besides the overlay: art, the picture cache and where each object is presented. */
+export interface CommandMarkDrawing {
+  art: MarkArt;
+  cache: MarkSpriteCache;
+  createCanvas: (width: number, height: number) => MarkCanvas | null;
+  presented?: ((owner: number, anchor: { x: number; y: number }) => { x: number; y: number } | null) | null;
+  drawn?: DrawnMarkGroup[];
 }
 
 /** RGB565 to 8-bit channels by bit replication, the expansion the frame renderer applies to native pixels. */
@@ -160,7 +180,8 @@ export function hiddenRearBoxEdges(strokes: readonly CommandStroke[]): Set<Comma
  *   ends, so the edges that meet at a corner of a selection box close without a notch or a spur.
  * - A dashed line is stroked run by run with the game's own pattern and phase, so its animation is the game's; the
  *   runs keep square ends half a pixel beyond their end pixels, like the pixels they replace.
- * - A filled rectangle keeps one device size for one frame size, centred on its true centre.
+ * - A single pixel is a square of that width. A filled rectangle keeps one device size for one frame size, centred on
+ *   its true centre.
  * `rear` selects the strokes the game draws before (true) or after (false) the world objects; undefined draws all.
  */
 export function drawCommandStrokes(
@@ -207,7 +228,9 @@ export function drawCommandStrokes(
     ctx.fillStyle = colour;
     ctx.lineWidth = width;
     const runs = dash ? dashRuns(from, to, dash) : [[0, count - 1] as [number, number]];
-    if (dx === 0 || dy === 0) {
+    if (count === 1) {
+      ctx.fillRect(centre(from.x) - half, centre(from.y) - half, width, width);
+    } else if (dx === 0 || dy === 0) {
       // Pixel i of the line, counted from `from`, as whole device pixels: [start(i), start(i + 1)) along the line.
       const along = dx === 0 ? from.y : from.x,
         step = dx === 0 ? Math.sign(dy) : Math.sign(dx);
@@ -217,7 +240,7 @@ export function drawCommandStrokes(
         const a = edge(first),
           b = edge(last + 1);
         const start = Math.min(a, b),
-          length = Math.max(width > Math.abs(b - a) && !dash ? width : 1, Math.abs(b - a));
+          length = Math.max(1, Math.abs(b - a));
         if (dx === 0) ctx.fillRect(across, start, width, length);
         else ctx.fillRect(start, across, length, width);
       }
@@ -405,9 +428,22 @@ export function drawCommandOverlay(
   overlay: CommandOverlay,
   scale: number,
   placeArt: PlaceArt | null = null,
+  marks: CommandMarkDrawing | null = null,
 ): void {
   if (overlay.strokes) drawCommandStrokes(ctx, overlay.strokes, scale, true);
   if (placeArt) drawPlacementCells(ctx, overlay.placementCells, placeArt, scale);
   if (overlay.strokes) drawCommandStrokes(ctx, overlay.strokes, scale, false);
+  // The game draws health bars with each object's extras, after the world and before the drag band.
+  if (marks && overlay.marks?.length)
+    drawCommandMarks(
+      ctx as never,
+      overlay.marks,
+      marks.art,
+      scale,
+      marks.cache,
+      marks.createCanvas,
+      marks.presented,
+      marks.drawn,
+    );
   for (const band of overlay.rectangles) drawBandRectangle(ctx, band.rect, band.clip, band.colour, scale);
 }

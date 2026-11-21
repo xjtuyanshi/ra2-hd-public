@@ -1034,6 +1034,8 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
   /** `hd-cmd-lines=<flags>` (development) limits the line elements taken over, for A/B checks; default all. */
   const commandLineParam = params.get('hd-cmd-lines');
   const commandLineMask = /^\d+$/.test(commandLineParam ?? '') ? Number(commandLineParam) : COMMAND_LINE_FLAGS;
+  /** `hd-cmd-bars=0` (development) leaves the health bars to the game, for A/B checks. */
+  const commandBars = params.get('hd-cmd-bars') !== '0';
   let commandOverlayAlive = false;
   const wantedFlags = () => {
     const caps = commandOverlayAlive ? commandLayer?.capabilities() : null;
@@ -1042,7 +1044,8 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
       passthroughFlags |
       (caps.dragBand ? RENDER_PASSTHROUGH.dragBand : 0) |
       (caps.placement ? RENDER_PASSTHROUGH.placement : 0) |
-      (caps.lines ? COMMAND_LINE_FLAGS & commandLineMask : 0)
+      (caps.lines ? COMMAND_LINE_FLAGS & commandLineMask : 0) |
+      (caps.marks && commandBars ? RENDER_PASSTHROUGH.healthBars : 0)
     );
   };
   /** Only the terrain category fills the tactical view with the key colour; without it no pixel could be keyed. */
@@ -1125,6 +1128,33 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
    * every mark where the game drew it (A/B comparison).
    */
   const markFollow = params.get('hd-mark-follow') !== '0';
+  /**
+   * HD marks (health bars drawn by the command layer from the draw journal) are attached to the object as the view
+   * presents it now: the layer moves a mark by the distance between this point and the screen point the game drew
+   * the mark around, so bar and body move as one on every display frame, without rounding to engine pixels. A
+   * building is presented at its engine position; an object the view does not know keeps the game's position.
+   */
+  const markOwners = new Map<number, { uid: number; at?: { x: number; y: number; z: number } }>();
+  let markOwnersState: GameRenderState | null = null;
+  const presentedMarkPoint = (owner: number): { x: number; y: number } | null => {
+    const state = latestState;
+    if (!live || !state) return null;
+    if (state !== markOwnersState) {
+      markOwnersState = state;
+      markOwners.clear();
+      for (const object of state.objects)
+        markOwners.set(
+          object.id,
+          object.kind === 'building'
+            ? { uid: object.uid, at: { x: object.x, y: object.y, z: object.z } }
+            : { uid: object.uid },
+        );
+    }
+    const known = markOwners.get(owner);
+    const point = known ? live.presentedPixel(known.uid, known.at) : null;
+    const rect = keyRect;
+    return point ? { x: point.x + (rect?.x ?? 0), y: point.y + (rect?.y ?? 0) } : null;
+  };
   const updateMarkShift = (redraw: boolean) => {
     const picture = shiftPicture;
     const depicted =
@@ -2280,6 +2310,7 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
         }
         live.render();
         updateMarkShift(true);
+        commandLayer?.present(markFollow ? presentedMarkPoint : null);
         diagnostics?.draw(enabled && revealed && !!hole);
         shownFrames++;
         if (enabled && revealed && hole) host.presented?.(pushed?.frame ?? stateFrame);
@@ -2363,7 +2394,56 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
           requested: passthroughRequest,
           confirmed: passthroughConfirmed,
           journal: latestState?.commandOverlay ? structuredClone(latestState.commandOverlay) : null,
+          /** Drawing cost and the mark groups of the command layer's last drawing. */
+          layer: commandLayer?.stats() ?? null,
+          /**
+           * Per journalled mark owner: the screen point the game drew its marks around, the point computed from the
+           * object's position in the same state, and the point the HD view presents it at now (measurements).
+           */
+          get marks() {
+            const state = latestState;
+            const seen = new Set<number>();
+            const view = state?.view;
+            return (state?.commandOverlay?.marks ?? []).flatMap((mark) => {
+              if (seen.has(mark.owner)) return [];
+              seen.add(mark.owner);
+              const object = state!.objects.find((candidate) => candidate.id === mark.owner);
+              return [
+                {
+                  owner: mark.owner,
+                  uid: object?.uid ?? null,
+                  kind: object?.kind ?? null,
+                  type: object?.type ?? null,
+                  frame: state!.frame,
+                  anchor: mark.anchor ?? null,
+                  state:
+                    object && view
+                      ? {
+                          x: ((object.x - object.y) * 30) / 256 - view.x,
+                          y: ((object.x + object.y) * 15) / 256 - (object.z * 15) / 104 - view.y,
+                        }
+                      : null,
+                  presented: presentedMarkPoint(mark.owner),
+                },
+              ];
+            });
+          },
         };
+      },
+      /** Objects of the last state with their tactical-view pixel in that state (test drivers aim clicks with it). */
+      get objects() {
+        const state = latestState;
+        const view = state?.view;
+        if (!state || !view) return [];
+        return state.objects.map((object) => ({
+          id: object.id,
+          uid: object.uid,
+          kind: object.kind,
+          type: object.type,
+          owner: object.owner,
+          x: Math.round(((object.x - object.y) * 30) / 256 - view.x),
+          y: Math.round(((object.x + object.y) * 15) / 256 - (object.z * 15) / 104 - view.y),
+        }));
       },
       get state() {
         // Return a detached copy so console/test drivers cannot mutate the live bridge's retained snapshot.

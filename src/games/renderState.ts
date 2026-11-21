@@ -74,6 +74,29 @@ export interface GameCommandOverlay {
    * filled rectangles, each with the packed RGB565 colour the game used and the element that issued it.
    */
   strokes: GameCommandStroke[];
+  /**
+   * Small shape draws of battlefield marks in the game's draw order (health-bar frames, health ticks, building health
+   * pips), present when the game journals them. `fallback` counts the marks of that frame the game drew itself
+   * because its journal was full: those are on the native picture, not in this list.
+   */
+  marks?: GameCommandMark[];
+  marksFallback?: number;
+}
+
+/**
+ * One shape draw of a battlefield mark: which of the game's mark shapes (`shape`, the game's own order), the source
+ * frame the game chose (it encodes the state, for example the health colour), the point and blitter flags it passed,
+ * the object the mark belongs to (`owner`, the object's `id`) and that object's screen point in the same draw
+ * (`anchor`), so a host can keep the mark attached to the object where it presents it.
+ */
+export interface GameCommandMark {
+  shape: number;
+  frame: number;
+  x: number;
+  y: number;
+  flags: number;
+  owner: number;
+  anchor?: { x: number; y: number };
 }
 
 /** Which element of the game issued a stroke; `rear` strokes are drawn by the game before the world objects. */

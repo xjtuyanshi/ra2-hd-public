@@ -7,7 +7,8 @@ import { YR_JOURNAL_KIND, YR_JOURNAL_SCOPE } from './tacticalPassthrough';
  * Decodes the draw-argument journal that the passthrough gates keep in guest memory (src/games/shared/guestGates.ts,
  * `record`): the leaf arguments of DrawRectEx (drag band), of the PLACE.SHP CC_Draw_Shape calls (placement grid) and
  * of the line and fill primitives issued inside the command-overlay scopes (action, rally and waypoint lines, the
- * selection box of buildings), exactly as the engine issued them in its last rendered frame. Nothing is inferred from game state here; a malformed
+ * selection box of buildings) and the compact marks of the health bars (frame, ticks and pips of DrawHealthBar),
+ * exactly as the engine issued them in its last rendered frame. Nothing is inferred from game state here; a malformed
  * journal is unknown (null), never an empty set, so the native drawing is not replaced by silence.
  */
 const DEREF = GATE_JOURNAL.derefOffsets;
@@ -27,6 +28,11 @@ const SCOPE_SOURCE: Readonly<Record<number, { source: GameCommandStrokeSource; r
   // The only id-less scope is TacticalClass's world line outside DrawBehind: the front half of the selection box.
   0: { source: 'selection-box', rear: false },
 };
+/**
+ * Mark shapes by the journal's slot (`globals` order of the mark spec in tacticalPassthrough.ts): PIPS.SHP, then
+ * PIPBRD.SHP. Art manifests list their shapes in this order.
+ */
+export const YR_MARK_SHAPES = ['pips', 'pipbrd'] as const;
 /** Coordinates beyond any surface: a record holding them is not a draw call this reader understands. */
 const COORDINATE_LIMIT = 1 << 15;
 
@@ -52,10 +58,19 @@ export function readYrCommandOverlayStatus(memory: GuestMemoryAccessor, range: Y
     const bytes = memory.bytes(address, size);
     if (bytes.length !== size) return fail('short');
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const capacity = Math.floor((size - GATE_JOURNAL.records) / GATE_JOURNAL.recordSize);
+    const version = view.getUint32(GATE_JOURNAL.version, true);
+    // Version 2 blocks end in a compact mark area that starts at `markBase`.
+    const markBase = version === 2 ? view.getUint32(GATE_JOURNAL.markBase, true) - address : size;
+    if (
+      (version !== 1 && version !== 2) ||
+      markBase < GATE_JOURNAL.records + GATE_JOURNAL.recordSize ||
+      markBase > size ||
+      (size - markBase) % GATE_JOURNAL.markSize
+    )
+      return fail('header');
+    const capacity = Math.floor((markBase - GATE_JOURNAL.records) / GATE_JOURNAL.recordSize);
     if (
       view.getUint32(GATE_JOURNAL.magic, true) !== GATE_JOURNAL_MAGIC ||
-      view.getUint32(GATE_JOURNAL.version, true) !== 1 ||
       view.getUint32(GATE_JOURNAL.recordBytes, true) !== GATE_JOURNAL.recordSize ||
       view.getUint32(GATE_JOURNAL.capacity, true) !== capacity
     )
@@ -119,12 +134,43 @@ export function readYrCommandOverlayStatus(memory: GuestMemoryAccessor, range: Y
         });
       } else return fail('kind');
     }
+    let markPointer = 0;
+    if (version === 2) {
+      markPointer = view.getUint32(GATE_JOURNAL.markPointer, true);
+      const usedMarks = markPointer - address - markBase;
+      if (usedMarks < 0 || usedMarks % GATE_JOURNAL.markSize || markBase + usedMarks > size) return fail('mark-pointer');
+      result.marks = [];
+      result.marksFallback = view.getUint32(GATE_JOURNAL.markFallback, true);
+      for (let at = markBase; at < markBase + usedMarks; at += GATE_JOURNAL.markSize) {
+        const header = view.getUint32(at, true);
+        const shape = (header >>> 16) & 0xff;
+        const mark = { frame: i32(at + 4), x: i32(at + 8), y: i32(at + 12) };
+        if (
+          (header & 0xff) !== YR_JOURNAL_KIND.mark ||
+          ((header >>> 8) & 0xff) !== YR_JOURNAL_SCOPE.healthBar ||
+          shape >= YR_MARK_SHAPES.length ||
+          mark.frame < 0 ||
+          mark.frame > 0xffff ||
+          !sane(mark.x, mark.y)
+        )
+          return fail('mark');
+        const anchor = { x: i32(at + 24), y: i32(at + 28) };
+        result.marks.push({
+          shape,
+          ...mark,
+          flags: view.getUint32(at + 16, true),
+          owner: view.getUint32(at + 20, true),
+          ...(header & (1 << 24) && sane(anchor.x, anchor.y) ? { anchor } : {}),
+        });
+      }
+    }
     // The mirror is an immutable image of one frame boundary, but a live accessor can change under the read.
     const again = memory.bytes(address, GATE_JOURNAL.records);
     const recheck = new DataView(again.buffer, again.byteOffset, again.byteLength);
     if (
       recheck.getUint32(GATE_JOURNAL.stamp, true) !== stamp ||
-      recheck.getUint32(GATE_JOURNAL.writePointer, true) !== pointer
+      recheck.getUint32(GATE_JOURNAL.writePointer, true) !== pointer ||
+      (version === 2 && recheck.getUint32(GATE_JOURNAL.markPointer, true) !== markPointer)
     )
       return fail('changed');
     return { overlay: result, status: 'ok' };

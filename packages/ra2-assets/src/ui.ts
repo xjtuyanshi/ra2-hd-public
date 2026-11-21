@@ -257,6 +257,60 @@ export function buildPowerArt(
 }
 
 /**
+ * Battlefield mark shapes (YR PIPS.SHP and PIPBRD.SHP: health ticks, building health pips, the health-bar frame) with
+ * each frame's exact palette colours, so the HD layer can redraw the marks the game journals at any density. Shapes
+ * keep the caller's order (the game's mark-shape order); a frame is its crop inside the shape canvas with rows of
+ * `#rrggbb` tokens (`.` for a transparent pixel), null when it has no opaque pixel. Nothing is resampled here.
+ */
+export interface PipArtManifest {
+  version: 1;
+  shapes: {
+    id: string;
+    width: number;
+    height: number;
+    frames: ({ x: number; y: number; width: number; height: number; rows: string[] } | null)[];
+  }[];
+}
+
+export function buildPipArt(entries: readonly { id: string; shape: ShpFile; palette: Palette }[]): PipArtManifest {
+  if (!entries.length) throw new Error('No mark shapes listed');
+  const shapes: PipArtManifest['shapes'] = [];
+  for (const { id, shape, palette } of entries) {
+    if (shape.count < 1 || shape.count > 256 || shape.cx < 1 || shape.cy < 1 || shape.cx > 256 || shape.cy > 256)
+      throw new Error(`Unexpected mark shape ${id}`);
+    const frames: PipArtManifest['shapes'][number]['frames'] = [];
+    for (let index = 0; index < shape.count; index++) {
+      const frame = shape.frame(index);
+      const rows: string[] = [];
+      let opaque = false;
+      for (let y = 0; y < frame.cy; y++) {
+        const tokens: string[] = [];
+        for (let x = 0; x < frame.cx; x++) {
+          const colour = frame.pixels[y * frame.cx + x]!;
+          if (!colour) {
+            tokens.push('.');
+            continue;
+          }
+          opaque = true;
+          const [r, g, b] = palette.rgba(colour);
+          tokens.push(`#${[r, g, b].map((channel) => channel!.toString(16).padStart(2, '0')).join('')}`);
+        }
+        rows.push(tokens.join(' '));
+      }
+      const inside =
+        frame.x >= 0 && frame.y >= 0 && frame.x + frame.cx <= shape.cx && frame.y + frame.cy <= shape.cy;
+      frames.push(
+        opaque && inside && frame.cx > 0 && frame.cy > 0
+          ? { x: frame.x, y: frame.y, width: frame.cx, height: frame.cy, rows }
+          : null,
+      );
+    }
+    shapes.push({ id, width: shape.cx, height: shape.cy, frames });
+  }
+  return { version: 1, shapes };
+}
+
+/**
  * Building placement grid shapes (YR PLACE.SHP): every frame's opaque pixels as row spans so the HD layer can redraw
  * each cell as a vector polygon at any density. `rows` entries are `[x0, x1, y]` in canvas pixels with `x1` exclusive;
  * the game draws the canvas centred on the cell anchor (offset `-(width >> 1), -(height >> 1)`). `colour` is the

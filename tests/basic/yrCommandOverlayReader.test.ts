@@ -7,12 +7,37 @@ import { YR_JOURNAL_BYTES, YR_JOURNAL_KIND, YR_JOURNAL_SCOPE } from '../../src/g
 const BASE = 0x20000;
 const range = { address: BASE, size: YR_JOURNAL_BYTES };
 
-function journal(records: number[][], options: { stamp?: number; overflow?: number; pointerSkew?: number } = {}) {
+const MARK_BYTES = 0x10000;
+const MARK_BASE = YR_JOURNAL_BYTES - MARK_BYTES;
+interface MarkOptions {
+  marks: number[][];
+  fallback?: number;
+  markSkew?: number;
+}
+
+function journal(
+  records: number[][],
+  options: { stamp?: number; overflow?: number; pointerSkew?: number; v2?: MarkOptions } = {},
+) {
   const bytes = new Uint8Array(BASE + YR_JOURNAL_BYTES);
   const view = new DataView(bytes.buffer);
-  const capacity = Math.floor((YR_JOURNAL_BYTES - GATE_JOURNAL.records) / GATE_JOURNAL.recordSize);
+  const capacity = Math.floor(
+    ((options.v2 ? MARK_BASE : YR_JOURNAL_BYTES) - GATE_JOURNAL.records) / GATE_JOURNAL.recordSize,
+  );
   view.setUint32(BASE + GATE_JOURNAL.magic, GATE_JOURNAL_MAGIC, true);
-  view.setUint32(BASE + GATE_JOURNAL.version, 1, true);
+  view.setUint32(BASE + GATE_JOURNAL.version, options.v2 ? 2 : 1, true);
+  if (options.v2) {
+    view.setUint32(BASE + GATE_JOURNAL.markBase, BASE + MARK_BASE, true);
+    view.setUint32(BASE + GATE_JOURNAL.markFallback, options.v2.fallback ?? 0, true);
+    view.setUint32(
+      BASE + GATE_JOURNAL.markPointer,
+      BASE + MARK_BASE + options.v2.marks.length * GATE_JOURNAL.markSize + (options.v2.markSkew ?? 0),
+      true,
+    );
+    options.v2.marks.forEach((mark, i) =>
+      mark.forEach((value, j) => view.setInt32(BASE + MARK_BASE + i * GATE_JOURNAL.markSize + j * 4, value, true)),
+    );
+  }
   view.setUint32(BASE + GATE_JOURNAL.recordBytes, GATE_JOURNAL.recordSize, true);
   view.setUint32(BASE + GATE_JOURNAL.capacity, capacity, true);
   view.setUint32(BASE + GATE_JOURNAL.stamp, options.stamp ?? 7, true);
@@ -268,5 +293,34 @@ describe('YR 命令叠加层参数日志读取', () => {
       readYrCommandOverlayStatus(createByteViewAccessor(new Uint8Array(BASE + YR_JOURNAL_BYTES)), range).status,
     ).toBe('header');
     expect(readYrCommandOverlayStatus(ok, { address: BASE + 1, size: YR_JOURNAL_BYTES }).status).toBe('range');
+  });
+  it('血条标记（第 2 版日志的紧凑区）：形状槽、帧号、位置、标志、所属对象与锚点原样解码', () => {
+    const header = (slot: number, anchor: boolean) =>
+      YR_JOURNAL_KIND.mark | (YR_JOURNAL_SCOPE.healthBar << 8) | (slot << 16) | (anchor ? 1 << 24 : 0);
+    const marks = [
+      [header(1, true), 0, 636, 178, 0xe00, 0x17c4_d1c0, 635, 204],
+      [header(0, true), 16, 620, 179, 0x600, 0x17c4_d1c0, 635, 204],
+      [header(0, false), 2, -12, 40, 0x600, 0x17e6_2ee0, 0x7fff_ffff, 5],
+    ];
+    const read = readYrCommandOverlayStatus(journal([rectRecord([1, 2, 3, 4], 0xffff)], { v2: { marks, fallback: 4 } }), range);
+    expect(read.status).toBe('ok');
+    expect(read.overlay!.rectangles).toHaveLength(1);
+    expect(read.overlay!.marksFallback).toBe(4);
+    expect(read.overlay!.marks).toEqual([
+      { shape: 1, frame: 0, x: 636, y: 178, flags: 0xe00, owner: 0x17c4_d1c0, anchor: { x: 635, y: 204 } },
+      { shape: 0, frame: 16, x: 620, y: 179, flags: 0x600, owner: 0x17c4_d1c0, anchor: { x: 635, y: 204 } },
+      { shape: 0, frame: 2, x: -12, y: 40, flags: 0x600, owner: 0x17e6_2ee0 },
+    ]);
+    // A version 2 journal without marks is a known empty list; a version 1 journal has no list at all.
+    expect(readYrCommandOverlay(journal([], { v2: { marks: [] } }), range)?.marks).toEqual([]);
+    expect(readYrCommandOverlay(journal([]), range)?.marks).toBeUndefined();
+    // Unknown slot, foreign scope, wild coordinates or a torn pointer: unknown, never a partial list.
+    const status = (v2: MarkOptions) => readYrCommandOverlayStatus(journal([], { v2 }), range).status;
+    expect(status({ marks: [[header(2, true), 0, 1, 1, 0, 1, 1, 1]] })).toBe('mark');
+    expect(status({ marks: [[YR_JOURNAL_KIND.mark | (3 << 8), 0, 1, 1, 0, 1, 1, 1]] })).toBe('mark');
+    expect(status({ marks: [[header(0, true), 16, 1 << 20, 1, 0, 1, 1, 1]] })).toBe('mark');
+    expect(status({ marks: [[header(0, true), -1, 1, 1, 0, 1, 1, 1]] })).toBe('mark');
+    expect(status({ marks: [], markSkew: 4 })).toBe('mark-pointer');
+    expect(status({ marks: [], markSkew: -GATE_JOURNAL.markSize })).toBe('mark-pointer');
   });
 });

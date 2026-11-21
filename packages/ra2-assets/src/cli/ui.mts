@@ -5,10 +5,18 @@ import { parseArgs } from 'node:util';
 import { ShpFile } from 'ra2-formats';
 import { YR_UI, yrCameos, yrPowerShapes, yrTabStrips } from '../games/yrUi.ts';
 import { GameInstall } from '../node/install.ts';
-import { writeCameos, writeCursor, writeMarks, writePlaceArt, writePowerArt, writeUiStrip } from '../node/ui.ts';
+import {
+  writeCameos,
+  writeCursor,
+  writeMarks,
+  writePipArt,
+  writePlaceArt,
+  writePowerArt,
+  writeUiStrip,
+} from '../node/ui.ts';
 
 const usage =
-  'usage: ui <cameos|cursor|tabs|marks|power|place> --game <install> --out <dir> [--shape <file>] [--palette <file>]';
+  'usage: ui <cameos|cursor|tabs|marks|power|place|pips> --game <install> --out <dir> [--shape <file>] [--palette <file>]';
 try {
   const { values, positionals } = parseArgs({
     args: process.argv.slice(2).filter((a) => a !== '--'),
@@ -27,7 +35,7 @@ try {
     !values.game ||
     !values.out ||
     positionals.length !== 1 ||
-    !['cameos', 'cursor', 'tabs', 'marks', 'power', 'place'].includes(command ?? '')
+    !['cameos', 'cursor', 'tabs', 'marks', 'power', 'place', 'pips'].includes(command ?? '')
   ) {
     console.log(usage);
     if (!values.help) process.exitCode = 2;
@@ -72,6 +80,14 @@ try {
       if (!bytes) throw new Error(`Missing ${YR_UI.placeShape}`);
       const palette = install.palette(values.palette ?? YR_UI.placePalette);
       console.log(JSON.stringify({ ...writePlaceArt({ out, shape: ShpFile.parse(bytes), palette }), out }));
+    } else if (command === 'pips') {
+      const palette = install.palette(values.palette ?? YR_UI.pipPalette);
+      const entries = YR_UI.pipShapes.map(({ id, file }) => {
+        const bytes = install.read(file);
+        if (!bytes) throw new Error(`Missing ${file}`);
+        return { id, shape: ShpFile.parse(bytes), palette };
+      });
+      console.log(JSON.stringify({ ...writePipArt({ out, entries }), out }));
     } else if (command === 'power') {
       console.log(JSON.stringify({ ...writePowerArt({ out, entries: yrPowerShapes(install) }), out }));
     } else if (command === 'marks') {
