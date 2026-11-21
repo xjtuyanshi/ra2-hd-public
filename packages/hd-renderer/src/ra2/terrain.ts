@@ -1221,13 +1221,22 @@ function createMaterials(
   const art: ShaderNode = vec4(grassArt(srgbScale(raw.rgb, grade), raw.rgb, nodes), raw.a);
   // The surface texture is linearly filtered for ordinary light dressing. Weather must not borrow paving from a
   // neighbouring road into a grass/sand cell; retain the established continuous night blend.
-  const paved: ShaderNode = mix(
-    pavedAt(floor(positionWorld.xz).add(0.5), nodes),
-    pavedAt(positionWorld.xz, nodes),
-    nodes.night,
+  // By day (night exactly 0, a uniform) the blend is its first term exactly: the second tap is skipped.
+  const cellPaved: ShaderNode = pavedAt(floor(positionWorld.xz).add(0.5), nodes);
+  const paved: ShaderNode = onlyWhere(
+    nodes.night.greaterThan(0),
+    mix(cellPaved, pavedAt(positionWorld.xz, nodes), nodes.night),
+    cellPaved,
+    [cellPaved],
   );
   const localLight: ShaderNode = sampleLightField(positionWorld.xz, nodes);
-  const groundWetness = wetness.mul(weatherGroundClearAt(positionWorld.xz, nodes));
+  // Without weather (the wetness uniform exactly 0) the ground is dry everywhere: the weather mask is not sampled.
+  const groundWetness: ShaderNode = onlyWhere(
+    wetness.greaterThan(0),
+    wetness.mul(weatherGroundClearAt(positionWorld.xz, nodes)),
+    float(0),
+    [],
+  );
   const wet = wetGround(art.rgb, groundWetness, paved, nodes);
   let albedo: ShaderNode = wet.albedo;
   let roughness: ShaderNode = wet.roughness;
