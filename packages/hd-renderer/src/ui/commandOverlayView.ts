@@ -42,9 +42,28 @@ export function rgb565ToCss(value: number): string {
 }
 
 /**
+ * Device pixels of one frame pixel of line work: the view scale rounded to a whole number, at least one. Every line,
+ * band and point of the overlay uses this one width, so strokes have the same weight wherever they fall on the
+ * device grid. (A width of exactly `scale`, 2.5 in the default view, covers two or three device pixels depending on
+ * the position, which made neighbouring lines look unequal.)
+ */
+export function strokeWidth(scale: number): number {
+  return Math.max(1, Math.round(scale));
+}
+
+/**
+ * Device position of the centre of frame pixel `v` for a stroke `width` device pixels wide: the centre of the whole
+ * device pixels the stroke then covers. Axis-aligned strokes filled from `centre - width / 2` are therefore sharp, and
+ * a diagonal stroke between two such centres meets them exactly.
+ */
+export function strokeCentre(v: number, scale: number, width: number): number {
+  return Math.round((v + 0.5) * scale - width / 2) + width / 2;
+}
+
+/**
  * The game's DrawRectEx outline: a one-frame-pixel border inside `rect` (inclusive of its last row and column). It is
- * drawn as four filled bars whose edges are snapped to device pixels, so the line keeps the game's colour and its
- * thickness scales with the view instead of being resampled.
+ * drawn as four filled bars on whole device pixels, all `strokeWidth` thick, so the line keeps the game's colour and
+ * its weight is the same on every side and at every position.
  */
 export function drawBandRectangle(
   ctx: CanvasRenderingContext2D,
@@ -55,20 +74,22 @@ export function drawBandRectangle(
 ): void {
   if (!(scale > 0) || rect.width < 1 || rect.height < 1) return;
   const px = (v: number) => Math.round(v * scale);
-  const left = px(rect.x),
-    top = px(rect.y),
-    right = px(rect.x + rect.width),
-    bottom = px(rect.y + rect.height);
-  const thick = Math.max(1, px(rect.x + 1) - left);
+  const width = strokeWidth(scale),
+    half = width / 2;
+  // Outer edges from the centres of the first and last pixel rows and columns, like every other stroke.
+  const left = strokeCentre(rect.x, scale, width) - half,
+    top = strokeCentre(rect.y, scale, width) - half,
+    right = Math.max(left + width, strokeCentre(rect.x + rect.width - 1, scale, width) + half),
+    bottom = Math.max(top + width, strokeCentre(rect.y + rect.height - 1, scale, width) + half);
   ctx.save();
   ctx.beginPath();
   ctx.rect(px(clip.x), px(clip.y), px(clip.x + clip.width) - px(clip.x), px(clip.y + clip.height) - px(clip.y));
   ctx.clip();
   ctx.fillStyle = rgb565ToCss(colour);
-  ctx.fillRect(left, top, right - left, thick);
-  ctx.fillRect(left, bottom - thick, right - left, thick);
-  ctx.fillRect(left, top + thick, thick, Math.max(0, bottom - top - 2 * thick));
-  ctx.fillRect(right - thick, top + thick, thick, Math.max(0, bottom - top - 2 * thick));
+  ctx.fillRect(left, top, right - left, width);
+  ctx.fillRect(left, bottom - width, right - left, width);
+  ctx.fillRect(left, top + width, width, Math.max(0, bottom - top - 2 * width));
+  ctx.fillRect(right - width, top + width, width, Math.max(0, bottom - top - 2 * width));
   ctx.restore();
 }
 
@@ -133,11 +154,14 @@ export function hiddenRearBoxEdges(strokes: readonly CommandStroke[]): Set<Comma
 }
 
 /**
- * The game's line work at device density. A line is one frame pixel wide through the centres of its end pixels and is
- * stroked anti-aliased at `scale` device pixels, extended half a pixel at both ends like the pixels it replaces; a
- * dashed line is stroked run by run with the game's own pattern and phase, so its animation is the game's. Filled
- * rectangles are snapped to device pixels. `rear` selects the strokes the game draws before (true) or after (false)
- * the world objects; undefined draws all.
+ * The game's line work at device density, every stroke `strokeWidth` device pixels wide:
+ * - A horizontal or vertical line is a filled bar on whole device pixels, covering its end pixels completely.
+ * - Any other line is stroked anti-aliased between the snapped centres of its end pixels (`strokeCentre`) with round
+ *   ends, so the edges that meet at a corner of a selection box close without a notch or a spur.
+ * - A dashed line is stroked run by run with the game's own pattern and phase, so its animation is the game's; the
+ *   runs keep square ends half a pixel beyond their end pixels, like the pixels they replace.
+ * - A filled rectangle keeps one device size for one frame size, centred on its true centre.
+ * `rear` selects the strokes the game draws before (true) or after (false) the world objects; undefined draws all.
  */
 export function drawCommandStrokes(
   ctx: CanvasRenderingContext2D,
@@ -147,6 +171,9 @@ export function drawCommandStrokes(
 ): void {
   if (!(scale > 0)) return;
   const px = (v: number) => Math.round(v * scale);
+  const width = strokeWidth(scale),
+    half = width / 2;
+  const centre = (v: number) => strokeCentre(v, scale, width);
   const hidden = hiddenRearBoxEdges(strokes);
   for (const stroke of strokes) {
     if ((rear !== undefined && !!stroke.rear !== rear) || hidden.has(stroke)) continue;
@@ -154,16 +181,22 @@ export function drawCommandStrokes(
     if (stroke.kind === 'fill') {
       const { rect } = stroke;
       if (rect.width < 1 || rect.height < 1) continue;
+      const w = Math.max(1, px(rect.width)),
+        h = Math.max(1, px(rect.height));
       ctx.fillStyle = colour;
-      ctx.fillRect(px(rect.x), px(rect.y), px(rect.x + rect.width) - px(rect.x), px(rect.y + rect.height) - px(rect.y));
+      ctx.fillRect(
+        Math.round((rect.x + rect.width / 2) * scale - w / 2),
+        Math.round((rect.y + rect.height / 2) * scale - h / 2),
+        w,
+        h,
+      );
       continue;
     }
     const { from, to, clip, dash } = stroke;
-    const count = Math.max(Math.abs(to.x - from.x), Math.abs(to.y - from.y)) + 1;
-    const at = (i: number): [number, number] => {
-      const t = count > 1 ? i / (count - 1) : 0;
-      return [(from.x + (to.x - from.x) * t + 0.5) * scale, (from.y + (to.y - from.y) * t + 0.5) * scale];
-    };
+    const dx = to.x - from.x,
+      dy = to.y - from.y;
+    const count = Math.max(Math.abs(dx), Math.abs(dy)) + 1;
+    if (!Number.isFinite(count) || count > 1 << 16) continue;
     ctx.save();
     if (clip) {
       ctx.beginPath();
@@ -172,18 +205,39 @@ export function drawCommandStrokes(
     }
     ctx.strokeStyle = colour;
     ctx.fillStyle = colour;
-    ctx.lineWidth = scale;
-    ctx.lineCap = 'butt';
-    ctx.beginPath();
-    if (count === 1) {
-      ctx.rect(from.x * scale, from.y * scale, scale, scale);
-      ctx.fill();
+    ctx.lineWidth = width;
+    const runs = dash ? dashRuns(from, to, dash) : [[0, count - 1] as [number, number]];
+    if (dx === 0 || dy === 0) {
+      // Pixel i of the line, counted from `from`, as whole device pixels: [start(i), start(i + 1)) along the line.
+      const along = dx === 0 ? from.y : from.x,
+        step = dx === 0 ? Math.sign(dy) : Math.sign(dx);
+      const edge = (i: number) => px(step < 0 ? along - i + 1 : along + i);
+      const across = centre(dx === 0 ? from.x : from.y) - half;
+      for (const [first, last] of runs) {
+        const a = edge(first),
+          b = edge(last + 1);
+        const start = Math.min(a, b),
+          length = Math.max(width > Math.abs(b - a) && !dash ? width : 1, Math.abs(b - a));
+        if (dx === 0) ctx.fillRect(across, start, width, length);
+        else ctx.fillRect(start, across, length, width);
+      }
     } else {
-      for (const [first, last] of dash ? dashRuns(from, to, dash) : [[0, count - 1] as [number, number]]) {
-        const [x0, y0] = at(first - 0.5),
-          [x1, y1] = at(last + 0.5);
-        ctx.moveTo(x0, y0);
-        ctx.lineTo(x1, y1);
+      // Device position of pixel i's centre: the snapped end centres, evenly divided, so the line is straight.
+      const x0 = centre(from.x),
+        y0 = centre(from.y),
+        x1 = centre(to.x),
+        y1 = centre(to.y);
+      const at = (i: number): [number, number] => {
+        const t = i / (count - 1);
+        return [x0 + (x1 - x0) * t, y0 + (y1 - y0) * t];
+      };
+      ctx.lineCap = dash ? 'butt' : 'round';
+      ctx.beginPath();
+      for (const [first, last] of runs) {
+        const [ax, ay] = dash ? at(first - 0.5) : at(first),
+          [bx, by] = dash ? at(last + 0.5) : at(last);
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(bx, by);
       }
       ctx.stroke();
     }

@@ -63,6 +63,7 @@ type Category =
   | 'rallyLines'
   | 'waypointLines'
   | 'brackets'
+  | 'healthBars'
   | 'always';
 
 /** Journal record kinds (`GateRecordSpec.id`), decoded by src/games/yr/commandOverlayReader.ts. */
@@ -74,6 +75,8 @@ export const YR_JOURNAL_KIND = {
   dashedLine: 5,
   line2: 6,
   depthLine: 7,
+  /** Compact mark (GateMarkSpec): a health-bar shape draw. */
+  mark: 8,
 } as const;
 /** Journal scope ids (`GateAction` scope `id`): which caller issued a recorded primitive. 0 is a scope without id. */
 export const YR_JOURNAL_SCOPE = {
@@ -87,9 +90,19 @@ export const YR_JOURNAL_SCOPE = {
   waypointBefore: 8,
   waypointAfter: 9,
   bracketRear: 10,
+  healthBar: 11,
 } as const;
 /** PLACE.SHP pointer global: CellClass 0x47EC90 and 0x6D5030 pass [0x8A03FC] to CC_Draw_Shape (0x47EF52, 0x47EF9D). */
 export const YR_PLACE_SHAPE_GLOBAL = 0x008a_03fc;
+/**
+ * Shape pointer globals of the health marks: TechnoClass::DrawHealthBar 0x6F64A0 passes [0xAC147C] (PIPS.SHP, loaded at
+ * 0x5F770A) for health ticks and building pips and [0xAC1478] (PIPBRD.SHP) for the bar frame of mobile objects. The
+ * order is the mark record's `slot` (YR_MARK_SHAPES in commandOverlayReader.ts).
+ */
+export const YR_PIPS_SHAPE_GLOBAL = 0x00ac_147c;
+export const YR_PIP_BORDER_SHAPE_GLOBAL = 0x00ac_1478;
+/** Bytes reserved for compact marks at the end of the journal block: 2048 marks of 32 bytes. */
+export const YR_JOURNAL_MARK_BYTES = 0x10000;
 const DRAW_SHAPE_RECORD: GateRecordSpec = {
   id: YR_JOURNAL_KIND.shape,
   args: 14,
@@ -99,6 +112,19 @@ const DRAW_SHAPE_RECORD: GateRecordSpec = {
     { arg: 3, dwords: 4, slot: 1 },
   ],
   shapeFilter: { arg: 0, address: YR_PLACE_SHAPE_GLOBAL },
+  // Health bars. DrawHealthBar keeps `this` in esi (0x6F64A6) and the Point2D* of the object's screen position in
+  // edi (0x6F6630 buildings, 0x6F6852 infantry, 0x6F68E8 other mobile objects) across all of its CC_Draw_Shape calls
+  // (0x6F66BA, 0x6F675F, 0x6F68B4, 0x6F6947, 0x6F6A4A), which are the only shape draws inside its scope: its one
+  // drawing callee, DrawPips, runs unscoped.
+  marks: {
+    id: YR_JOURNAL_KIND.mark,
+    scope: YR_JOURNAL_SCOPE.healthBar,
+    arg: 0,
+    globals: [YR_PIPS_SHAPE_GLOBAL, YR_PIP_BORDER_SHAPE_GLOBAL],
+    frameArg: 1,
+    pointArg: 2,
+    flagsArg: 4,
+  },
 };
 const RECT_EX_RECORD: GateRecordSpec = {
   id: YR_JOURNAL_KIND.rectEx,
@@ -142,8 +168,8 @@ const DEPTH_LINE_RECORD: GateRecordSpec = {
   args: 7,
   deref: [...points(1), { arg: 0, dwords: 4, slot: 2 }],
 };
-/** Guest memory of the argument journal: a 64-byte header and 287 records of 128 bytes. */
-export const YR_JOURNAL_BYTES = 0x9000;
+/** Guest memory of the argument journal: a 64-byte header, 287 records of 128 bytes, then the compact mark area. */
+export const YR_JOURNAL_BYTES = 0x9000 + YR_JOURNAL_MARK_BYTES;
 
 interface YrGate extends GateSpec {
   readonly category: Category;
@@ -307,6 +333,24 @@ export const YR_PASSTHROUGH_GATES: readonly YrGate[] = [
     site: { kind: 'pointer', address: 0x007f_4348 + 0x60, target: 0x006d_bb60 },
     action: { kind: 'scope' },
   },
+  // Health bars. TechnoClass::DrawHealthBar 0x6F64A0 (vtable +0x44C of every techno class, no direct caller; thiscall,
+  // ret 0xC) draws, for a building, one PIPS.SHP pip per step along the box edge (frame 1 / 2 / 4 by health state for
+  // the filled ones, frame 0 for the rest) and, for a mobile object, the PIPBRD.SHP frame (only while selected) and
+  // PIPS.SHP ticks (frame 16 / 17 / 18 by the Rules thresholds at +0x1700 / +0x1708). The counts, frames and positions
+  // are the engine's; inside the scope those shape draws become compact marks. Its tail call to DrawPips 0x709A90
+  // (vtable +0x450 at 0x6F682C / 0x6F6AB0: passenger and ammo pips, group number) runs unscoped and stays native.
+  {
+    name: 'overlay:health-bar',
+    category: 'healthBars',
+    site: { kind: 'entry', address: 0x006f_64a0, prologue: [0x83, 0xec, 0x3c, 0x53, 0x55] },
+    action: { kind: 'scope', id: YR_JOURNAL_SCOPE.healthBar },
+  },
+  {
+    name: 'overlay:health-bar:pips',
+    category: 'healthBars',
+    site: { kind: 'entry', address: 0x0070_9a90, prologue: [0x83, 0xec, 0x64, 0x53, 0x55] },
+    action: { kind: 'unscope' },
+  },
   // Blitters: return early only while called from inside a suppressed draw.
   {
     name: 'blit:shape',
@@ -434,6 +478,7 @@ const OVERLAY_CATEGORIES: ReadonlySet<Category> = new Set([
   'rallyLines',
   'waypointLines',
   'brackets',
+  'healthBars',
 ]);
 
 function withoutRecord(gate: YrGate): YrGate {
@@ -464,7 +509,9 @@ export function installYrTacticalPassthrough(
   const data = reserve(DATA_BYTES, DATA_BYTES);
   const code = reserve(CODE_BYTES, DATA_BYTES);
   // The argument journal (command overlays) costs 36 KiB of patch memory and needs a host reader: only hosts that ask.
-  const journal = options.journal ? { address: reserve(YR_JOURNAL_BYTES, 0x1000), size: YR_JOURNAL_BYTES } : undefined;
+  const journal = options.journal
+    ? { address: reserve(YR_JOURNAL_BYTES, 0x1000), size: YR_JOURNAL_BYTES, markBytes: YR_JOURNAL_MARK_BYTES }
+    : undefined;
   const builder = new GuestGateBuilder(memory, data, code, code + CODE_BYTES, {
     thread,
     ...(journal ? { journal } : {}),

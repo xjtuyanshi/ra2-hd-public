@@ -37,8 +37,10 @@ export const RENDER_PASSTHROUGH = {
   rallyLines: 64,
   /** Waypoint path lines (their node marks and numbers stay native). */
   waypointLines: 128,
-  /** Selection box lines of buildings (health pips and bars stay native). */
+  /** Selection box lines of buildings. */
   brackets: 256,
+  /** Health bars: the frame and health ticks of mobile objects and the health pip row of buildings. */
+  healthBars: 512,
 } as const;
 
 export const RENDER_PASSTHROUGH_ALL =
@@ -49,7 +51,8 @@ export const RENDER_PASSTHROUGH_OVERLAYS =
   RENDER_PASSTHROUGH.commandLines |
   RENDER_PASSTHROUGH.rallyLines |
   RENDER_PASSTHROUGH.waypointLines |
-  RENDER_PASSTHROUGH.brackets;
+  RENDER_PASSTHROUGH.brackets |
+  RENDER_PASSTHROUGH.healthBars;
 export const RENDER_PASSTHROUGH_SUPPORTED = RENDER_PASSTHROUGH_ALL | RENDER_PASSTHROUGH_OVERLAYS;
 
 /**
