@@ -552,9 +552,9 @@ describe('smooth voxel level of detail', () => {
     return out;
   };
 
-  it('defaults to 0.25 device pixels at the largest view scale (two device pixels per frame pixel)', () => {
-    expect(DEFAULT_SMOOTH_VOXEL.lodError * 2).toBe(0.25);
-    expect(smoothLodError(DEFAULT_SMOOTH_VOXEL)).toBeCloseTo(0.125 / (60 / Math.SQRT2), 12);
+  it('defaults to 0.25 device pixels in the Classic view (three device pixels per frame pixel)', () => {
+    expect(DEFAULT_SMOOTH_VOXEL.lodError * 3).toBeCloseTo(0.25, 12);
+    expect(smoothLodError(DEFAULT_SMOOTH_VOXEL)).toBeCloseTo(0.25 / 3 / (60 / Math.SQRT2), 12);
     expect(() => smoothVoxelOptions({ lodError: -1 })).toThrow(RangeError);
     expect(() => smoothVoxelOptions({ lodError: 3 })).toThrow(RangeError);
   });

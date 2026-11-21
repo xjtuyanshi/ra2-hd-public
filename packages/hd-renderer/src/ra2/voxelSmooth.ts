@@ -19,9 +19,9 @@ export interface SmoothVoxelOptions {
   shadeThreshold: number;
   shadeRamp: number;
   /**
-   * Level of detail: greatest surface deviation of the simplified mesh in frame pixels (one frame pixel is at most two
-   * device pixels, see canvasFit's MAX_BACKING_SCALE, and the HD view never zooms in further); 0 keeps every lattice
-   * triangle. See simplifySmoothMesh.
+   * Level of detail: greatest surface deviation of the simplified mesh in frame pixels; 0 keeps every lattice
+   * triangle. The HD view draws one frame pixel over at most three device pixels (the Classic view, VIEW_SCALES in
+   * src/ui/pages/game/vmPageResolution.ts). See simplifySmoothMesh.
    */
   lodError: number;
 }
@@ -35,8 +35,8 @@ export interface SmoothVoxelOptions {
  * scene pass and a third off the depth capture, with unit pixels differing only along silhouettes (mean absolute
  * difference 0.13 of 255 over the frame). Review captures at higher zoom can ask for more (`vsmooth=supersample:3`).
  */
-/** 0.25 device pixels at the largest view scale; chosen with the silhouette probe (docs in the README). */
-const LOD_ERROR_DEFAULT = 0.125;
+/** 0.25 device pixels in the Classic view (three device pixels per frame pixel); see the README. */
+const LOD_ERROR_DEFAULT = 0.25 / 3;
 
 export const DEFAULT_SMOOTH_VOXEL: Readonly<SmoothVoxelOptions> = Object.freeze({
   supersample: 2,

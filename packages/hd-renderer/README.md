@@ -222,13 +222,13 @@ raised so unwelded meshes are not reused.
 
 **Smooth voxel meshes have a level of detail (`ra2/voxelSmooth.ts` `simplifySmoothMesh`, option `lodError`).** After
 the weld, meshoptimizer's attribute-aware quadric simplifier collapses edges while the surface moves at most
-`lodError` frame pixels (default 0.125 = 0.25 device pixels: the canvas fit never shows a frame pixel larger than two
-device pixels and the HD view does not zoom in). Kept vertices are original vertices with all their attributes;
+`lodError` frame pixels (default 1/12 = 0.25 device pixels in the Classic view, the largest: three device pixels per
+frame pixel, `VIEW_SCALES` in src/ui/pages/game/vmPageResolution.ts). Kept vertices are original vertices with all their attributes;
 palette seams, the six extreme vertices of every section (so the bounding box, the native card's bottom and its depth
 push are bit-identical) and spike tips (angle defect at least 1.5 rad: the quadric error underestimates how far a thin
 antenna or barrel shortens) are locked. A silhouette probe over every vehicle with a page set (32 headings x 4 tilts,
-4x4 sub-pixels of the 2x device grid) found no silhouette change beyond one device pixel. The frozen 400-unit frame
-draws 3.5 instead of 13.3 million projected-mesh triangles. `vsmooth=lodError:0` keeps every lattice triangle. Mesh
+4x4 sub-pixels of the Classic view's 3x device grid) found no silhouette change beyond one device pixel. The frozen 400-unit frame
+draws far fewer projected-mesh triangles (see perf measurements). `vsmooth=lodError:0` keeps every lattice triangle. Mesh
 cache version 4.
 
 **Units off the shown view cost nothing (`live/liveView.ts` `OFF_VIEW_MARGIN_PX`).** While the view is shown, a voxel
