@@ -16,12 +16,27 @@ type family and original page, carries the associated animations and shadows,
 and recomputes explicit type page dependencies. Source-rectangle aliases share
 a destination rectangle. Frame offsets, density, palettes, paint saturation,
 indexed pixels and compatible material/window pixels are unchanged. Four native
-pixels around each crop retain filtering neighborhoods; high mip levels can
-still differ after repacking, so exact source crops do not replace rendered QA.
+pixels around each crop retain filtering neighborhoods. Moved frames keep their
+source position modulo `MIP_ALIGN` (8 native pixels) and new pages are sized in
+multiples of it, so the first mip levels of HD and material pages sample the same
+texel blocks as the source page; very high mip levels can still differ, so exact
+source crops do not replace rendered QA.
+
+Page count is a per-frame cost: every page an on-screen object draws from is a
+sprite layer with about five render objects per frame (main pass, depth capture,
+mirror, ground passes). One page per type family (`--max-side 1024
+--bundle-below 65536`) gave the busy perf2 frame 82 populated layers instead of 43
+and about 4.5 ms more main-thread time. `--rules` (the player's own
+`rulesmd.ini`) orders the families of a source page by side (`Owner=` countries'
+`Side=`), kind and name before bundling, so a bundle holds types a match shows
+together; with `--max-side 2048 --bundle-below 1048576` the same frame needs 51
+populated layers (play9: 44) while the type library's resident pages stay about
+half of the original farm's.
 
 ```bash
 python3 -B packages/ra2-assets/python/library_repack.py \
   --source "$SOURCE_FARM" --out "$NEW_FARM" \
+  --max-side 2048 --bundle-below 1048576 --rules "$RULES_INI" \
   --theaters desert lunar newurban snow temperate urban
 ```
 

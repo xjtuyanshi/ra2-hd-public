@@ -11,9 +11,17 @@ import copy
 import hashlib
 import json
 from pathlib import Path
+import math
+import re
 import time
 from PIL import Image
-from sprite_hd_pages import shelf_pack
+
+# Moved frames keep their source position modulo this many native pixels and new pages have sizes that are multiples
+# of it, so the HD and material pages (any integer density) keep the texel grid of their first mip levels where the
+# source page had it: 8 native px are 16 texels at 2x and 40 at 5x, four or more levels. Without it a frame that lands
+# on another mip phase is minified from other texel blocks, and soft edges (a bib under its building) change by a
+# texel along the cut (perf5's one-pixel dashed line at the war factory's apron, memfarm2).
+MIP_ALIGN = 8
 
 
 def sprite_ids(spec):
@@ -45,13 +53,68 @@ def write_new(path, data):
         out.write(data)
 
 
+def aligned_pack(rects, gutter, max_side, align=MIP_ALIGN):
+    """Shelf-pack source rectangles (x, y, w, h) onto new pages, `gutter` px kept free around each.
+
+    Returns per rectangle (page, x, y) of its content on the new page, with x and y congruent to the source x and y
+    modulo `align`, and the page sizes (multiples of `align`).
+    """
+    if max_side % align:
+        raise ValueError('max-side must be a multiple of the mip alignment')
+    up = lambda value, phase: value + (phase - value) % align
+    order = sorted(range(len(rects)), key=lambda i: (-rects[i][3], -rects[i][2], i))
+    area = sum((r[2] + 2 * gutter + align) * (r[3] + 2 * gutter + align) for r in rects)
+    widest = max((r[2] + 2 * gutter + align - 1 for r in rects), default=0)
+    if widest > max_side:
+        raise ValueError(f'a frame of {widest} px does not fit a page of {max_side} px')
+    width = min(max_side, max(up(widest, 0), up(int(math.ceil(math.sqrt(area * 1.15))), 0)))
+    places = [None] * len(rects)
+    pages = []
+    page, x, y, bottom = 0, 0, 0, 0
+    for i in order:
+        sx, sy, w, h = rects[i]
+        cx = up(x + gutter, sx)
+        if x and cx + w + gutter > width:
+            x, y = 0, bottom
+            cx = up(gutter, sx)
+        cy = up(y + gutter, sy)
+        if cy + h + gutter > max_side:
+            pages.append((width, up(bottom, 0)))
+            page, x, y, bottom = page + 1, 0, 0, 0
+            cx, cy = up(gutter, sx), up(gutter, sy)
+            if cy + h + gutter > max_side:
+                raise ValueError(f'a frame of height {h} does not fit a page of {max_side} px')
+        places[i] = (page, cx, cy)
+        x = cx + w + gutter
+        bottom = max(bottom, cy + h + gutter)
+    pages.append((width, up(bottom, 0)))
+    return places, pages
+
+
+def rules_sides(rules_text):
+    """Type id -> the sides (rules [Countries] Side=) of its Owner= countries, '+'-joined; '' without owners."""
+    sections, current = {}, None
+    for line in rules_text.splitlines():
+        line = line.split(';', 1)[0].strip()
+        if line.startswith('[') and ']' in line:
+            current = sections.setdefault(line[1:line.index(']')], {})
+        elif current is not None and '=' in line:
+            key, value = line.split('=', 1)
+            current.setdefault(key.strip(), value.strip())
+    countries = [value for value in sections.get('Countries', {}).values() if value]
+    side_of = {country: sections.get(country, {}).get('Side', '?') for country in countries}
+    return {type_id: '+'.join(sorted({side_of.get(owner.strip(), '?') for owner in spec['Owner'].split(',') if owner.strip()}))
+            for type_id, spec in sections.items() if 'Owner' in spec}
+
+
 def bundle_small(families, bundle_below, max_side, gutter=4):
     """Merge the small type families of one source page into shared pages.
 
     A family is one type's art from one source page, so a scene with many small types (ore and gem overlays, smudges,
     fences, small civilian objects) otherwise needs one page, and one draw per pass, for each of them. Families whose
     packed area is below `bundle_below` native pixels are packed together, in name order, into bundles of at most
-    about four fifths of a page; larger families keep pages of their own. 0 keeps every family separate.
+    about four fifths of a page; larger families keep pages of their own. 0 keeps every family separate. The caller's
+    order decides which families share a bundle (repack: types of the same side and kind next to each other).
     """
     if not bundle_below:
         return families
@@ -71,7 +134,9 @@ def bundle_small(families, bundle_below, max_side, gutter=4):
     return large + merged
 
 
-def repack(source, output, max_side=1024, bundle_below=0, keep_single_family=True):
+def repack(source, output, max_side=1024, bundle_below=0, keep_single_family=True, sides=None):
+    """`sides` (rules_sides) orders the families of a source page by side, then kind, then name before bundling, so a
+    bundle holds types a match tends to show together; without it the order is by name."""
     start = time.monotonic()
     library = json.loads((source / 'library.json').read_text())
     if not isinstance(library.get('spriteAtlasesHd'), list) or len(library['spriteAtlasesHd']) != len(library['spriteAtlases']):
@@ -135,14 +200,15 @@ def repack(source, output, max_side=1024, bundle_below=0, keep_single_family=Tru
                 im = Image.open(source / file); im.load(); images[key] = im
                 if im.size != (native_ref['width'] * scale, native_ref['height'] * scale):
                     raise ValueError(f'{file}: invalid page dimensions')
-            for family, records in bundle_small(sorted(families), bundle_below, max_side):
+            kinds = {t: spec.get('kind', '') for t, spec in library['types'].items()}
+            order = (lambda f: ((sides or {}).get(f, '~'), kinds.get(f, '~'), f[0])) if sides is not None else (lambda f: f)
+            for family, records in bundle_small(sorted(families, key=lambda fr: order(fr[0])), bundle_below, max_side):
                 rects = list(dict.fromkeys(record[3] for record in records))
                 aliases += len(records) - len(rects)
                 # Four native pixels reproduce bilinear neighborhoods and the first mip levels.
                 # The transfer includes the old gutters rather than inventing edge colours.
                 gutter = 4
-                sizes = [(r[2]+gutter*2, r[3]+gutter*2) for r in rects]
-                placements, sizes_out = shelf_pack(sizes, 0, max_side)
+                placements, sizes_out = aligned_pack(rects, gutter, max_side)
                 indices = []
                 for local_page, size_out in enumerate(sizes_out):
                     page = len(library['spriteAtlases']); indices.append(page)
@@ -157,9 +223,9 @@ def repack(source, output, max_side=1024, bundle_below=0, keep_single_family=Tru
                                 continue
                             x, y, w, h = rect
                             crop = src.crop(((x-gutter)*scale, (y-gutter)*scale, (x+w+gutter)*scale, (y+h+gutter)*scale))
-                            canvas.paste(crop, (px*scale, py*scale))
+                            canvas.paste(crop, ((px-gutter)*scale, (py-gutter)*scale))
                             # Verify exact sampled body bytes, separately from the copied gutters.
-                            dst = canvas.crop(((px+gutter)*scale, (py+gutter)*scale, (px+gutter+w)*scale, (py+gutter+h)*scale))
+                            dst = canvas.crop((px*scale, py*scale, (px+w)*scale, (py+h)*scale))
                             if dst.tobytes() != src.crop((x*scale,y*scale,(x+w)*scale,(y+h)*scale)).tobytes():
                                 raise AssertionError('non-lossless crop transfer')
                         name = f'memory-{page}-{key}.png'
@@ -174,7 +240,7 @@ def repack(source, output, max_side=1024, bundle_below=0, keep_single_family=Tru
                     if win:
                         windows['pages'][str(page)] = files['windows']
                     page_meta.append({'page': page, 'source': old_page, 'family': family, 'size': size_out, 'scale': hd_ref['scale'] if hd_ref else 0})
-                dests = {r:(indices[p],px+gutter,py+gutter) for r,(p,px,py) in zip(rects,placements)}
+                dests = {r:(indices[p],px,py) for r,(p,px,py) in zip(rects,placements)}
                 for sid, field, index, rect in records:
                     p,x,y = dests[rect]
                     frame=library['sprites'][sid][field][index]
@@ -196,7 +262,7 @@ def repack(source, output, max_side=1024, bundle_below=0, keep_single_family=Tru
     write_new(output/'library.json',(json.dumps(library,separators=(',',':'))+'\n').encode())
     write_new(output/'normals.json',(json.dumps(normals,separators=(',',':'))+'\n').encode())
     if windows: write_new(output/'windows.json',(json.dumps(windows,separators=(',',':'))+'\n').encode())
-    receipt={'seconds':time.monotonic()-start,'source_library_sha256':hashlib.sha256((source/'library.json').read_bytes()).hexdigest(),'source':str(source),'pages':page_meta,'kept_single_family_pages':kept_pages,'aliases_shared':aliases,'exact_transfers':len(ledger),'transfers':ledger}
+    receipt={'seconds':time.monotonic()-start,'mip_align':MIP_ALIGN,'max_side':max_side,'bundle_below':bundle_below,'ordered_by_side':sides is not None,'source_library_sha256':hashlib.sha256((source/'library.json').read_bytes()).hexdigest(),'source':str(source),'pages':page_meta,'kept_single_family_pages':kept_pages,'aliases_shared':aliases,'exact_transfers':len(ledger),'transfers':ledger}
     write_new(output/'memory-repack.json',(json.dumps(receipt,separators=(',',':'))+'\n').encode())
     return {k:v for k,v in receipt.items() if k not in ('transfers','pages','kept_single_family_pages')}
 
@@ -206,11 +272,12 @@ def main():
     p.add_argument('--source',type=Path,required=True); p.add_argument('--out',type=Path,required=True)
     p.add_argument('--theaters',nargs='+',default=['newurban']);p.add_argument('--max-side',type=int,default=1024)
     p.add_argument('--bundle-below',type=int,default=0,help='native pixel area below which a type family shares pages with other small families of its source page (0: one family per page)')
+    p.add_argument('--rules',type=Path,help="the game's rules (rulesmd.ini, from the player's own files): bundle types of the same side together")
     a=p.parse_args()
     source=a.source.absolute(); out=a.out.absolute()
     if out.exists() or out.is_symlink(): raise ValueError('output farm must be new')
     if source == out or source in out.parents or out in source.parents: raise ValueError('farms must be separate')
-    if not 64 <= a.max_side <= 4096: raise ValueError('max-side must be 64..4096')
+    if not 64 <= a.max_side <= 4096 or a.max_side % MIP_ALIGN: raise ValueError(f'max-side must be 64..4096 and a multiple of {MIP_ALIGN}')
     for theater in a.theaters:
         if not theater.isalnum() or not (source/'_library'/theater/'library.json').is_file(): raise ValueError('invalid theater')
     out.mkdir()
@@ -223,7 +290,8 @@ def main():
                     for f in lib.iterdir(): (out/child.name/lib.name/f.name).symlink_to(f.absolute())
                 else: (out/child.name/lib.name).symlink_to(lib.absolute())
         else: (out/child.name).symlink_to(child.absolute())
-    result={theater:repack(source/'_library'/theater,out/'_library'/theater,a.max_side,a.bundle_below) for theater in a.theaters}
+    sides=rules_sides(a.rules.read_text(encoding='latin-1')) if a.rules else None
+    result={theater:repack(source/'_library'/theater,out/'_library'/theater,a.max_side,a.bundle_below,sides=sides) for theater in a.theaters}
     print(json.dumps(result,indent=2))
 
 if __name__ == '__main__': main()
