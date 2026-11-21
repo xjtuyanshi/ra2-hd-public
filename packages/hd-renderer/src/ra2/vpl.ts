@@ -58,6 +58,7 @@ import { setSilhouette } from '../silhouette';
 import { applyObjectTint, meshObjectTint } from '../objectTint';
 import { VoxelProjectionInputs, voxelProjectionFor, type VoxelProjectionPart } from './voxelProjection';
 import { projectedVoxelColour, type VoxelLookGains } from './voxelProjectionNodes';
+import { PAGE_HEADROOM, pageHighlight, untintHighlight, withinDisplay } from './vehiclePageDisplay';
 import {
   registerVoxelReflectionColour,
   registerVoxelReflectionVariant,
@@ -197,9 +198,17 @@ export function voxelMeshGains(state: VoxelLightingState, look: SpriteLookState)
  * exposure, white balance and the top gain on upward-facing surfaces (`normal`: world geometry normal, y up). With
  * every gain at 1, and for a building's turret (meshVehicleLook), the colour is unchanged.
  */
-export function voxelLookFinish(colour: ShaderNode, gains: VoxelLightingState, normal: ShaderNode): ShaderNode {
+export function voxelLookFinish(
+  colour: ShaderNode,
+  gains: VoxelLightingState,
+  normal: ShaderNode,
+  pageMatch?: ShaderNode,
+): ShaderNode {
   const top: ShaderNode = smoothstep(TOP_START, TOP_FULL, normal.y);
-  const finish: ShaderNode = (gains.whiteBalance as ShaderNode).mul(gains.exposure).mul(mix(1, gains.topGain, top));
+  // Display-matched baked pages (`pageMatch` 1, see vehiclePageDisplay.ts) skip the exposure and the top gain.
+  let tone: ShaderNode = (gains.exposure as ShaderNode).mul(mix(1, gains.topGain, top));
+  if (pageMatch) tone = mix(tone, float(1), pageMatch);
+  const finish: ShaderNode = (gains.whiteBalance as ShaderNode).mul(tone);
   return colour.mul(mix(vec3(1), finish, meshVehicleLook));
 }
 
@@ -287,6 +296,17 @@ export class VoxelLightingState {
   readonly whiteBalance = uniform(new Color(1, 1, 1));
   /** Gain on upward-facing voxel surfaces (HdSettings.vehicleTopGain; 1 = none). */
   readonly topGain = uniform(1);
+  /**
+   * Display match of pages with baked form light (vehiclePageDisplay.ts), set every frame by the renderer
+   * (HdRenderer vehiclePageMatch): 1 in an enhanced look with HdSettings.vehiclePageDisplay 'matched', 0 otherwise
+   * (legacy display, faithful branch, debug views). pageGain is pageDisplayGain, sceneExposure the renderer's
+   * exposure and highlightUntint highlightUntintGains.
+   */
+  readonly pageMatch = uniform(0);
+  readonly pageGain = uniform(1);
+  readonly pageHeadroom = uniform(PAGE_HEADROOM);
+  readonly sceneExposure = uniform(new Color(1, 1, 1));
+  readonly highlightUntint = uniform(new Color(1, 1, 1));
   readonly lightDirection = uniform(derivedVoxelLight());
   loaded: LoadedTable | null = null;
   loading: Promise<boolean> | null = null;
@@ -584,6 +604,7 @@ function createGraph(
   );
   let shaded: ShaderNode = sceneShade.add(localLightHeadroom(sceneShade, lit.mul(local), nodes.localLightCap)).mul(ao);
   let uncovered: ShaderNode = float(1);
+  let pageMatch: ShaderNode | null = null;
   if (projection) {
     const projected = projectedVoxelColour(
       projection,
@@ -602,7 +623,15 @@ function createGraph(
       float(1).sub(occlusion.mul(projState.formAO.clamp().mul(projected.formLight))),
       gains.aoPower,
     );
-    const colour: ShaderNode = srgbScale(projected.colour, level.div(projState.levelRef.max(0.01))).mul(formAo);
+    const levelled: ShaderNode = srgbScale(projected.colour, level.div(projState.levelRef.max(0.01)));
+    // Baked pages are finished pictures fitted to the original as displayed: with the display match on they keep
+    // their own value in open daylight and their glints keep headroom (vehiclePageDisplay.ts).
+    const baked: ShaderNode = float(1).sub(projected.formLight).mul(state.pageMatch);
+    const colour: ShaderNode = mix(
+      levelled,
+      pageHighlight(levelled, state.pageHeadroom).mul(state.pageGain),
+      baked,
+    ).mul(formAo);
     const projectedScene: ShaderNode = cloud.shade(
       sceneLitColour(mix(moonlit(colour, nodes), colour, projected.paint).mul(voxelFill), nodes.sceneObjectMul),
     );
@@ -612,6 +641,7 @@ function createGraph(
     // The redraw already contains AO and directional shading. Only uncovered engine art receives mesh AO/sheen.
     shaded = mix(shaded, projectedShade, projected.coverage);
     uncovered = float(1).sub(projected.coverage);
+    pageMatch = baked.mul(projected.coverage);
     material.matp = vec3(matp.xy, matp.z.mul(uncovered));
   }
   material.emissiveNode = mix(shaded, debugColour, debugOn);
@@ -627,18 +657,17 @@ function createGraph(
   material.metalnessNode = float(0);
   // The drawn unit's picture tint (objectTint.ts) on the finished colour, highlights included: per-mesh data of this
   // one graph, so a unit under the Iron Curtain compiles nothing.
-  material.outputNode = Fn(() =>
-    vec4(
-      applyObjectTint(
-        cloud.grade(voxelLookFinish(output.rgb, state, normalWorld)),
-        meshObjectTint.x,
-        meshObjectTint.y,
-        level,
-        look.unlitBaseLight,
-      ),
-      output.a,
-    ),
-  )();
+  const matched: ShaderNode | null = pageMatch;
+  material.outputNode = Fn(() => {
+    let finished: ShaderNode = cloud.grade(voxelLookFinish(output.rgb, state, normalWorld, matched ?? undefined));
+    if (matched)
+      finished = withinDisplay(
+        untintHighlight(finished, state.sceneExposure, state.highlightUntint, matched),
+        state.sceneExposure,
+        matched,
+      );
+    return vec4(applyObjectTint(finished, meshObjectTint.x, meshObjectTint.y, level, look.unlitBaseLight), output.a);
+  })();
   registerVoxelReflectionColour(material, (sourceMatrix) => {
     const sourceNormal = voxelReflectionNormal(sourceMatrix);
     const sourceOrigin: ShaderNode = sourceMatrix.mul(vec4(0, 0, 0, 1)).xyz;

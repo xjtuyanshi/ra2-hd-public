@@ -1675,6 +1675,8 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
           );
           if (toneAlive) view.hd.setAlive(toneAlive);
         }
+        // hd-veh-display=legacy: baked vehicle pages as displayed before the display match (A/B reference).
+        if (params.get('hd-veh-display') === 'legacy') view.hd.settings.vehiclePageDisplay = 'legacy';
         if (preset || tone) view.hd.applySettings();
         if (topEffects) view.hd.enableTopEffects();
         // A watched view never waits for a pipeline compiler: what is new appears a few frames later instead of the

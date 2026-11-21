@@ -455,6 +455,25 @@ describe('vehicle look gains in the voxel shaders', () => {
     },
   );
 
+  it('only the projected page material reads the baked-page display match (vehiclePageDisplay.ts)', () => {
+    const nodes = new AtmosphereNodes();
+    const voxels = voxelLightingFor(nodes);
+    const match = [
+      voxels.pageMatch,
+      voxels.pageGain,
+      voxels.pageHeadroom,
+      voxels.sceneExposure,
+      voxels.highlightUntint,
+    ];
+    const projected = uniformNodes(voxelMaterial('projected', nodes), nodes);
+    for (const node of match) expect(projected).toContain(node);
+    for (const kind of ['engine', 'remaster'] as const) {
+      const used = uniformNodes(voxelMaterial(kind, nodes), nodes);
+      for (const node of match) expect(used).not.toContain(node);
+    }
+    nodes.dispose();
+  });
+
   it.each(['engine', 'remaster', 'projected'] as const)(
     "the %s voxel material's water reflection takes exposure and white balance, never the top gain",
     (kind) => {

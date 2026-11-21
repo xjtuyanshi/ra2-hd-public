@@ -859,6 +859,12 @@ owner look defaults or UI resources. The page index and per-type manifests use t
 loaded type, with option-keyed meshes and in-place adoption on both main-thread and Worker paths. Optional `cutout`,
 articulated receiver-shadow pages, `house.tone`, and `contactAO.cast` are validated by `voxelProjectionMath.ts`.
 
+In an enhanced look, pages with `shading: "baked"` are shown with the display match of
+`packages/hd-renderer/src/ra2/vehiclePageDisplay.ts` (`HdSettings.vehiclePageDisplay`, default `matched`): the vehicle
+finish's exposure and top gain are skipped, the hour's flat-fill deficit is cancelled by day, near-white texels keep
+headroom through the cloud shade, and the grade's highlight tint is divided out of the unit. `hd-veh-display=legacy`
+restores the earlier display for A/B comparisons. Terrain, sprites, buildings and the display grade do not change.
+
 Vehicle contact casts retain building/tree shadow direction, avoid darkening an existing SHP shadow twice, and
 receive a bounded share of that shadow through the existing object tint. Sprite layers expose read-only ground
 shadow probes; they retain the owner's sprite drawing and look settings. The existing lush2 ground-contact path
@@ -1152,7 +1158,7 @@ is 85%; queued Hold stays left aligned so its badge remains visible. Name captio
 All extracted or derived art stays outside Git.
 
 - `_ui/power/power.json` (`pnpm hd:ui -- power`): `{ "version": 1, "sides": { "0": { "width": 12, "height": 2,
-  "frames": [["#rrggbb ...", "..."]] } } }`, the five POWERP.SHP frames (0 empty, 1 surplus, 2 reserve, 3 used,
+"frames": [["#rrggbb ...", "..."]] } } }`, the five POWERP.SHP frames (0 empty, 1 surplus, 2 reserve, 3 used,
   4 flash) per side as exact palette colours (`.` transparent). With it the HD power bar draws the native slot order
   (`powerBarFrames`: empty slots, flash slot while `S+0x151C` is above zero and even, surplus, reserve, used; 3 px
   pitch) in the original's own colours; without it the procedural bar stays.

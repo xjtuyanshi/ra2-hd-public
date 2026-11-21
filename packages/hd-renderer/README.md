@@ -1210,6 +1210,16 @@ shaders select the scene gains and no vehicle finish for it per drawn mesh (`ra2
 per-object uniform of 0 or 1 like the picture tint, read from the source mesh by the water twins), so the turret is
 drawn exactly as before vehicles had a look of their own and cannot part from its base.
 
+Vehicle pages with baked form light (`shading: "baked"`) are finished pictures fitted to the original as displayed,
+so in an enhanced look `vehiclePageDisplay: 'matched'` (the default; `'legacy'` is the A/B reference, and the faithful
+branch and debug views never match) displays them through `ra2/vehiclePageDisplay.ts` instead of the exposure and top
+gain below: `pageDisplayGain` cancels the hour's flat-fill deficit by day (capped at 1.25, none at night),
+`pageHighlight` gives texels above display luma 0.82 up to 0.5 of linear headroom so glints survive the cloud shade,
+`untintHighlight` divides the grade's highlight tint out and `withinDisplay` keeps the result at or below white (no
+bloom from paint). Whole-unit masked native / HD pairs of 16 staged vehicles on XMP27T8 (cinematic + lush2): mean luma
+0.95 -> about 1.0 of the original's, 99th percentile 229 -> 245 (original 253), pixels at or above 245 0 % -> 2-3 %
+(original 6 %). The cell's light level, lamps, night, events, cloud shade and object tint still apply.
+
 `vehicleExposure`, `vehicleGradeBalance` and `vehicleTopGain` are the vehicle finish on the finished voxel colour
 (`ra2/vpl.ts` `voxelLookFinish`, every voxel material): exposure, a per-channel white balance the renderer derives
 every frame from the grade uniform (`vehicleBalanceGain`: per channel `(b_i / luma(b))^((share - 1) * w)`, normalised to

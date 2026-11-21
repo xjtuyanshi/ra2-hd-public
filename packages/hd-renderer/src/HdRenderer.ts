@@ -97,6 +97,7 @@ import { VOXEL_FILL } from './ra2/voxels';
 import { INFANTRY_SHADOW_SOFT_OPACITY } from './ra2/sprites';
 import { groundFromHeights, setShadowGround, shadowShear, voxelShadowFor } from './ra2/voxelShadow';
 import { voxelLightingFor } from './ra2/vpl';
+import { PAGE_HIGHLIGHT_TINT, highlightUntintGains, pageDisplayGain } from './ra2/vehiclePageDisplay';
 import { voxelPbrFor } from './ra2/voxelPbr';
 import {
   ART_REFERENCE_HOUR,
@@ -265,6 +266,40 @@ export interface HdSettings extends CinematicGradeParams {
    * normal, see ra2/vpl.ts voxelLookFinish); 1 = none, and the faithful branch keeps 1. Water reflections skip it.
    */
   vehicleTopGain: number;
+  /**
+   * How vehicle pages with baked form light are displayed in an enhanced look (ra2/vehiclePageDisplay.ts). 'matched'
+   * (default): the page keeps its own value in open daylight at the bake level, its glints keep headroom and the
+   * grade's highlight tint is divided out; the vehicle finish's exposure and top gain do not apply to these pages.
+   * 'legacy': the display before that match (A/B reference). Looks do not set this.
+   */
+  vehiclePageDisplay: 'matched' | 'legacy';
+}
+
+/**
+ * The display match of baked vehicle pages for this frame (see ra2/vehiclePageDisplay.ts): off in the faithful
+ * branch, in debug views and with vehiclePageDisplay 'legacy'. `fill` is the voxel scene fill, `exposure` the scene
+ * exposure, `night` the night weight and `gradeWeight` the display grade's share (0 without a grade).
+ */
+export function vehiclePageMatch(
+  settings: Pick<HdSettings, 'vehiclePageDisplay' | 'gradeHighlightTint'> & Partial<Pick<HdSettings, 'debugView'>>,
+  enhanced: boolean,
+  frame: {
+    fill: readonly [number, number, number];
+    exposure: readonly [number, number, number];
+    night: number;
+    gradeWeight: number;
+  },
+): { match: number; gain: number; untint: [number, number, number] } {
+  if (!enhanced || settings.vehiclePageDisplay !== 'matched' || (settings.debugView ?? 'none') !== 'none')
+    return { match: 0, gain: 1, untint: [1, 1, 1] };
+  return {
+    match: 1,
+    gain: pageDisplayGain(
+      [frame.fill[0] * frame.exposure[0], frame.fill[1] * frame.exposure[1], frame.fill[2] * frame.exposure[2]],
+      frame.night,
+    ),
+    untint: highlightUntintGains(settings.gradeHighlightTint, PAGE_HIGHLIGHT_TINT, frame.gradeWeight),
+  };
 }
 
 /**
@@ -843,6 +878,7 @@ export class HdRenderer {
     vehicleExposure: 1,
     vehicleGradeBalance: 1,
     vehicleTopGain: 1,
+    vehiclePageDisplay: 'matched',
   };
   /** Night presentation: map lights, HD lamps, windows, mist, night level (changeable at runtime). */
   readonly atmosphere: AtmosphereSettings = { ...DEFAULT_ATMOSPHERE_SETTINGS };
@@ -1911,6 +1947,20 @@ export class HdRenderer {
     this.lighting
       .flatIrradianceColor(voxelLightingFor(this.nodes).voxelFill.value)
       .multiplyScalar(VOXEL_FILL / Math.PI);
+    {
+      const voxels = voxelLightingFor(this.nodes);
+      const fill = voxels.voxelFill.value;
+      const page = vehiclePageMatch(this.settings, this.enhancedLook, {
+        fill: [fill.r, fill.g, fill.b],
+        exposure: [exposure.r, exposure.g, exposure.b],
+        night: nightGrade,
+        gradeWeight: hasCinematicGrade(this.settings) && !this.gradeAirless ? this.gradeShare.value : 0,
+      });
+      voxels.pageMatch.value = page.match;
+      voxels.pageGain.value = page.gain;
+      voxels.sceneExposure.value.copy(exposure);
+      voxels.highlightUntint.value.fromArray(page.untint);
+    }
     // Unprojected PBR reflections use sky/ground ambient only. The engine's flat fill includes direct sun and
     // would brighten a dark metallic face in its water twin; keep this separate from upright voxel lighting.
     const pbrReflection = voxelPbrFor(this.nodes);
@@ -2202,6 +2252,9 @@ export class HdRenderer {
   private readonly referenceSun = new Color();
   private readonly referenceSky = new Color();
 
+  /** Whether this frame draws the look's enhanced branch (set by updateSpriteLook). */
+  private enhancedLook = false;
+
   /** Enhanced sprite look uniforms (ra2/spriteLook.ts) from the settings and the current sun and sky. */
   private updateSpriteLook(spriteScale: number, wetness: number): void {
     const s = this.settings;
@@ -2215,6 +2268,7 @@ export class HdRenderer {
       s.shadowSoftness > 0 ||
       s.wetReflections > 0;
     look.enabled.value = on ? 1 : 0;
+    this.enhancedLook = on;
     // Depth gains are dormant in faithful mode, including voxel and terrain shaders outside the sprite branch.
     look.sunGain.value = on ? s.sunGain : 1;
     look.factorUpper.value = relightFactorUpper(look.sunGain.value);
