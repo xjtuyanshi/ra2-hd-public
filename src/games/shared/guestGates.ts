@@ -16,9 +16,11 @@ import { le32 } from './bytes';
  * - `blit`: return at once only while the suppression depth is non-zero, i.e. while called (directly or indirectly) from
  *   inside a suppressed function. Used on low-level drawing primitives. With a `record` spec the primitive also keeps
  *   a bounded journal of its arguments while called from inside a `scope` (below): see `GateRecordSpec`.
- * - `scope`: run the original with the high half of the depth word raised. It suppresses nothing by itself; only
+ * - `scope`: run the original with the scope count of the depth word raised. It suppresses nothing by itself; only
  *   `blit` gates that carry a `record` spec react, and each of them draws natively again whenever its record switch is
- *   off, the shape filter does not match or the call is outside every scope.
+ *   off, the shape filter does not match or the call is outside every scope. A scope may carry an `id` (1..255) that
+ *   every record made inside it stores, so the host can tell which caller issued a primitive; a scope without an id
+ *   nested in one keeps the outer id, and the previous id returns with the scope's own return.
  *
  * Switches can be written in two ways (`writeGateSwitches`): directly into the live bitmap the stubs test, or into a
  * pending bitmap that guest code copies into the live one at a point the game module chooses (`emitLatchSwitches`),
@@ -50,7 +52,7 @@ export type GateAction =
   | { readonly kind: 'skip'; readonly returnBytes: number; readonly returnValue?: number }
   | { readonly kind: 'suppress' }
   | { readonly kind: 'unsuppress' }
-  | { readonly kind: 'scope' }
+  | { readonly kind: 'scope'; readonly id?: number }
   | {
       readonly kind: 'blit';
       readonly returnBytes: number;
@@ -60,16 +62,16 @@ export type GateAction =
 
 /**
  * Journal of one drawing primitive's arguments. Each record is `GATE_JOURNAL.recordBytes` long: gate id, `ecx`, `edx`,
- * the first `args` stack dwords (the dword after the return address first), then up to two blocks copied from
- * pointer arguments (`deref`: stack dword index, size in dwords <= 4, slot 0 at +68 and slot 1 at +84), because those
+ * the first `args` stack dwords (the dword after the return address first), then up to three blocks copied from
+ * pointer arguments (`deref`: stack dword index, size in dwords <= 4, slots at +68, +84 and +100), because those
  * pointers usually target caller stack temporaries that are gone when the host reads. A null or implausible pointer
- * leaves its block zero. `shapeFilter` records only calls whose stack argument equals the dword at a game global
+ * leaves its block zero. The dword at +116 is the id of the enclosing `scope` (0 when it has none). `shapeFilter` records only calls whose stack argument equals the dword at a game global
  * (for example one SHP); every other call is drawn natively.
  */
 export interface GateRecordSpec {
   readonly id: number;
   readonly args: number;
-  readonly deref?: readonly { readonly arg: number; readonly dwords: number; readonly slot: 0 | 1 }[];
+  readonly deref?: readonly { readonly arg: number; readonly dwords: number; readonly slot: 0 | 1 | 2 }[];
   readonly shapeFilter?: { readonly arg: number; readonly address: number };
 }
 
@@ -103,9 +105,10 @@ export const GATE_DATA = {
 } as const;
 export const GATE_MAGIC = 0x4554_4147; // 'GATE'
 
-/** Depth word: the low half counts suppressed calls, the high half counts `scope` calls. */
+/** Depth word: the low half counts suppressed calls, bits 16..23 count `scope` calls, bits 24..31 hold the scope id. */
 export const GATE_DEPTH_SUPPRESS_MASK = 0xffff;
 export const GATE_DEPTH_SCOPE = 0x10000;
+export const GATE_DEPTH_SCOPE_ID_SHIFT = 24;
 
 /**
  * Argument journal block (guest memory the game module reserves, 4 KiB aligned): a 64-byte header, then fixed-size
@@ -124,7 +127,9 @@ export const GATE_JOURNAL = {
   records: 0x40,
   recordSize: 128,
   maxArgs: 14,
-  derefOffsets: [68, 84] as readonly number[],
+  derefOffsets: [68, 84, 100] as readonly number[],
+  /** Id of the enclosing scope. */
+  scope: 116,
 } as const;
 export const GATE_JOURNAL_MAGIC = 0x4c4e_524a; // 'JRNL'
 export const MAX_GATE_SWITCHES = 256;
@@ -451,6 +456,9 @@ export class GuestGateBuilder {
       asm.raw(0xb9).u32(block.dwords).raw(0xf3, 0xa5);
       asm.label(skip);
     });
+    asm.movEcxMem(this.depthAddress);
+    asm.raw(0xc1, 0xe9, GATE_DEPTH_SCOPE_ID_SHIFT); // shr ecx, 24
+    asm.raw(0x89, 0x48, GATE_JOURNAL.scope); // mov [eax + scope], ecx
     asm.jmp(done);
     asm.label(overflow);
     asm.incMem(at(GATE_JOURNAL.overflow));
@@ -542,8 +550,17 @@ export class GuestGateBuilder {
       asm.movMemEax(stack);
       asm.raw(0xc7, 0x44, 0x24, 0x08).abs32(this.post); // mov dword [esp+8], post
       if (action.kind === 'suppress') asm.incMem(this.depthAddress);
-      else if (action.kind === 'scope') asm.raw(0x81, 0x05).u32(this.depthAddress).u32(GATE_DEPTH_SCOPE);
-      else asm.movMemImm(this.depthAddress, 0);
+      else if (action.kind === 'scope') {
+        asm.raw(0x81, 0x05).u32(this.depthAddress).u32(GATE_DEPTH_SCOPE); // add dword [depth], one scope
+        if (action.id !== undefined) {
+          if (!Number.isInteger(action.id) || action.id < 1 || action.id > 255) throw new Error('bad scope id');
+          asm.raw(0x81, 0x25).u32(this.depthAddress).u32(0x00ff_ffff); // and dword [depth], count bits
+          asm
+            .raw(0x81, 0x0d)
+            .u32(this.depthAddress)
+            .u32((action.id << GATE_DEPTH_SCOPE_ID_SHIFT) >>> 0); // or id
+        }
+      } else asm.movMemImm(this.depthAddress, 0);
       asm.label(full);
       asm.raw(0x59, 0x58); // pop ecx; pop eax
     }

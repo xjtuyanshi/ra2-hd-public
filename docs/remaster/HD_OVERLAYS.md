@@ -220,55 +220,66 @@ switches it off for the session. Only native 16-bit pictures use it; indexed and
 
 ## Command overlays from the draw journal (`hd-cmd=1`, native route, development)
 
-The drag band and the building placement grid are redrawn by the HD page at device density from the game's own leaf
-draw calls, and the game's pixels for them are removed. Nothing is inferred from game state: the arguments the engine
-passed to its primitives are the state.
+The drag band, the building placement grid, the action lines of selected units, the rally-point lines and the selection
+box of buildings are redrawn by the HD page at device density from the game's own leaf draw calls, and the game's
+pixels for them are removed. Nothing is inferred from game state: the arguments the engine passed to its primitives are
+the state.
 
-- **Gates** (`src/games/yr/tacticalPassthrough.ts`, categories `dragBand` 8 and `placement` 16, not part of
-  `RENDER_PASSTHROUGH_ALL`): `call` sites `0x6D46BD` (`0x6DA180`, drag band) and `0x6D4651` / `0x6D46D8` (`0x6D5030`,
-  placement, two passes) run the original inside a journal *scope* (high half of the depth word). Only primitives that
-  carry a `record` spec react: DSurface `+0x54` DrawRectEx (`0x7BADC0`) and `CC_Draw_Shape` (`0x4AED70`) filtered to the
-  PLACE.SHP pointer global `0x8A03FC`. They append a 128-byte record (ecx, edx, stack arguments, the pointed-to clip
-  and rectangle / position and bounds blocks, copied because they live on the caller's stack) instead of drawing.
-  The building ghost drawn inside `0x6D5030` and every other primitive stay native. With the record switch off, the
-  shape filter unmatched or outside a scope the primitives draw as before. Journal memory (36 KiB, 287 records) is
-  reserved only when the host asks (`installYrTacticalPassthrough(..., { journal: true })`; the native host does).
+- **Gates** (`src/games/yr/tacticalPassthrough.ts`; categories `dragBand` 8, `placement` 16, `commandLines` 32,
+  `rallyLines` 64, `waypointLines` 128, `brackets` 256, none part of `RENDER_PASSTHROUGH_ALL`). Each element's caller
+  runs inside a journal *scope* (scope count and scope id in the depth word, `src/games/shared/guestGates.ts`); only
+  primitives that carry a `record` spec react. They append a 128-byte record (ecx, edx, stack arguments, up to three
+  pointed-to blocks copied because they live on the caller's stack, and the id of the enclosing scope) instead of
+  drawing. With the record switch off, a shape filter unmatched or outside a scope the primitives draw as before.
+
+  | Element | Scope site (pinned YR 1.001) | Recorded primitives |
+  |---|---|---|
+  | Drag band | `call 0x6DA180` at `0x6D46BD` | DSurface `+0x54` DrawRectEx |
+  | Placement grid | `call 0x6D5030` at `0x6D4651` (before the world) and `0x6D46D8` (after) | `CC_Draw_Shape` `0x4AED70` filtered to the PLACE.SHP pointer global `0x8A03FC`; the building ghost stays native |
+  | Action lines (move, attack, force-fire) | entry of `0x7049C0`, reached from `0x4DC060` (vtable `+0x438` of selected mobile units at `0x6D4750`); `call 0x4DC340` at `0x6D478E` | `+0x14` FillRect (3x3 end squares), `+0x30` DrawLine, `+0x4C` dashed line |
+  | Rally-point lines | `call 0x6DA9D0` at `0x6D4648` / `0x6D46CF` | `+0x4C` dashed line (pattern `0x842930`: a black line and two house-colour lines one pixel apart) |
+  | Waypoint paths | `call 0x6DAD60` at `0x6D463F` / `0x6D46C6` | `+0x4C`, `+0x50` (see Limits) |
+  | Selection box of buildings | building vtable `+0x10C` DrawBehind `0x6F60D0` (rear half, scope id) and TacticalClass vtable `+0x60` `0x6DBB60` (every edge) | `+0x34` depth-tested line |
+
+  Journal memory (36 KiB, 287 records) is reserved only when the host asks
+  (`installYrTacticalPassthrough(..., { journal: true })`; the native host does).
 - **Frame coherence**: the passthrough redraw stub rewinds the journal at the start of every `GScreenClass::Render`
   and advances a stamp. The native mirror is taken at the logic hook between renders, so the mirrored journal is the
   complete last frame, the same frame as the last picture. The journal range is added to the mirror
   (`additionalRanges`) and re-attached whenever the core rebuilds its policy (`attachPassthrough`).
-- **Reader** (`src/games/yr/commandOverlayReader.ts`): validates header, pointer, record kinds; any inconsistency is
-  `null` with a reason (`commandOverlayStatus`), never an empty set. The bridge requests the overlay flags only while
-  the journal reads back valid and the layer can draw the element (`capabilities()`; placement needs
-  `_ui/place/place.json`), so an unreadable journal or missing art leaves the original drawing in place. A frame
-  whose journal overflowed keeps the previous drawing.
+- **Reader** (`src/games/yr/commandOverlayReader.ts`): validates header, pointer, record kinds, pointers and
+  coordinate ranges; any inconsistency is `null` with a reason (`commandOverlayStatus`), never an empty set. Lines and
+  fills are published in draw order as `strokes` with their element (`source`), whether the game drew them before the
+  world objects (`rear`), the packed RGB565 colour, and for dashed lines the game's 16-entry pattern and phase. The
+  bridge requests the overlay flags only while the journal reads back valid and the layer can draw the element
+  (`capabilities()`), so an unreadable journal or missing art leaves the original drawing in place. A frame whose
+  journal overflowed keeps the previous drawing. `hd-cmd-lines=<flags>` limits the line elements taken over.
 - **Drawing** (`packages/hd-renderer/src/ui/commandOverlayView.ts`, canvas `#hd-cmd` between the HD scene and the
-  native picture): the band is a one-frame-pixel border snapped to device pixels in the game's colour; each placement
-  cell is the PLACE.SHP frame's silhouette as a vector polygon (row spans from `pnpm hd:ui -- place`, 2:1 staircase to
-  straight edges), filled flat with the colour the original shows (measured: free `120,192,63`, blocked `194,69,32`),
-  one path per colour. Cell frame 0 is placeable, frame 2 and above are blocked (frame = slope + 2).
-- **Limits**: the grid is drawn over the HD objects, while the original lets tall objects hide the cells behind them
-  (the two passes differ only in depth flags); selection brackets, target/rally/waypoint lines, planning lines and
-  health bars are not covered yet and keep their native pixels. After a page reload the new client re-installs the
-  gates; verify the journal status before relying on it.
-
-## Building occlusion and fidelity
-
-The original rear brackets run before the building body; front brackets and numbers run in the native extras order.
-Preserve this with a rear pass in the HD scene and a front overlay pass, using the same object identity and draw anchor.
-Rear strokes must pass behind the actual body/roof coverage, including damage layers, turrets and construction art.
-A single canvas above the battlefield cannot meet this; a foundation rectangle is not an acceptable occlusion mask.
-Retain original colors, integer rounding, corner lengths and group glyph outlines; sharpen edges without changing proportions.
-Health-bar ticks and mobile borders have source SHP geometry; rescaling the native raster alone is not an HD replacement.
-
-## Order, measurement and estimate
-
-1. Finish coherent native capture/fallback and exact bar/bracket/number leaves; then enable the three-element slice: 2–3 sessions.
-2. Validate passenger/ammo/cargo/rank variants and source frames: 1–2; drag and placement: 1–2 sessions.
-3. Target/rally/planning paths: 1–2; actual messages and timers: 1–2; VM parity and cross-route regression: 1–2 sessions.
-   Remaining estimate: 7–13 bounded sessions, conditional on reverse-engineering findings and free live runner time.
-   Measure incremental reader CPU per frame for real selections of 1, 20 and 100; report sample count, mean and p95 separately from RPC latency.
-   Use a three-minute six-player match with frequent human-like selection for logic/HD rates; compare the same scene with overlays disabled.
-   Reference only: session 14 measured 62.29 logic/s and 58.4 HD frames/s; those are not current-code performance evidence.
-   Inspect 1:1 original/HD pairs at 1728x1117 points/DPR 2: one unit, twenty mixed objects and a damaged building, plus toggle/fallback.
-   Check rear corners, full/partial health, group reassignment, clipping, retained pips and no doubled/missing marks; end with `pnpm run check`.
+  native picture):
+  - The band is a one-frame-pixel border snapped to device pixels in the game's colour.
+  - Each placement cell is the PLACE.SHP frame's silhouette as a vector polygon (row spans from `pnpm hd:ui -- place`,
+    2:1 staircase to straight edges), one path per colour. The colour is the frame's own palette entry from
+    `place.json` (`colour`, from `palette.pal`: the game draws these frames with the ConvertClass at `[0x87F6C4]`
+    and the plain blitter), cut to RGB565 like the frame. An older `place.json` without colours is not drawable and
+    the game keeps its own grid. Frame 0 is placeable, frame 2 and above blocked (frame = slope + 2). Both of the
+    game's passes use the plain opaque blitter, so the grid lies over buildings and units in the original picture
+    too; the HD grid is drawn once, on top.
+  - A line is one frame pixel wide through the centres of the end pixels the game passed, extended half a pixel at
+    each end, stroked anti-aliased at the view scale. A dashed line is stroked run by run from the game's pattern and
+    phase (`dashRuns` mirrors `0x4C0750`, including its end swap), so the dash length and the marching speed are the
+    game's: the phase comes from the logic frame counter (`(0x7FFFFFFF - frame) % 15` for action lines). End squares
+    are filled rectangles snapped to device pixels.
+  - Selection box: every recorded edge is drawn except the three that meet at the rear bottom corner of the box
+    (`hiddenRearBoxEdges`), which the original hides behind the building it draws afterwards.
+- **Limits**:
+  - The original tests the selection-box edges against its depth buffer: in an original picture the edges at ground
+    level and the lowest 15 to 19 pixels of the vertical edges are missing, as are the parts behind taller art. The
+    HD layer has no such buffer (with the object passthrough on, the game's own buffer is not filled either) and draws
+    those edges completely, so the HD box shows more of the box than the original.
+  - Health bars, pips, group numbers and rank marks stay native pixels: they share shape draws with the fixed-mark
+    and mark-follow paths above, and are not journalled. Mobile units have no box in this game, only the bar.
+  - Waypoint paths (hold the waypoint key) were observed to stay native: their thick line is not drawn through the
+    scoped `0x6DAD60` primitives, and the draw site was not identified. Mind-control links (`0x472160`), the building
+    ghost and the node marks of paths also stay native.
+  - Action lines last 25 logic frames after an order (`0x70D150`); nothing extends them.
+  - After a page reload the new client re-installs the gates; verify the journal status before relying on it.

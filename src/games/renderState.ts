@@ -64,9 +64,43 @@ export interface GameCommandOverlay {
   overflow: boolean;
   /** Hollow rectangles (DrawRectEx: the drag-select band), `colour` is the packed RGB565 value the game used. */
   rectangles: { rect: GameCommandRect; clip: GameCommandRect; colour: number }[];
-  /** Building placement grid cells (PLACE.SHP draws): source frame, anchor and the game's blitter flags. */
-  placementCells: { frame: number; x: number; y: number; flags: number; clip: GameCommandRect }[];
+  /**
+   * Building placement grid cells (PLACE.SHP draws): source frame, anchor and the game's blitter flags. `pass` is 0
+   * for the draw before the world objects and 1 for the one after them, when the game tells them apart.
+   */
+  placementCells: { frame: number; x: number; y: number; flags: number; clip: GameCommandRect; pass?: 0 | 1 }[];
+  /**
+   * Line work in the game's draw order: one-pixel lines (solid, or dashed with the game's own pattern and phase) and
+   * filled rectangles, each with the packed RGB565 colour the game used and the element that issued it.
+   */
+  strokes: GameCommandStroke[];
 }
+
+/** Which element of the game issued a stroke; `rear` strokes are drawn by the game before the world objects. */
+export type GameCommandStrokeSource =
+  'drag-band' | 'placement' | 'action-line' | 'rally-line' | 'waypoint-line' | 'selection-box' | 'other';
+
+export type GameCommandStroke = { source: GameCommandStrokeSource; rear: boolean; colour: number } & (
+  | { kind: 'fill'; rect: GameCommandRect }
+  | {
+      kind: 'line';
+      from: { x: number; y: number };
+      to: { x: number; y: number };
+      /** Clip rectangle the game passed, when the primitive takes one. */
+      clip?: GameCommandRect;
+      /**
+       * Depth values of the two ends when the game tests the line against its depth buffer (smaller is nearer the
+       * viewer; a value depends only on the end's height in the world). Absent for lines drawn without that test.
+       */
+      depth?: [number, number];
+      /**
+       * Dash rule of the game's primitive: with the ends ordered by x, pixel i along the major axis is plotted only
+       * where pattern[(offset + i * step) mod pattern.length] is set; step is -1 when the ends were swapped, in which
+       * case the game first advances the offset by the pixel count.
+       */
+      dash?: { pattern: boolean[]; offset: number };
+    }
+);
 
 /** Observed selection state, not a draw list: native screen anchors and occlusion are not yet captured. */
 export interface GameBattlefieldOverlayState {

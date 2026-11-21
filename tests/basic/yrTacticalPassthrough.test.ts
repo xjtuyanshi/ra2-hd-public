@@ -88,6 +88,31 @@ describe('YR 1.001 原生叠加层直通补丁', () => {
     expect(readGateSwitches(memory, gates, 'pending')).toEqual(
       expect.arrayContaining(['overlay:placement:0', 'overlay:placement:1', 'overlay:record', 'terrain:fill']),
     );
+    // Line elements: each flag raises only its own scopes; the recorded line primitives are always-on blit gates.
+    expect(control.set(memory, RENDER_PASSTHROUGH.commandLines)).toBe(true);
+    const lines = readGateSwitches(memory, gates, 'pending');
+    expect(lines).toEqual(
+      expect.arrayContaining([
+        'overlay:action-line',
+        'overlay:action-line:foreign',
+        'overlay:record',
+        'blit:surface-line',
+        'blit:surface-fill-rect',
+        'blit:surface-dashed-line2',
+      ]),
+    );
+    for (const other of ['overlay:rally:0', 'overlay:waypoint:0', 'overlay:bracket:rear', 'overlay:world-line'])
+      expect(lines).not.toContain(other);
+    expect(control.set(memory, RENDER_PASSTHROUGH.rallyLines | RENDER_PASSTHROUGH.waypointLines)).toBe(true);
+    expect(readGateSwitches(memory, gates, 'pending')).toEqual(
+      expect.arrayContaining(['overlay:rally:0', 'overlay:rally:1', 'overlay:waypoint:0', 'overlay:waypoint:1']),
+    );
+    expect(control.set(memory, RENDER_PASSTHROUGH.brackets)).toBe(true);
+    const box = readGateSwitches(memory, gates, 'pending');
+    expect(box).toEqual(
+      expect.arrayContaining(['overlay:bracket:rear', 'overlay:world-line', 'blit:surface-line-colour']),
+    );
+    expect(box).not.toContain('overlay:action-line');
     expect(control.set(memory, 1 << 10)).toBe(false);
   });
   it('任一站点不符时整体不安装、不写任何字节', () => {

@@ -1147,7 +1147,8 @@ All extracted or derived art stays outside Git.
   4 flash) per side as exact palette colours (`.` transparent). With it the HD power bar draws the native slot order
   (`powerBarFrames`: empty slots, flash slot while `S+0x151C` is above zero and even, surplus, reserve, used; 3 px
   pitch) in the original's own colours; without it the procedural bar stays.
-- `_ui/place/place.json` (`pnpm hd:ui -- place`): row spans of every PLACE.SHP frame for the HD placement grid
+- `_ui/place/place.json` (`pnpm hd:ui -- place`): row spans and the flat palette colour of every PLACE.SHP frame for
+  the HD placement grid (a file without `colour` entries is not used)
   (see [HD battlefield overlays](HD_OVERLAYS.md#command-overlays-from-the-draw-journal-hd-cmd1-native-route-development)).
   Page option `hd-cmd=1` (development, native route) enables the command overlay layer; `__hdBridge.ui.commandOverlay`
   reports `alive`, the journal status, the requested/confirmed passthrough flags and the last decoded journal.

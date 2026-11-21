@@ -1,15 +1,34 @@
-import type { GameCommandOverlay } from '../renderState';
+import type { GameCommandOverlay, GameCommandStroke, GameCommandStrokeSource } from '../renderState';
 import { GATE_JOURNAL, GATE_JOURNAL_MAGIC } from '../shared/guestGates';
 import type { GuestMemoryAccessor } from '../shared/memoryAccessor';
-import { YR_JOURNAL_KIND } from './tacticalPassthrough';
+import { YR_JOURNAL_KIND, YR_JOURNAL_SCOPE } from './tacticalPassthrough';
 
 /**
  * Decodes the draw-argument journal that the passthrough gates keep in guest memory (src/games/shared/guestGates.ts,
- * `record`): the leaf arguments of DrawRectEx (drag band) and of the PLACE.SHP CC_Draw_Shape calls (placement grid),
- * exactly as the engine issued them in its last rendered frame. Nothing is inferred from game state here; a malformed
+ * `record`): the leaf arguments of DrawRectEx (drag band), of the PLACE.SHP CC_Draw_Shape calls (placement grid) and
+ * of the line and fill primitives issued inside the command-overlay scopes (action, rally and waypoint lines, the
+ * selection box of buildings), exactly as the engine issued them in its last rendered frame. Nothing is inferred from game state here; a malformed
  * journal is unknown (null), never an empty set, so the native drawing is not replaced by silence.
  */
 const DEREF = GATE_JOURNAL.derefOffsets;
+
+const S = YR_JOURNAL_SCOPE;
+const SCOPE_SOURCE: Readonly<Record<number, { source: GameCommandStrokeSource; rear: boolean }>> = {
+  [S.dragBand]: { source: 'drag-band', rear: false },
+  [S.placementBefore]: { source: 'placement', rear: true },
+  [S.placementAfter]: { source: 'placement', rear: false },
+  [S.actionLine]: { source: 'action-line', rear: false },
+  [S.foreignActionLine]: { source: 'action-line', rear: false },
+  [S.rallyBefore]: { source: 'rally-line', rear: true },
+  [S.rallyAfter]: { source: 'rally-line', rear: false },
+  [S.waypointBefore]: { source: 'waypoint-line', rear: true },
+  [S.waypointAfter]: { source: 'waypoint-line', rear: false },
+  [S.bracketRear]: { source: 'selection-box', rear: true },
+  // The only id-less scope is TacticalClass's world line outside DrawBehind: the front half of the selection box.
+  0: { source: 'selection-box', rear: false },
+};
+/** Coordinates beyond any surface: a record holding them is not a draw call this reader understands. */
+const COORDINATE_LIMIT = 1 << 15;
 
 export interface YrJournalRange {
   readonly address: number;
@@ -47,13 +66,43 @@ export function readYrCommandOverlayStatus(memory: GuestMemoryAccessor, range: Y
     if (used < 0 || used % GATE_JOURNAL.recordSize || used / GATE_JOURNAL.recordSize > capacity) return fail('pointer');
     const stamp = view.getUint32(GATE_JOURNAL.stamp, true);
     const overflow = view.getUint32(GATE_JOURNAL.overflow, true) > 0;
-    const result: GameCommandOverlay = { stamp, overflow, rectangles: [], placementCells: [] };
+    const result: GameCommandOverlay = { stamp, overflow, rectangles: [], placementCells: [], strokes: [] };
     const i32 = (at: number) => view.getInt32(at, true);
     const rect = (at: number) => ({ x: i32(at), y: i32(at + 4), width: i32(at + 8), height: i32(at + 12) });
+    const sane = (...values: number[]) => values.every((value) => Math.abs(value) < COORDINATE_LIMIT);
     for (let at = GATE_JOURNAL.records; at < GATE_JOURNAL.records + used; at += GATE_JOURNAL.recordSize) {
       const kind = view.getUint32(at, true);
       const arg = (index: number) => view.getUint32(at + 12 + index * 4, true);
-      if (kind === YR_JOURNAL_KIND.rectEx) {
+      const origin = SCOPE_SOURCE[view.getUint32(at + GATE_JOURNAL.scope, true)] ?? { source: 'other', rear: false };
+      /** A line record whose two points were copied into slots 0 and 1; `colourArg` is the packed colour. */
+      const line = (pointArg: number, colourArg: number): Extract<GameCommandStroke, { kind: 'line' }> | null => {
+        const from = { x: i32(at + DEREF[0]!), y: i32(at + DEREF[0]! + 4) },
+          to = { x: i32(at + DEREF[1]!), y: i32(at + DEREF[1]! + 4) };
+        if (!arg(pointArg) || !arg(pointArg + 1) || !sane(from.x, from.y, to.x, to.y)) return null;
+        return { ...origin, kind: 'line', colour: arg(colourArg) & 0xffff, from, to };
+      };
+      if (kind === YR_JOURNAL_KIND.line || kind === YR_JOURNAL_KIND.line2) {
+        const stroke = line(0, 2);
+        if (!stroke) return fail('line');
+        result.strokes.push(stroke);
+      } else if (kind === YR_JOURNAL_KIND.dashedLine) {
+        const stroke = line(0, 2);
+        if (!stroke || !arg(3)) return fail('dashed-line');
+        const pattern = Array.from({ length: 16 }, (_, index) => view.getUint8(at + DEREF[2]! + index) !== 0);
+        result.strokes.push({ ...stroke, dash: { pattern, offset: i32(at + 12 + 4 * 4) } });
+      } else if (kind === YR_JOURNAL_KIND.depthLine) {
+        const stroke = line(1, 3);
+        const clip = rect(at + DEREF[2]!);
+        if (!stroke || !arg(0) || clip.width < 0 || clip.height < 0) return fail('depth-line');
+        const depth: [number, number] = [i32(at + 12 + 4 * 4), i32(at + 12 + 5 * 4)];
+        if (!sane(...depth)) return fail('depth-line');
+        result.strokes.push({ ...stroke, clip, depth });
+      } else if (kind === YR_JOURNAL_KIND.fillRect) {
+        const shape = rect(at + DEREF[0]!);
+        if (!arg(0) || shape.width < 0 || shape.height < 0 || !sane(shape.x, shape.y, shape.width, shape.height))
+          return fail('fill');
+        result.strokes.push({ ...origin, kind: 'fill', colour: arg(1) & 0xffff, rect: shape });
+      } else if (kind === YR_JOURNAL_KIND.rectEx) {
         const clip = rect(at + DEREF[0]!),
           shape = rect(at + DEREF[1]!);
         if (!arg(0) || !arg(1) || shape.width < 0 || shape.height < 0) return fail('rectangle');
@@ -66,6 +115,7 @@ export function readYrCommandOverlayStatus(memory: GuestMemoryAccessor, range: Y
           y: i32(at + DEREF[0]! + 4),
           flags: arg(4),
           clip: rect(at + DEREF[1]!),
+          ...(origin.source === 'placement' ? { pass: origin.rear ? (0 as const) : (1 as const) } : {}),
         });
       } else return fail('kind');
     }

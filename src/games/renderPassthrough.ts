@@ -31,11 +31,25 @@ export const RENDER_PASSTHROUGH = {
    */
   dragBand: 8,
   placement: 16,
+  /** Lines from selected units to their move destination or attack target, with their end squares. */
+  commandLines: 32,
+  /** Rally-point lines of selected buildings. */
+  rallyLines: 64,
+  /** Waypoint path lines (their node marks and numbers stay native). */
+  waypointLines: 128,
+  /** Selection box lines of buildings (health pips and bars stay native). */
+  brackets: 256,
 } as const;
 
 export const RENDER_PASSTHROUGH_ALL =
   RENDER_PASSTHROUGH.terrain | RENDER_PASSTHROUGH.objects | RENDER_PASSTHROUGH.effects;
-export const RENDER_PASSTHROUGH_OVERLAYS = RENDER_PASSTHROUGH.dragBand | RENDER_PASSTHROUGH.placement;
+export const RENDER_PASSTHROUGH_OVERLAYS =
+  RENDER_PASSTHROUGH.dragBand |
+  RENDER_PASSTHROUGH.placement |
+  RENDER_PASSTHROUGH.commandLines |
+  RENDER_PASSTHROUGH.rallyLines |
+  RENDER_PASSTHROUGH.waypointLines |
+  RENDER_PASSTHROUGH.brackets;
 export const RENDER_PASSTHROUGH_SUPPORTED = RENDER_PASSTHROUGH_ALL | RENDER_PASSTHROUGH_OVERLAYS;
 
 /**

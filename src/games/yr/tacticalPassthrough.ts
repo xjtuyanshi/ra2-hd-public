@@ -53,10 +53,41 @@ const YR_TACTICAL_VIEW_BOUNDS = 0x0088_6fa0; // DSurface::ViewBounds (YRpp Surfa
 const YR_DSURFACE_VTABLE = 0x007e_85d4;
 
 /** Category of each gate; `always` gates are the blitters, enabled whenever any category is on. */
-type Category = 'terrain' | 'objects' | 'effects' | 'dragBand' | 'placement' | 'always';
+type Category =
+  | 'terrain'
+  | 'objects'
+  | 'effects'
+  | 'dragBand'
+  | 'placement'
+  | 'commandLines'
+  | 'rallyLines'
+  | 'waypointLines'
+  | 'brackets'
+  | 'always';
 
 /** Journal record kinds (`GateRecordSpec.id`), decoded by src/games/yr/commandOverlayReader.ts. */
-export const YR_JOURNAL_KIND = { rectEx: 1, shape: 2 } as const;
+export const YR_JOURNAL_KIND = {
+  rectEx: 1,
+  shape: 2,
+  line: 3,
+  fillRect: 4,
+  dashedLine: 5,
+  line2: 6,
+  depthLine: 7,
+} as const;
+/** Journal scope ids (`GateAction` scope `id`): which caller issued a recorded primitive. 0 is a scope without id. */
+export const YR_JOURNAL_SCOPE = {
+  dragBand: 1,
+  placementBefore: 2,
+  placementAfter: 3,
+  actionLine: 4,
+  foreignActionLine: 5,
+  rallyBefore: 6,
+  rallyAfter: 7,
+  waypointBefore: 8,
+  waypointAfter: 9,
+  bracketRear: 10,
+} as const;
 /** PLACE.SHP pointer global: CellClass 0x47EC90 and 0x6D5030 pass [0x8A03FC] to CC_Draw_Shape (0x47EF52, 0x47EF9D). */
 export const YR_PLACE_SHAPE_GLOBAL = 0x008a_03fc;
 const DRAW_SHAPE_RECORD: GateRecordSpec = {
@@ -77,6 +108,39 @@ const RECT_EX_RECORD: GateRecordSpec = {
     { arg: 0, dwords: 4, slot: 0 },
     { arg: 1, dwords: 4, slot: 1 },
   ],
+};
+/**
+ * Line primitives of the DSurface vtable, recorded inside the command-overlay scopes. Point and rectangle arguments
+ * are pointers to caller temporaries, so they are copied. Signatures read from each implementation:
+ * - +0x30 DrawLine 0x7BA5E0 (Point2D* a, Point2D* b, colour), a one-pixel line.
+ * - +0x14 FillRect 0x4BB5F0 (RectangleStruct* r, colour).
+ * - +0x4C dashed line 0x4C0750 (Point2D* a, Point2D* b, colour, bool pattern[16], offset, zTest): after ordering the
+ *   ends by x it plots pixel i along the major axis only where pattern[(offset + i * step) & 15] is set (0x4C085B..).
+ * - +0x50 line 0x4C0E30 (Point2D* a, Point2D* b, colour, zTest).
+ * - +0x34 depth-tested line 0x4BFD30 (RectangleStruct* clip, Point2D* a, Point2D* b, colour, zA, zB, ?), used by
+ *   TacticalClass vtable +0x60 (0x6DBB60: world line between two CoordStructs, the selection box of buildings).
+ */
+const points = (first: number) =>
+  [
+    { arg: first, dwords: 2, slot: 0 },
+    { arg: first + 1, dwords: 2, slot: 1 },
+  ] as const;
+const LINE_RECORD: GateRecordSpec = { id: YR_JOURNAL_KIND.line, args: 3, deref: points(0) };
+const FILL_RECT_RECORD: GateRecordSpec = {
+  id: YR_JOURNAL_KIND.fillRect,
+  args: 2,
+  deref: [{ arg: 0, dwords: 4, slot: 0 }],
+};
+const DASHED_LINE_RECORD: GateRecordSpec = {
+  id: YR_JOURNAL_KIND.dashedLine,
+  args: 6,
+  deref: [...points(0), { arg: 3, dwords: 4, slot: 2 }],
+};
+const LINE2_RECORD: GateRecordSpec = { id: YR_JOURNAL_KIND.line2, args: 4, deref: points(0) };
+const DEPTH_LINE_RECORD: GateRecordSpec = {
+  id: YR_JOURNAL_KIND.depthLine,
+  args: 7,
+  deref: [...points(1), { arg: 0, dwords: 4, slot: 2 }],
 };
 /** Guest memory of the argument journal: a 64-byte header and 287 records of 128 bytes. */
 export const YR_JOURNAL_BYTES = 0x9000;
@@ -119,11 +183,11 @@ const suppressCall = (name: string, category: Category, address: number, target:
 });
 
 /** Runs the original with the journal scope raised: only recorded primitives react (see GateAction 'scope'). */
-const scopeCall = (name: string, category: Category, address: number, target: number): YrGate => ({
+const scopeCall = (name: string, category: Category, address: number, target: number, id?: number): YrGate => ({
   name,
   category,
   site: { kind: 'call', address, target },
-  action: { kind: 'scope' },
+  action: { kind: 'scope', ...(id === undefined ? {} : { id }) },
 });
 
 /** AnimClass::IsBuildingAnim (YRpp AnimClass.h; also tested by the layer render at 0x6D91D8). */
@@ -199,9 +263,50 @@ export const YR_PASSTHROUGH_GATES: readonly YrGate[] = [
   suppressCall('rad-beam:draw-all', 'effects', 0x006d_4678, 0x0065_91b0),
   // Command overlays (TacticalClass::Render mode 2, 0x6D46BD / 0x6D4651 / 0x6D46D8): the original draws them straight
   // into the frame; inside a journal scope their primitives are recorded instead of drawn (blit:rect-ex, blit:shape).
-  scopeCall('overlay:drag-band', 'dragBand', 0x006d_46bd, 0x006d_a180),
-  scopeCall('overlay:placement:0', 'placement', 0x006d_4651, 0x006d_5030),
-  scopeCall('overlay:placement:1', 'placement', 0x006d_46d8, 0x006d_5030),
+  scopeCall('overlay:drag-band', 'dragBand', 0x006d_46bd, 0x006d_a180, YR_JOURNAL_SCOPE.dragBand),
+  scopeCall('overlay:placement:0', 'placement', 0x006d_4651, 0x006d_5030, YR_JOURNAL_SCOPE.placementBefore),
+  scopeCall('overlay:placement:1', 'placement', 0x006d_46d8, 0x006d_5030, YR_JOURNAL_SCOPE.placementAfter),
+  // Action lines. TacticalClass::Render calls vtable +0x438 of every selected techno of the player (0x6D4750, while
+  // the option byte 0x843108 is set); the mobile implementation 0x4DC060 (the building one, 0x459E60, is empty) ends
+  // in 0x7049C0 (source CoordStruct, target CoordStruct, ColorStruct, dashed, outlined; ret 0x24), which projects both
+  // ends and draws the 3x3 end squares (FillRect), the optional black outline and the solid or dashed line. Scoped
+  // at its entry so both of its callers are covered.
+  {
+    name: 'overlay:action-line',
+    category: 'commandLines',
+    site: { kind: 'entry', address: 0x0070_49c0, prologue: [0x81, 0xec, 0x80, 0x00, 0x00, 0x00] },
+    action: { kind: 'scope', id: YR_JOURNAL_SCOPE.actionLine },
+  },
+  // 0x4DC340: the same lines for selected objects the player does not control (0x6D478E).
+  scopeCall(
+    'overlay:action-line:foreign',
+    'commandLines',
+    0x006d_478e,
+    0x004d_c340,
+    YR_JOURNAL_SCOPE.foreignActionLine,
+  ),
+  // 0x6DA9D0 (rally point lines of selected buildings) and 0x6DAD60 (waypoint paths), each called before and after
+  // the world. Their node shapes and numbers are not recorded and stay native.
+  scopeCall('overlay:rally:0', 'rallyLines', 0x006d_4648, 0x006d_a9d0, YR_JOURNAL_SCOPE.rallyBefore),
+  scopeCall('overlay:rally:1', 'rallyLines', 0x006d_46cf, 0x006d_a9d0, YR_JOURNAL_SCOPE.rallyAfter),
+  scopeCall('overlay:waypoint:0', 'waypointLines', 0x006d_463f, 0x006d_ad60, YR_JOURNAL_SCOPE.waypointBefore),
+  scopeCall('overlay:waypoint:1', 'waypointLines', 0x006d_46c6, 0x006d_ad60, YR_JOURNAL_SCOPE.waypointAfter),
+  // Selection box of buildings: every edge is TacticalClass vtable +0x60 (0x7F4348 + 0x60 -> 0x6DBB60, world line
+  // through the depth-tested DSurface +0x34). The rear half is drawn by the building's DrawBehind slot (0x6F60D0,
+  // before the building body), the front half by TechnoClass::DrawExtras 0x6F5190 after the world; the rear scope
+  // carries an id so the host can put those lines behind its own building.
+  {
+    name: 'overlay:bracket:rear',
+    category: 'brackets',
+    site: { kind: 'pointer', address: 0x007e_3ebc + DRAW_BEHIND, target: 0x006f_60d0 },
+    action: { kind: 'scope', id: YR_JOURNAL_SCOPE.bracketRear },
+  },
+  {
+    name: 'overlay:world-line',
+    category: 'brackets',
+    site: { kind: 'pointer', address: 0x007f_4348 + 0x60, target: 0x006d_bb60 },
+    action: { kind: 'scope' },
+  },
   // Blitters: return early only while called from inside a suppressed draw.
   {
     name: 'blit:shape',
@@ -232,21 +337,21 @@ export const YR_PASSTHROUGH_GATES: readonly YrGate[] = [
       [0x08, 0x004b_b080, 0x14, 'copy-part'],
       [0x0c, 0x004b_b0d0, 0x1c, 'copy'],
       [0x10, 0x004b_b620, 0x0c, 'fill-rect-ex'],
-      [0x14, 0x004b_b5f0, 0x08, 'fill-rect'],
+      [0x14, 0x004b_b5f0, 0x08, 'fill-rect', FILL_RECT_RECORD],
       [0x18, 0x007b_bab0, 0x04, 'fill'],
       [0x1c, 0x004b_b830, 0x0c, 'fill-rect-trans'],
       [0x20, 0x007b_b350, 0x24, 'ellipse'],
       [0x24, 0x007b_aeb0, 0x08, 'set-pixel'],
       [0x2c, 0x007b_a610, 0x10, 'line-ex'],
-      [0x30, 0x007b_a5e0, 0x0c, 'line'],
-      [0x34, 0x004b_fd30, 0x1c, 'line-colour'],
+      [0x30, 0x007b_a5e0, 0x0c, 'line', LINE_RECORD],
+      [0x34, 0x004b_fd30, 0x1c, 'line-colour', DEPTH_LINE_RECORD],
       [0x38, 0x004b_bca0, 0x1c, 'line-multiply'],
       [0x3c, 0x004b_c750, 0x2c, 'line-subtract'],
       [0x40, 0x004b_df00, 0x1c, 'line-rgb-multiply'],
       [0x44, 0x007b_ab90, 0x10, 'plot-line'],
       [0x48, 0x007b_a8c0, 0x14, 'dashed-line'],
-      [0x4c, 0x004c_0750, 0x18, 'dashed-line2'],
-      [0x50, 0x004c_0e30, 0x10, 'line2'],
+      [0x4c, 0x004c_0750, 0x18, 'dashed-line2', DASHED_LINE_RECORD],
+      [0x50, 0x004c_0e30, 0x10, 'line2', LINE2_RECORD],
       [0x54, 0x007b_adc0, 0x0c, 'rect-ex', RECT_EX_RECORD],
       [0x58, 0x007b_ad90, 0x08, 'rect'],
       [0x88, 0x007b_af90, 0x0c, 'put-pixel-clip'],
@@ -320,9 +425,16 @@ const WORD = { flags: 0, key: 1, fills: 2, redrawRequest: 3, redraws: 4, applied
 const YR_GATE_THREAD = { currentAddress: HYPERCALL_THREAD_CURRENT, owner: 0 } as const;
 
 const DATA_BYTES = GATE_DATA.size;
-const CODE_BYTES = 0x2000;
+const CODE_BYTES = 0x3000;
 
-const OVERLAY_CATEGORIES: ReadonlySet<Category> = new Set(['dragBand', 'placement']);
+const OVERLAY_CATEGORIES: ReadonlySet<Category> = new Set([
+  'dragBand',
+  'placement',
+  'commandLines',
+  'rallyLines',
+  'waypointLines',
+  'brackets',
+]);
 
 function withoutRecord(gate: YrGate): YrGate {
   if (gate.action.kind !== 'blit' || !gate.action.record) return gate;

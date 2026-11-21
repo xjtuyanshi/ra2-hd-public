@@ -1,12 +1,12 @@
 import type { GameCommandOverlay } from '../../../games/renderState';
-import { drawCommandOverlay } from '../../../../packages/hd-renderer/src/ui/commandOverlayView';
+import { drawCommandOverlay, placementArtDrawable } from '../../../../packages/hd-renderer/src/ui/commandOverlayView';
 import { createUiAssets } from '../../../../packages/hd-renderer/src/ui/uiAssets';
 import { devicePixelBox } from './devicePixelBox';
 
 export interface HdCommandOverlay {
   update(overlay: GameCommandOverlay | null): void;
   /** Elements this layer can draw now; the bridge asks the game to drop its own drawing only for these. */
-  capabilities(): { dragBand: boolean; placement: boolean };
+  capabilities(): { dragBand: boolean; placement: boolean; lines: boolean };
   setEnabled(on: boolean): void;
   dispose(): void;
 }
@@ -57,7 +57,7 @@ export function startHdCommandOverlay(host: {
       draw(overlay);
     },
     capabilities() {
-      return { dragBand: true, placement: !!assets.place?.() };
+      return { dragBand: true, placement: placementArtDrawable(assets.place?.() ?? null), lines: true };
     },
     setEnabled(on) {
       enabled = on;

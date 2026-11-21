@@ -489,6 +489,13 @@ const emptyTimeline = (map: string | null): HdBridgeTimeline => ({
  * `?hd-passthrough=`: comma list of category names, `all`, `none`, or a number. Default all: the HD renderer draws its
  * own effects, and native translucent effects would blend with the key colour.
  */
+/** Line elements the command overlay layer redraws from the draw journal (`hd-cmd=1`). */
+const COMMAND_LINE_FLAGS =
+  RENDER_PASSTHROUGH.commandLines |
+  RENDER_PASSTHROUGH.rallyLines |
+  RENDER_PASSTHROUGH.waypointLines |
+  RENDER_PASSTHROUGH.brackets;
+
 export function parsePassthroughFlags(value: string | null): number {
   if (value === null || value === '') return RENDER_PASSTHROUGH_ALL;
   if (/^\d+$/.test(value)) return Number(value) & RENDER_PASSTHROUGH_ALL;
@@ -1005,11 +1012,15 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
   let pendingBuffer: { key: string; since: number } | null = null;
   const passthroughFlags = parsePassthroughFlags(params.get('hd-passthrough'));
   /**
-   * `hd-cmd=1` (development): the HD view draws the command overlays (drag band, placement grid) from the game's draw
+   * `hd-cmd=1` (development): the HD view draws the command overlays (drag band, placement grid, action / rally /
+   * waypoint lines, building selection boxes) from the game's draw
    * journal and the game stops drawing them natively. The overlay flags are requested only while the journal reads
    * back valid, so an unreadable journal leaves the original drawing in place.
    */
   const commandOverlayWanted = import.meta.env.DEV && params.get('hd-cmd') === '1';
+  /** `hd-cmd-lines=<flags>` (development) limits the line elements taken over, for A/B checks; default all. */
+  const commandLineParam = params.get('hd-cmd-lines');
+  const commandLineMask = /^\d+$/.test(commandLineParam ?? '') ? Number(commandLineParam) : COMMAND_LINE_FLAGS;
   let commandOverlayAlive = false;
   const wantedFlags = () => {
     const caps = commandOverlayAlive ? commandLayer?.capabilities() : null;
@@ -1017,7 +1028,8 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
     return (
       passthroughFlags |
       (caps.dragBand ? RENDER_PASSTHROUGH.dragBand : 0) |
-      (caps.placement ? RENDER_PASSTHROUGH.placement : 0)
+      (caps.placement ? RENDER_PASSTHROUGH.placement : 0) |
+      (caps.lines ? COMMAND_LINE_FLAGS & commandLineMask : 0)
     );
   };
   /** Only the terrain category fills the tactical view with the key colour; without it no pixel could be keyed. */

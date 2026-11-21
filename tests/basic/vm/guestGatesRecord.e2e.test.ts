@@ -203,4 +203,34 @@ describe('参数日志闸门（真实 v86）', () => {
     expect(r.header.overflow).toBe(1);
     expect(r.observed.blits).toBe(0);
   });
+  it('带 id 的范围：每条记录带上该 id，返回后深度字恢复为零；不带 id 的范围记为 0', async () => {
+    const scope = GATE_JOURNAL.scope / 4;
+    const tagged = await run({ wrap: { kind: 'scope', id: 9 } });
+    expect(tagged.records).toHaveLength(3);
+    expect(tagged.records.map((record) => record[scope])).toEqual([9, 9, 9]);
+    expect(tagged.observed.blits).toBe(0);
+    expect(tagged.depth).toBe(0);
+    expect(tagged.observed.esp1).toBe(tagged.observed.esp0);
+    expect((await run({})).records.map((record) => record[scope])).toEqual([0, 0, 0]);
+    await expect(run({ wrap: { kind: 'scope', id: 256 } })).rejects.toThrow('bad scope id');
+  });
+  it('第三个指针块（+100）与前两个互不覆盖', async () => {
+    const r = await run({
+      spec: {
+        id: 7,
+        args: 4,
+        deref: [
+          { arg: 1, dwords: 2, slot: 0 },
+          { arg: 3, dwords: 2, slot: 1 },
+          { arg: 1, dwords: 4, slot: 2 },
+        ],
+      },
+    });
+    const first = r.records[0]!;
+    expect(first.slice(17, 19)).toEqual([10, 20]);
+    expect(first.slice(GATE_JOURNAL.derefOffsets[2]! / 4, GATE_JOURNAL.derefOffsets[2]! / 4 + 4)).toEqual([
+      10, 20, 30, 40,
+    ]);
+    expect(first[GATE_JOURNAL.scope / 4]).toBe(0);
+  });
 });
