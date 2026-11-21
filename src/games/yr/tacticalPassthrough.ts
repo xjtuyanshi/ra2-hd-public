@@ -622,7 +622,8 @@ const WORD = { flags: 0, key: 1, fills: 2, redrawRequest: 3, redraws: 4, applied
 const YR_GATE_THREAD = { currentAddress: HYPERCALL_THREAD_CURRENT, owner: 0 } as const;
 
 const DATA_BYTES = GATE_DATA.size;
-const CODE_BYTES = 0x6000;
+const CODE_BYTES = 0x3000;
+const JOURNAL_CODE_BYTES = 0x6000;
 
 const OVERLAY_CATEGORIES: ReadonlySet<Category> = new Set([
   'dragBand',
@@ -667,13 +668,14 @@ export function installYrTacticalPassthrough(
   thread: GuestGateOptions['thread'] = YR_GATE_THREAD,
   options: { readonly journal?: boolean } = {},
 ): YrPassthroughResult {
+  const codeBytes = options.journal ? JOURNAL_CODE_BYTES : CODE_BYTES;
   const data = reserve(DATA_BYTES, DATA_BYTES);
-  const code = reserve(CODE_BYTES, DATA_BYTES);
+  const code = reserve(codeBytes, DATA_BYTES);
   // The argument journal (command overlays) costs 36 KiB of patch memory and needs a host reader: only hosts that ask.
   const journal = options.journal
     ? { address: reserve(YR_JOURNAL_BYTES, 0x1000), size: YR_JOURNAL_BYTES, markBytes: YR_JOURNAL_MARK_BYTES }
     : undefined;
-  const builder = new GuestGateBuilder(memory, data, code, code + CODE_BYTES, {
+  const builder = new GuestGateBuilder(memory, data, code, code + codeBytes, {
     thread,
     ...(journal ? { journal } : {}),
   });

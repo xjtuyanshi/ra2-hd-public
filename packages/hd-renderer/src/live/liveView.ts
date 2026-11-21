@@ -2479,8 +2479,8 @@ export class LiveView {
     this.appearances.clear();
     this.buildingVisualHistory?.clear();
     this.ghostDisposed = true;
-    this.ghostCrops.clear();
-    this.ghostSprites.clear();
+    this.ghostCrops?.clear();
+    this.ghostSprites?.clear();
   }
 
   /** What the view could not draw (a healthy match reports no placeholders and no effects without art). */

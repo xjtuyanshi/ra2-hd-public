@@ -67,7 +67,7 @@ describe('YR 1.001 原生叠加层直通补丁', () => {
     expect(names(true)).toEqual(
       expect.arrayContaining(['overlay:drag-band', 'overlay:placement:0', 'overlay:placement:1']),
     );
-    const { memory, reserve } = imageWithOriginals(0x20000, true);
+    const { memory, reserve } = imageWithOriginals(0x60000, true);
     const result = installYrTacticalPassthrough(memory, reserve, undefined, { journal: true });
     if (!result.ok)
       throw new Error(`install: ${result.reason} ${JSON.stringify(result.mismatches.map((m) => m.name))}`);
@@ -75,9 +75,9 @@ describe('YR 1.001 原生叠加层直通补丁', () => {
     for (const site of yrPassthroughOriginalBytes({ journal: true }))
       expect([...memory.read_memory(site.address, site.bytes.length)], site.name).not.toEqual(site.bytes);
     expect(control.journal).toMatchObject({ address: expect.any(Number), size: YR_JOURNAL_BYTES });
-    // Version 2 block: 287 argument records, then the compact mark area (health bars).
+    // Version 2 block: 2047 argument records, then the compact mark area (health bars, pips, chevrons, waypoint badges).
     expect(readU32(memory, control.journal!.address + GATE_JOURNAL.version)).toBe(2);
-    expect(readU32(memory, control.journal!.address + GATE_JOURNAL.capacity)).toBe(287);
+    expect(readU32(memory, control.journal!.address + GATE_JOURNAL.capacity)).toBe(2047);
     expect(readU32(memory, control.journal!.address + GATE_JOURNAL.markBase)).toBe(
       control.journal!.address + YR_JOURNAL_BYTES - YR_JOURNAL_MARK_BYTES,
     );
@@ -121,15 +121,48 @@ describe('YR 1.001 原生叠加层直通补丁', () => {
     );
     expect(box).not.toContain('overlay:action-line');
     expect(box).not.toContain('overlay:health-bar');
-    // Health bars: the bar routine's scope and its unscoped pip callee, with the recording shape blitter.
+    // Health bars: the bar routine's scope and the recording shape blitter; DrawPips (`overlay:pips`) stays off and
+    // unscopes via `elseUnscope` unless `unitPips` or `controlGroups` is also enabled.
     expect(control.set(memory, RENDER_PASSTHROUGH.healthBars)).toBe(true);
     const bars = readGateSwitches(memory, gates, 'pending');
-    expect(bars).toEqual(
-      expect.arrayContaining(['overlay:health-bar', 'overlay:health-bar:pips', 'overlay:record', 'blit:shape']),
-    );
+    expect(bars).toEqual(expect.arrayContaining(['overlay:health-bar', 'overlay:record', 'blit:shape']));
+    expect(bars).not.toContain('overlay:pips');
     expect(bars).not.toContain('overlay:bracket:rear');
     expect(names(false)).not.toContain('overlay:health-bar');
-    expect(control.set(memory, 1 << 10)).toBe(false);
+    // Unit pips and control groups share TechnoClass::DrawPips (`overlay:pips`) without suppressing each other's primitives.
+    expect(control.set(memory, RENDER_PASSTHROUGH.controlGroups)).toBe(true);
+    const groups = readGateSwitches(memory, gates, 'pending');
+    expect(groups).toEqual(
+      expect.arrayContaining(['overlay:pips', 'overlay:control-groups', 'overlay:record', 'blit:bitfont', 'blit:surface-rect', 'blit:surface-fill-rect-ex']),
+    );
+    expect(groups).not.toContain('overlay:unit-pips:marks');
+    expect(control.set(memory, RENDER_PASSTHROUGH.unitPips)).toBe(true);
+    const pips = readGateSwitches(memory, gates, 'pending');
+    expect(pips).toEqual(expect.arrayContaining(['overlay:pips', 'overlay:unit-pips:marks', 'overlay:record', 'blit:shape']));
+    expect(pips).not.toContain('overlay:control-groups');
+    expect(
+      control.set(
+        memory,
+        RENDER_PASSTHROUGH.primaryLabel |
+          RENDER_PASSTHROUGH.veterancy |
+          RENDER_PASSTHROUGH.mindControlLines |
+          RENDER_PASSTHROUGH.buildingGhost |
+          RENDER_PASSTHROUGH.planningLines,
+      ),
+    ).toBe(true);
+    expect(readGateSwitches(memory, gates, 'pending')).toEqual(
+      expect.arrayContaining([
+        'overlay:primary-label',
+        'overlay:veterancy',
+        'overlay:mind-control-line',
+        'overlay:building-ghost',
+        'overlay:planning:0',
+        'overlay:planning:1',
+        'overlay:planning:hover',
+        'overlay:waypoint-marks',
+      ]),
+    );
+    expect(control.set(memory, 1 << 17)).toBe(false);
   });
   it('任一站点不符时整体不安装、不写任何字节', () => {
     const { memory, reserve } = imageWithOriginals();
