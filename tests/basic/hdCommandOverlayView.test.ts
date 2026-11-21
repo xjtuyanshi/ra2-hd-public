@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   type CommandStroke,
+  createGlyphSpriteCache,
   dashRuns,
   drawBandRectangle,
+  drawCommandBuildingGhost,
   drawCommandOverlay,
   drawCommandStrokes,
+  drawCommandTexts,
+  drawCommandWaypointBadges,
   drawPlacementCells,
   hexToFrameColour,
   hiddenRearBoxEdges,
@@ -293,5 +297,104 @@ describe('命令叠加层 HD 绘制', () => {
     // Three vertical edges remain (bars); the eight slanted ones are strokes.
     expect(calls.filter((c) => c.name === 'stroke')).toHaveLength(8);
     expect(calls.filter((c) => c.name === 'fillRect')).toHaveLength(3);
+  });
+  it('BitFont 字形、控制组与心灵控制线移动跟随、路径徽章与建造虚影切片按设备分辨率绘制且不使用浏览器字体', () => {
+    const { ctx, calls } = recording();
+    const glyphSprites: { w: number; h: number }[] = [];
+    const createCanvas = (w: number, h: number) => {
+      glyphSprites.push({ w, h });
+      return {
+        width: w,
+        height: h,
+        getContext: () => ({
+          fillStyle: '',
+          imageSmoothingEnabled: false,
+          imageSmoothingQuality: 'low',
+          fillRect() {},
+          drawImage() {},
+          createImageData: (iw: number, ih: number) => ({ data: new Uint8ClampedArray(iw * ih * 4) }),
+          putImageData() {},
+        }),
+      };
+    };
+    const cache = createGlyphSpriteCache();
+    drawCommandTexts(
+      ctx,
+      [
+        {
+          source: 'primary-label',
+          text: '主要',
+          colour: 0xffe0,
+          clip: { x: 0, y: 0, width: 500, height: 400 },
+          glyphs: [
+            { x: 100, y: 80, width: 10, height: 12, rows: new Array(12).fill(0x1ff) },
+            { x: 111, y: 80, width: 10, height: 12, rows: new Array(12).fill(0x2aa) },
+          ],
+        },
+      ],
+      2,
+      { glyphCache: cache, createCanvas },
+    );
+    expect(calls.some((c) => c.name === 'fillText' || c.name === 'strokeText')).toBe(false);
+    expect(glyphSprites).toEqual([
+      { w: 80, h: 96 },
+      { w: 80, h: 96 },
+    ]);
+    expect(calls.filter((c) => c.name === 'drawImage').map((c) => c.args.slice(1))).toEqual([
+      [200, 160, 20, 24],
+      [222, 160, 20, 24],
+    ]);
+
+    // Mind-control wave segments blend smoothly from controller shift (+4, -2) to victim shift (0, +6).
+    const mc = recording();
+    drawCommandStrokes(
+      mc.ctx,
+      [
+        { source: 'mind-control-line', owner: 0x10, kind: 'fill', colour: 0xf81f, rect: { x: 99, y: 99, width: 3, height: 3 } },
+        { source: 'mind-control-line', owner: 0x10, kind: 'fill', colour: 0xf81f, rect: { x: 199, y: 99, width: 3, height: 3 } },
+        { source: 'mind-control-line', owner: 0x10, kind: 'line', colour: 0xf81f, from: { x: 100, y: 100 }, to: { x: 150, y: 90 } },
+        { source: 'mind-control-line', owner: 0x10, kind: 'line', colour: 0xf81f, from: { x: 150, y: 90 }, to: { x: 200, y: 100 } },
+      ],
+      1,
+      false,
+      {
+        objectShift: (owner) => (owner === 0x10 ? { dx: 4, dy: -2 } : null),
+        pointShift: (x, y) => (x === 200 && y === 100 ? { dx: 0, dy: 6 } : null),
+      },
+    );
+    const mcMoves = mc.calls.filter((c) => c.name === 'moveTo').map((c) => c.args);
+    const mcLines = mc.calls.filter((c) => c.name === 'lineTo').map((c) => c.args);
+    expect(mcMoves[0]).toEqual([104.5, 98.5]);
+    expect(mcLines[0]).toEqual([152.5, 92.5]);
+    expect(mcMoves[1]).toEqual([152.5, 92.5]);
+    expect(mcLines[1]).toEqual([200.5, 106.5]);
+
+    // Waypoint badge from MOUSE.SHA cursor atlas and top/bottom building ghost slices meeting at the same screen anchor.
+    const wg = recording();
+    drawCommandWaypointBadges(
+      wg.ctx,
+      [{ shape: 3, frame: 76, x: 200, y: 120, flags: 0x400, owner: 0, group: 'waypoint' }],
+      2,
+      () => ({ bitmap: {}, rect: { x: 110, y: 86, width: 110, height: 86 }, scale: 2 }),
+    );
+    expect(wg.calls.find((c) => c.name === 'drawImage')!.args.slice(1)).toEqual([110, 86, 110, 86, 400, 240, 110, 86]);
+
+    const gh = recording();
+    gh.ctx.globalAlpha = 1;
+    drawCommandBuildingGhost(
+      gh.ctx,
+      [
+        { type: 'GAPOWR', house: 0, colorIndex: 0, frame: 0, x: 300, y: 220, flags: 0x604, clip: { x: 0, y: 0, width: 800, height: 165 } },
+        { type: 'GAPOWR', house: 0, colorIndex: 0, frame: 0, x: 300, y: 55, flags: 0x604, clip: { x: 0, y: 165, width: 800, height: 110 } },
+      ],
+      2,
+      () => ({ canvas: {}, offsetX: -43, offsetY: -41, canvasWidth: 142, canvasHeight: 110, width: 84, height: 92 }),
+    );
+    const ghostDraws = gh.calls.filter((c) => c.name === 'drawImage').map((c) => c.args.slice(1));
+    // Both clipped halves place the sprite at the exact same screen coordinates ((300-43)*2=514, (220-41)*2=358).
+    expect(ghostDraws).toEqual([
+      [514, 358, 168, 184],
+      [514, 358, 168, 184],
+    ]);
   });
 });

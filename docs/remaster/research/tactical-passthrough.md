@@ -169,9 +169,10 @@ copies and left one-frame cursor ghosts.
 
 Stubs and a 4 KiB data page live in RAM the host reserves at the top of guest memory (above the heap arena and the
 fast-file mirror), on separate pages: v86 treats guest writes to a page with compiled code as self-modifying code.
-Data page: magic `GATE`, suppression depth, return-stack pointer, 256 live and 256 pending switch bits, user words
-(requested category flags, key colour, fill count, redraw request/count, latched category flags) and one hit counter
-per gate. The code page is 8 KiB (the stubs take a little over 4 KiB). The static-stub tail below 0xA0000 is not
+Data page: magic `GATE`, suppression depth, return-stack pointer, 256 live and 256 pending switch bits, active scope
+context (`contextOwner`, packed `contextAnchor`), user words (requested category flags, key colour, fill count, redraw
+request/count, latched category flags), one hit counter per gate and 16-byte return-stack frames. The code area is
+24 KiB (`0x6000`, holding the passthrough and draw-journal stubs). The static-stub tail below 0xA0000 is not
 used: it is almost full, and 0xA0000..0xBFFFF is v86's VGA window, where host-written bytes are not what the guest
 reads.
 

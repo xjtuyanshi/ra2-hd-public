@@ -233,4 +233,75 @@ describe('战场标记（血条）HD 绘制', () => {
     drawCommandMarks(ctx, [{ shape: 0, frame: 3, x: 1, y: 1, flags: 0x600, owner: 9 }], art, 2, cache, createCanvas);
     expect(draws).toHaveLength(0);
   });
+  it('乘客弹药空槽与实槽共用格线；同一对象的血条、乘客格与老兵章分组独立合成，迷雾照度与闪烁透明度按标志生效', () => {
+    const pips2Manifest = {
+      version: 1,
+      shapes: [
+        ...manifest().shapes,
+        {
+          id: 'pips2',
+          width: 8,
+          height: 8,
+          frames: [
+            // Frame 0: 4x4 hollow black frame (transparent 2x2 middle)
+            {
+              x: 2,
+              y: 2,
+              width: 4,
+              height: 4,
+              rows: [
+                '#000000 #000000 #000000 #000000',
+                '#000000 . . #000000',
+                '#000000 . . #000000',
+                '#000000 #000000 #000000 #000000',
+              ],
+            },
+            // Frame 1: 4x4 filled pip
+            {
+              x: 2,
+              y: 2,
+              width: 4,
+              height: 4,
+              rows: [
+                '#000000 #000000 #000000 #000000',
+                '#000000 #00ff00 #00ff00 #000000',
+                '#000000 #00ff00 #00ff00 #000000',
+                '#000000 #000000 #000000 #000000',
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const fullArt = parseMarkArt(pips2Manifest)!;
+    // Hollow 4x4 box has an opaque perimeter, so it shares the block lattice with filled 4x4 pips.
+    expect(fullArt.shapes[2]!.frames[0]!.rectilinear).toBe(true);
+    expect(fullArt.shapes[2]!.frames[1]!.rectilinear).toBe(true);
+
+    const { createCanvas } = fakeCanvas();
+    const cache = createMarkSpriteCache();
+    const recorded: { x: number; y: number; alpha: number }[] = [];
+    const ctx = {
+      globalAlpha: 1,
+      drawImage(_img: never, x: number, y: number) {
+        recorded.push({ x, y, alpha: this.globalAlpha });
+      },
+    };
+    const groups: DrawnMarkGroup[] = [];
+    const marks: CommandMark[] = [
+      ...vehicleBar(200, 150, 5, 16, 0x5000),
+      { shape: 2, frame: 1, x: 188, y: 154, flags: 0x601, owner: 0x5000, anchor: { x: 200, y: 150 }, group: 'unit-pips' },
+      { shape: 2, frame: 0, x: 192, y: 154, flags: 0x600, owner: 0x5000, anchor: { x: 200, y: 150 }, group: 'unit-pips' },
+      { shape: 0, frame: 1, x: 212, y: 154, flags: 0xe00, owner: 0x5000, anchor: { x: 200, y: 150 }, group: 'veterancy' },
+      { shape: 3, frame: 76, x: 300, y: 200, flags: 0x400, owner: 0, group: 'waypoint' },
+    ];
+    expect(marksDrawable(marks, fullArt)).toBe(true);
+    drawCommandMarks(ctx, marks, fullArt, 2.5, cache, createCanvas, null, groups, () => 0.5);
+    expect(groups.map((g) => g.group ?? 'health-bar')).toEqual(['health-bar', 'unit-pips', 'veterancy']);
+    // Health-bar width stays 17 * 5 + 6 = 91 device px, unaffected by unit-pips below the hull.
+    expect(groups[0]!.width).toBe(91);
+    // Blinking medic/repair pip flag 0x1 applies 0.75 alpha and restores globalAlpha afterwards.
+    expect(recorded.map((r) => r.alpha)).toEqual([1, 0.75, 1]);
+    expect(ctx.globalAlpha).toBe(1);
+  });
 });

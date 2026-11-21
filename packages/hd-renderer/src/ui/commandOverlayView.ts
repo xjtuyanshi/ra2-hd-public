@@ -1,5 +1,7 @@
 import {
+  MARK_FLAG_CENTRED,
   drawCommandMarks,
+  scale2x,
   type CommandMark,
   type DrawnMarkGroup,
   type MarkArt,
@@ -9,8 +11,10 @@ import {
 
 /**
  * Native-resolution drawing of the command overlays the game journals at its leaf draw calls (drag band, placement
- * grid). Structural input only: this package never imports the application's game contracts. Coordinates are frame
- * pixels of the game's tactical surface; `scale` is device pixels per frame pixel and the context is in device pixels.
+ * grid, lines, control-group and primary-factory labels, rank chevrons, unit pips, waypoint badges and building
+ * placement ghosts). Structural input only: this package never imports the application's game contracts. Coordinates
+ * are frame pixels of the game's tactical surface; `scale` is device pixels per frame pixel and the context is in
+ * device pixels.
  */
 export interface CommandRect {
   x: number;
@@ -24,9 +28,16 @@ export interface CommandPoint {
   y: number;
 }
 
-/** One line or filled rectangle of the game's own line work (see `drawCommandStrokes`). */
-export type CommandStroke = { source?: string; rear?: boolean; colour: number } & (
-  | { kind: 'fill'; rect: CommandRect }
+/** One line, outline rectangle or filled rectangle of the game's own line work (see `drawCommandStrokes`). */
+export type CommandStroke = {
+  source?: string;
+  rear?: boolean;
+  colour: number;
+  owner?: number;
+  anchor?: CommandPoint;
+} & (
+  | { kind: 'fill'; rect: CommandRect; clip?: CommandRect }
+  | { kind: 'rect'; rect: CommandRect; clip?: CommandRect }
   | {
       kind: 'line';
       from: CommandPoint;
@@ -36,12 +47,43 @@ export type CommandStroke = { source?: string; rear?: boolean; colour: number } 
     }
 );
 
+export interface CommandGlyph {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rows: readonly number[];
+}
+
+export interface CommandText {
+  source?: string;
+  owner?: number;
+  anchor?: CommandPoint;
+  text: string;
+  colour: number;
+  clip?: CommandRect;
+  glyphs: readonly CommandGlyph[];
+}
+
+export interface CommandBuildingGhost {
+  type: string;
+  house: number;
+  colorIndex: number;
+  frame: number;
+  x: number;
+  y: number;
+  flags: number;
+  clip: CommandRect;
+}
+
 export interface CommandOverlay {
   rectangles: { rect: CommandRect; clip: CommandRect; colour: number }[];
   placementCells: { frame: number; x: number; y: number; flags: number; clip: CommandRect; pass?: 0 | 1 }[];
   strokes?: CommandStroke[];
-  /** Small shape draws of battlefield marks (health bars), see markView.ts. */
+  /** Small shape draws of battlefield marks (health bars, unit pips, veterancy, waypoint badges), see markView.ts. */
   marks?: CommandMark[];
+  texts?: CommandText[];
+  buildingGhost?: CommandBuildingGhost[];
 }
 
 /** What drawing the marks needs besides the overlay: art, the picture cache and where each object is presented. */
@@ -51,6 +93,44 @@ export interface CommandMarkDrawing {
   createCanvas: (width: number, height: number) => MarkCanvas | null;
   presented?: ((owner: number, anchor: { x: number; y: number }) => { x: number; y: number } | null) | null;
   drawn?: DrawnMarkGroup[];
+  markLight?: ((x: number, y: number) => number) | null;
+}
+
+export interface CursorBadgeFrame {
+  bitmap: unknown;
+  rect: CommandRect;
+  scale?: number;
+}
+
+export interface BuildingGhostSprite {
+  canvas: unknown;
+  /** Offset from the SHP canvas centre (or top-left when uncentred) in engine pixels, and source crop dimensions. */
+  offsetX: number;
+  offsetY: number;
+  canvasWidth: number;
+  canvasHeight: number;
+  width: number;
+  height: number;
+}
+
+export interface GlyphSpriteCache {
+  sprites: Map<string, MarkCanvas>;
+}
+
+export function createGlyphSpriteCache(): GlyphSpriteCache {
+  return { sprites: new Map() };
+}
+
+export interface CommandExtraDrawing {
+  presented?: ((owner: number, anchor: CommandPoint) => CommandPoint | null) | null;
+  /** Frame-pixel shift `(presented - journalState)` of a mobile object by its native pointer `owner`. */
+  objectShift?: ((owner: number) => { dx: number; dy: number } | null) | null;
+  /** Frame-pixel shift of a mobile object whose journal-state pixel sits at `(x, y)` (victim end of a link/line). */
+  pointShift?: ((x: number, y: number) => { dx: number; dy: number } | null) | null;
+  cursor?: ((frame: number) => CursorBadgeFrame | null) | null;
+  ghostSprite?: ((type: string, frame: number, colorIndex: number) => BuildingGhostSprite | null) | null;
+  glyphCache?: GlyphSpriteCache;
+  createCanvas?: (width: number, height: number) => MarkCanvas | null;
 }
 
 /** RGB565 to 8-bit channels by bit replication, the expansion the frame renderer applies to native pixels. */
@@ -88,7 +168,7 @@ export function strokeCentre(v: number, scale: number, width: number): number {
 export function drawBandRectangle(
   ctx: CanvasRenderingContext2D,
   rect: CommandRect,
-  clip: CommandRect,
+  clip: CommandRect | undefined,
   colour: number,
   scale: number,
 ): void {
@@ -101,16 +181,18 @@ export function drawBandRectangle(
     top = strokeCentre(rect.y, scale, width) - half,
     right = Math.max(left + width, strokeCentre(rect.x + rect.width - 1, scale, width) + half),
     bottom = Math.max(top + width, strokeCentre(rect.y + rect.height - 1, scale, width) + half);
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(px(clip.x), px(clip.y), px(clip.x + clip.width) - px(clip.x), px(clip.y + clip.height) - px(clip.y));
-  ctx.clip();
+  if (clip) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(px(clip.x), px(clip.y), px(clip.x + clip.width) - px(clip.x), px(clip.y + clip.height) - px(clip.y));
+    ctx.clip();
+  }
   ctx.fillStyle = rgb565ToCss(colour);
   ctx.fillRect(left, top, right - left, width);
   ctx.fillRect(left, bottom - width, right - left, width);
   ctx.fillRect(left, top + width, width, Math.max(0, bottom - top - 2 * width));
   ctx.fillRect(right - width, top + width, width, Math.max(0, bottom - top - 2 * width));
-  ctx.restore();
+  if (clip) ctx.restore();
 }
 
 /**
@@ -184,24 +266,158 @@ export function hiddenRearBoxEdges(strokes: readonly CommandStroke[]): Set<Comma
  *   its true centre.
  * `rear` selects the strokes the game draws before (true) or after (false) the world objects; undefined draws all.
  */
+/**
+ * Apply smooth HD presentation shifts to strokes attached to mobile objects:
+ * - `control-group` boxes/outlines carry `owner` and `anchor`, moving by `presented(owner, anchor) - anchor`.
+ * - `action-line` runs carry `owner`: the unit's origin square and `from` endpoint follow `objectShift(owner)`, and a
+ *   moving target endpoint follows `pointShift(to)` when matched.
+ * - `mind-control-line` runs (`[fill(src), fill(dst), seg_0 .. seg_{n-1}]`) follow `objectShift(owner)` at the
+ *   controller end, `pointShift(dst)` at the victim end, and blend linearly across the wave segments.
+ */
+function shiftStrokesForPresentation(
+  strokes: readonly CommandStroke[],
+  extras?: CommandExtraDrawing | null,
+): readonly CommandStroke[] {
+  if (!extras?.presented && !extras?.objectShift && !extras?.pointShift) return strokes;
+  const out = strokes.slice();
+  const ZERO = { dx: 0, dy: 0 };
+  for (let i = 0; i < out.length; ) {
+    const first = out[i]!;
+    if (first.anchor && first.owner && extras.presented) {
+      const at = extras.presented(first.owner, first.anchor);
+      if (at) {
+        const dx = at.x - first.anchor.x,
+          dy = at.y - first.anchor.y;
+        if (dx !== 0 || dy !== 0) {
+          if (first.kind === 'fill' || first.kind === 'rect')
+            out[i] = { ...first, rect: { ...first.rect, x: first.rect.x + dx, y: first.rect.y + dy } };
+          else
+            out[i] = {
+              ...first,
+              from: { x: first.from.x + dx, y: first.from.y + dy },
+              to: { x: first.to.x + dx, y: first.to.y + dy },
+            };
+        }
+      }
+      i++;
+      continue;
+    }
+    if (first.source === 'action-line' && first.owner) {
+      let end = i + 1;
+      while (end < out.length && out[end]!.source === 'action-line' && out[end]!.owner === first.owner) end++;
+      const firstLine = out
+        .slice(i, end)
+        .find((s): s is Extract<CommandStroke, { kind: 'line' }> => s.kind === 'line');
+      if (firstLine) {
+        const dSrc = extras.objectShift?.(first.owner) ?? ZERO;
+        const dDst = extras.pointShift?.(firstLine.to.x, firstLine.to.y) ?? ZERO;
+        if (dSrc.dx || dSrc.dy || dDst.dx || dDst.dy) {
+          for (let k = i; k < end; k++) {
+            const s = out[k]!;
+            if (s.kind === 'line') {
+              const nearSrc = Math.abs(s.from.x - firstLine.from.x) <= 3 && Math.abs(s.from.y - firstLine.from.y) <= 3;
+              const nearDst = Math.abs(s.to.x - firstLine.to.x) <= 3 && Math.abs(s.to.y - firstLine.to.y) <= 3;
+              out[k] = {
+                ...s,
+                from: nearSrc ? { x: s.from.x + dSrc.dx, y: s.from.y + dSrc.dy } : s.from,
+                to: nearDst ? { x: s.to.x + dDst.dx, y: s.to.y + dDst.dy } : s.to,
+              };
+            } else if (s.kind === 'fill' || s.kind === 'rect') {
+              const cx = s.rect.x + s.rect.width / 2,
+                cy = s.rect.y + s.rect.height / 2;
+              if (Math.abs(cx - firstLine.from.x) <= 4 && Math.abs(cy - firstLine.from.y) <= 4)
+                out[k] = { ...s, rect: { ...s.rect, x: s.rect.x + dSrc.dx, y: s.rect.y + dSrc.dy } };
+              else if (Math.abs(cx - firstLine.to.x) <= 4 && Math.abs(cy - firstLine.to.y) <= 4)
+                out[k] = { ...s, rect: { ...s.rect, x: s.rect.x + dDst.dx, y: s.rect.y + dDst.dy } };
+            }
+          }
+        }
+      }
+      i = end;
+      continue;
+    }
+    if (first.source === 'mind-control-line' && first.owner) {
+      let end = i + 1;
+      while (end < out.length && out[end]!.source === 'mind-control-line' && out[end]!.owner === first.owner) {
+        // A second link of the same controller starts with another pair of 3x3 endpoint fills after line segments.
+        if (out[end]!.kind === 'fill' && out[end - 1]!.kind === 'line') break;
+        end++;
+      }
+      const lineIndices: number[] = [];
+      for (let k = i; k < end; k++) if (out[k]!.kind === 'line') lineIndices.push(k);
+      if (lineIndices.length) {
+        const firstSeg = out[lineIndices[0]!] as Extract<CommandStroke, { kind: 'line' }>;
+        const lastSeg = out[lineIndices[lineIndices.length - 1]!] as Extract<CommandStroke, { kind: 'line' }>;
+        const dSrc = extras.objectShift?.(first.owner) ?? ZERO;
+        const dDst = extras.pointShift?.(lastSeg.to.x, lastSeg.to.y) ?? ZERO;
+        if (dSrc.dx || dSrc.dy || dDst.dx || dDst.dy) {
+          const n = lineIndices.length;
+          lineIndices.forEach((idx, step) => {
+            const seg = out[idx] as Extract<CommandStroke, { kind: 'line' }>;
+            const t0 = step / n,
+              t1 = (step + 1) / n;
+            out[idx] = {
+              ...seg,
+              from: {
+                x: seg.from.x + dSrc.dx * (1 - t0) + dDst.dx * t0,
+                y: seg.from.y + dSrc.dy * (1 - t0) + dDst.dy * t0,
+              },
+              to: {
+                x: seg.to.x + dSrc.dx * (1 - t1) + dDst.dx * t1,
+                y: seg.to.y + dSrc.dy * (1 - t1) + dDst.dy * t1,
+              },
+            };
+          });
+          for (let k = i; k < end; k++) {
+            const s = out[k]!;
+            if (s.kind !== 'fill') continue;
+            const cx = s.rect.x + s.rect.width / 2,
+              cy = s.rect.y + s.rect.height / 2;
+            if (Math.abs(cx - firstSeg.from.x) <= 4 && Math.abs(cy - firstSeg.from.y) <= 4)
+              out[k] = { ...s, rect: { ...s.rect, x: s.rect.x + dSrc.dx, y: s.rect.y + dSrc.dy } };
+            else if (Math.abs(cx - lastSeg.to.x) <= 4 && Math.abs(cy - lastSeg.to.y) <= 4)
+              out[k] = { ...s, rect: { ...s.rect, x: s.rect.x + dDst.dx, y: s.rect.y + dDst.dy } };
+          }
+        }
+      }
+      i = end;
+      continue;
+    }
+    i++;
+  }
+  return out;
+}
+
 export function drawCommandStrokes(
   ctx: CanvasRenderingContext2D,
   strokes: readonly CommandStroke[],
   scale: number,
   rear?: boolean,
+  extras?: CommandExtraDrawing | null,
 ): void {
   if (!(scale > 0)) return;
   const px = (v: number) => Math.round(v * scale);
   const width = strokeWidth(scale),
     half = width / 2;
   const centre = (v: number) => strokeCentre(v, scale, width);
-  const hidden = hiddenRearBoxEdges(strokes);
-  for (const stroke of strokes) {
+  const shifted = shiftStrokesForPresentation(strokes, extras);
+  const hidden = hiddenRearBoxEdges(shifted);
+  for (const stroke of shifted) {
     if ((rear !== undefined && !!stroke.rear !== rear) || hidden.has(stroke)) continue;
     const colour = rgb565ToCss(stroke.colour);
+    if (stroke.kind === 'rect') {
+      drawBandRectangle(ctx, stroke.rect, stroke.clip, stroke.colour, scale);
+      continue;
+    }
     if (stroke.kind === 'fill') {
-      const { rect } = stroke;
+      const { rect, clip } = stroke;
       if (rect.width < 1 || rect.height < 1) continue;
+      if (clip) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(px(clip.x), px(clip.y), px(clip.x + clip.width) - px(clip.x), px(clip.y + clip.height) - px(clip.y));
+        ctx.clip();
+      }
       const w = Math.max(1, px(rect.width)),
         h = Math.max(1, px(rect.height));
       ctx.fillStyle = colour;
@@ -211,6 +427,7 @@ export function drawCommandStrokes(
         w,
         h,
       );
+      if (clip) ctx.restore();
       continue;
     }
     const { from, to, clip, dash } = stroke;
@@ -423,17 +640,218 @@ export function drawPlacementCells(
   }
 }
 
+const GLYPH_SMOOTH_STEPS = 3;
+const GLYPH_CACHE_LIMIT = 512;
+
+function rgb565ToRgba32(value: number): number {
+  const r5 = (value >> 11) & 31,
+    g6 = (value >> 5) & 63,
+    b5 = value & 31;
+  const r = (r5 << 3) | (r5 >> 2),
+    g = (g6 << 2) | (g6 >> 4),
+    b = (b5 << 3) | (b5 >> 2);
+  return ((255 << 24) | (b << 16) | (g << 8) | r) >>> 0;
+}
+
+/**
+ * Draws journalled BitFont strings (control-group digits, primary-factory `主要` / `Primary` labels, waypoint numbers)
+ * using the game's own 1-bit glyph bitmaps enlarged with Scale2x and resampled to whole device pixels — never a
+ * browser/system font.
+ */
+export function drawCommandTexts(
+  ctx: CanvasRenderingContext2D,
+  texts: readonly CommandText[],
+  scale: number,
+  extras?: CommandExtraDrawing | null,
+): void {
+  if (!(scale > 0) || !texts.length) return;
+  const px = (v: number) => Math.round(v * scale);
+  const createCanvas = extras?.createCanvas;
+  const cache = extras?.glyphCache;
+  for (const entry of texts) {
+    if (!entry.glyphs.length) continue;
+    const at = entry.anchor && entry.owner && extras?.presented ? extras.presented(entry.owner, entry.anchor) : null;
+    const moveX = at && entry.anchor ? at.x - entry.anchor.x : 0,
+      moveY = at && entry.anchor ? at.y - entry.anchor.y : 0;
+    if (entry.clip) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(
+        px(entry.clip.x),
+        px(entry.clip.y),
+        px(entry.clip.x + entry.clip.width) - px(entry.clip.x),
+        px(entry.clip.y + entry.clip.height) - px(entry.clip.y),
+      );
+      ctx.clip();
+    }
+    const rgba = rgb565ToRgba32(entry.colour);
+    const fillCss = rgb565ToCss(entry.colour);
+    for (const glyph of entry.glyphs) {
+      if (glyph.width < 1 || glyph.height < 1) continue;
+      const dstX = Math.round((glyph.x + moveX) * scale),
+        dstY = Math.round((glyph.y + moveY) * scale),
+        dstW = Math.max(1, Math.round(glyph.width * scale)),
+        dstH = Math.max(1, Math.round(glyph.height * scale));
+      let sprite: MarkCanvas | undefined;
+      if (createCanvas) {
+        const key = `${entry.colour}:${glyph.width}x${glyph.height}:${glyph.rows.join(',')}`;
+        sprite = cache?.sprites.get(key);
+        if (!sprite) {
+          let pixels = new Uint32Array(glyph.width * glyph.height);
+          for (let ry = 0; ry < glyph.height; ry++) {
+            const mask = glyph.rows[ry] ?? 0;
+            for (let rx = 0; rx < glyph.width; rx++)
+              if (mask & (1 << rx)) pixels[ry * glyph.width + rx] = rgba;
+          }
+          let w = glyph.width,
+            h = glyph.height;
+          for (let step = 0; step < GLYPH_SMOOTH_STEPS; step++) {
+            pixels = scale2x(pixels, w, h);
+            w *= 2;
+            h *= 2;
+          }
+          const built = createCanvas(w, h);
+          const builtCtx = built?.getContext('2d');
+          if (built && builtCtx) {
+            const image = builtCtx.createImageData(w, h);
+            new Uint32Array(image.data.buffer, image.data.byteOffset, w * h).set(pixels);
+            builtCtx.putImageData(image as never, 0, 0);
+            sprite = built;
+            if (cache) {
+              if (cache.sprites.size >= GLYPH_CACHE_LIMIT) cache.sprites.clear();
+              cache.sprites.set(key, built);
+            }
+          }
+        }
+      }
+      if (sprite) {
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(sprite as never, dstX, dstY, dstW, dstH);
+      } else {
+        // Fallback when no offscreen canvas factory is supplied (e.g. proxy unit tests): exact glyph pixels.
+        ctx.fillStyle = fillCss;
+        for (let ry = 0; ry < glyph.height; ry++) {
+          const mask = glyph.rows[ry] ?? 0;
+          if (!mask) continue;
+          const y0 = Math.round((glyph.y + moveY + ry) * scale),
+            y1 = Math.max(y0 + 1, Math.round((glyph.y + moveY + ry + 1) * scale));
+          for (let rx = 0; rx < glyph.width; rx++) {
+            if (!(mask & (1 << rx))) continue;
+            const x0 = Math.round((glyph.x + moveX + rx) * scale),
+              x1 = Math.max(x0 + 1, Math.round((glyph.x + moveX + rx + 1) * scale));
+            ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+          }
+        }
+      }
+    }
+    if (entry.clip) ctx.restore();
+  }
+}
+
+/** Draws Hold-Z planning, Guard, Area-Guard and Attack-Move action badges (`MOUSE.SHA` frames) at device density. */
+export function drawCommandWaypointBadges(
+  ctx: CanvasRenderingContext2D,
+  marks: readonly CommandMark[],
+  scale: number,
+  cursor: (frame: number) => CursorBadgeFrame | null,
+): void {
+  if (!(scale > 0)) return;
+  const seen = new Set<string>();
+  for (const mark of marks) {
+    if (mark.group !== 'waypoint') continue;
+    const badge = cursor(mark.frame);
+    if (!badge) continue;
+    const atlasScale = badge.scale ?? 1;
+    const frameW = badge.rect.width / atlasScale,
+      frameH = badge.rect.height / atlasScale;
+    const centred = (mark.flags & MARK_FLAG_CENTRED) !== 0;
+    const left = mark.x - (centred ? frameW >> 1 : 0),
+      top = mark.y - (centred ? frameH >> 1 : 0);
+    const dedup = `${mark.frame}:${left}:${top}`;
+    if (seen.has(dedup)) continue;
+    seen.add(dedup);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(
+      badge.bitmap as CanvasImageSource,
+      badge.rect.x,
+      badge.rect.y,
+      badge.rect.width,
+      badge.rect.height,
+      Math.round(left * scale),
+      Math.round(top * scale),
+      Math.max(1, Math.round(frameW * scale)),
+      Math.max(1, Math.round(frameH * scale)),
+    );
+  }
+}
+
+function ghostAlpha(flags: number): number {
+  const trans = flags & 0x6;
+  if (trans === 0x6) return 0.25;
+  if (trans === 0x4) return 0.5;
+  if (trans === 0x2) return 0.75;
+  return 1;
+}
+
+/**
+ * Draws the journalled building placement ghost slices (`BuildingClass::DrawPlacement` 0x43D030). In `CC_Draw_Shape`,
+ * `position` is relative to `(clip.x, clip.y)`, so both the top and bottom Z-clipped halves anchor the building's
+ * sprite at `(clip.x + ghost.x, clip.y + ghost.y)` without any seam or double blend.
+ */
+export function drawCommandBuildingGhost(
+  ctx: CanvasRenderingContext2D,
+  ghosts: readonly CommandBuildingGhost[],
+  scale: number,
+  resolveSprite: (type: string, frame: number, colorIndex: number) => BuildingGhostSprite | null,
+): void {
+  if (!(scale > 0) || !ghosts.length) return;
+  const px = (v: number) => Math.round(v * scale);
+  for (const ghost of ghosts) {
+    if (ghost.clip.width < 1 || ghost.clip.height < 1) continue;
+    const sprite = resolveSprite(ghost.type, ghost.frame, ghost.colorIndex);
+    if (!sprite?.canvas || sprite.width < 1 || sprite.height < 1) continue;
+    const centred = (ghost.flags & MARK_FLAG_CENTRED) !== 0;
+    const screenX = ghost.clip.x + ghost.x + sprite.offsetX + (centred ? 0 : sprite.canvasWidth >> 1);
+    const screenY = ghost.clip.y + ghost.y + sprite.offsetY + (centred ? 0 : sprite.canvasHeight >> 1);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(
+      px(ghost.clip.x),
+      px(ghost.clip.y),
+      px(ghost.clip.x + ghost.clip.width) - px(ghost.clip.x),
+      px(ghost.clip.y + ghost.clip.height) - px(ghost.clip.y),
+    );
+    ctx.clip();
+    ctx.globalAlpha *= ghostAlpha(ghost.flags);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(
+      sprite.canvas as CanvasImageSource,
+      Math.round(screenX * scale),
+      Math.round(screenY * scale),
+      Math.max(1, Math.round(sprite.width * scale)),
+      Math.max(1, Math.round(sprite.height * scale)),
+    );
+    ctx.restore();
+  }
+}
+
 export function drawCommandOverlay(
   ctx: CanvasRenderingContext2D,
   overlay: CommandOverlay,
   scale: number,
   placeArt: PlaceArt | null = null,
   marks: CommandMarkDrawing | null = null,
+  extras: CommandExtraDrawing | null = null,
 ): void {
-  if (overlay.strokes) drawCommandStrokes(ctx, overlay.strokes, scale, true);
+  if (overlay.strokes) drawCommandStrokes(ctx, overlay.strokes, scale, true, extras);
+  if (overlay.buildingGhost?.length && extras?.ghostSprite)
+    drawCommandBuildingGhost(ctx, overlay.buildingGhost, scale, extras.ghostSprite);
   if (placeArt) drawPlacementCells(ctx, overlay.placementCells, placeArt, scale);
-  if (overlay.strokes) drawCommandStrokes(ctx, overlay.strokes, scale, false);
-  // The game draws health bars with each object's extras, after the world and before the drag band.
+  if (overlay.strokes) drawCommandStrokes(ctx, overlay.strokes, scale, false, extras);
+  // The game draws health bars, pips and chevrons with each object's extras, after the world and before the drag band.
   if (marks && overlay.marks?.length)
     drawCommandMarks(
       ctx as never,
@@ -442,8 +860,11 @@ export function drawCommandOverlay(
       scale,
       marks.cache,
       marks.createCanvas,
-      marks.presented,
+      marks.presented ?? extras?.presented,
       marks.drawn,
+      marks.markLight,
     );
+  if (overlay.marks?.length && extras?.cursor) drawCommandWaypointBadges(ctx, overlay.marks, scale, extras.cursor);
+  if (overlay.texts?.length) drawCommandTexts(ctx, overlay.texts, scale, extras);
   for (const band of overlay.rectangles) drawBandRectangle(ctx, band.rect, band.clip, band.colour, scale);
 }

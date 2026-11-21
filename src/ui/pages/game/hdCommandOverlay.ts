@@ -1,5 +1,10 @@
 import type { GameCommandOverlay } from '../../../games/renderState';
-import { drawCommandOverlay, placementArtDrawable } from '../../../../packages/hd-renderer/src/ui/commandOverlayView';
+import {
+  createGlyphSpriteCache,
+  drawCommandOverlay,
+  placementArtDrawable,
+  type BuildingGhostSprite,
+} from '../../../../packages/hd-renderer/src/ui/commandOverlayView';
 import {
   createMarkSpriteCache,
   marksDrawable,
@@ -11,18 +16,41 @@ import { devicePixelBox } from './devicePixelBox';
 /** Frame-pixel point at which the HD view presents an object now, given the point the game drew its marks around. */
 export type PresentedPoint = (owner: number, anchor: { x: number; y: number }) => { x: number; y: number } | null;
 
+export interface HdCommandPresentation {
+  presented?: PresentedPoint | null;
+  objectShift?: ((owner: number) => { dx: number; dy: number } | null) | null;
+  pointShift?: ((x: number, y: number) => { dx: number; dy: number } | null) | null;
+  markLight?: ((x: number, y: number) => number) | null;
+  ghostSprite?: ((type: string, frame: number, colorIndex: number) => BuildingGhostSprite | null) | null;
+  ghostRevision?: number;
+}
+
+export interface HdCommandCapabilities {
+  dragBand: boolean;
+  placement: boolean;
+  lines: boolean;
+  marks: boolean;
+  controlGroups: boolean;
+  primaryLabel: boolean;
+  veterancy: boolean;
+  unitPips: boolean;
+  mindControlLines: boolean;
+  buildingGhost: boolean;
+  planningLines: boolean;
+}
+
 export interface HdCommandOverlay {
   update(overlay: GameCommandOverlay | null): void;
   /**
    * Elements this layer can draw now; the bridge asks the game to drop its own drawing only for these. `marks` needs
    * the mark art and, once marks arrive, art for every one of them.
    */
-  capabilities(): { dragBand: boolean; placement: boolean; lines: boolean; marks: boolean };
+  capabilities(): HdCommandCapabilities;
   /**
-   * Called after every HD frame: marks are redrawn where their objects are presented now. Costs nothing while the
-   * overlay holds no marks or none of them moved.
+   * Called after every HD frame: marks and mobile command overlays are redrawn where their objects are presented now.
+   * Costs nothing while the overlay holds no marks/mobile elements or none of them moved.
    */
-  present(presented: PresentedPoint | null): void;
+  present(next: PresentedPoint | HdCommandPresentation | null): void;
   setEnabled(on: boolean): void;
   /** Last drawing's mark groups and cost (diagnostics and measurements). */
   stats(): { draws: number; lastMs: number; totalMs: number; groups: DrawnMarkGroup[]; scale: number };
@@ -44,7 +72,10 @@ export function startHdCommandOverlay(host: {
   host.screen.parentElement!.insertBefore(canvas, host.screen);
   const ctx = canvas.getContext('2d');
   const assets = createUiAssets();
+  // Start loading the cursor badge atlas ahead of Hold-Z / Guard / Attack-Move use.
+  assets.cursor(0);
   const sprites = createMarkSpriteCache();
+  const glyphs = createGlyphSpriteCache();
   const createCanvas = (width: number, height: number) => {
     const sprite = document.createElement('canvas');
     sprite.width = width;
@@ -54,25 +85,80 @@ export function startHdCommandOverlay(host: {
   let enabled = true;
   let disposed = false;
   let drawn: GameCommandOverlay | null = null;
-  let presented: PresentedPoint | null = null;
+  let presentation: HdCommandPresentation = {};
   let marksBroken = false;
   let boxKey = '';
-  /** Whether the canvas holds any drawing, and where the mark groups of the last drawing went. */
+  /** Whether the canvas holds any drawing, and where the mark groups and mobile overlays of the last drawing went. */
   let painted = false;
   let groups: DrawnMarkGroup[] = [];
-  let groupKey = '';
+  let motionKey = '';
+  let lastGhostRevision = 0;
   let scale = 0;
   let draws = 0,
     lastMs = 0,
     totalMs = 0;
   const empty = (overlay: GameCommandOverlay) =>
-    !overlay.rectangles.length && !overlay.placementCells.length && !overlay.strokes.length && !overlay.marks?.length;
+    !overlay.rectangles.length &&
+    !overlay.placementCells.length &&
+    !overlay.strokes.length &&
+    !overlay.marks?.length &&
+    !overlay.texts?.length &&
+    !overlay.buildingGhost?.length;
+  const computeMotionKey = (overlay: GameCommandOverlay | null) => {
+    if (!overlay || !(scale > 0)) return '';
+    const parts: string[] = [];
+    const { presented, objectShift } = presentation;
+    if (presented && overlay.marks?.length && groups.length) {
+      let index = 0;
+      const marks = overlay.marks;
+      for (let start = 0; start < marks.length && index < groups.length; ) {
+        const first = marks[start]!;
+        if (first.group === 'waypoint') {
+          start++;
+          continue;
+        }
+        const firstGroup = first.group ?? '';
+        let end = start + 1;
+        while (
+          end < marks.length &&
+          marks[end]!.owner === first.owner &&
+          (marks[end]!.group ?? '') === firstGroup
+        )
+          end++;
+        const group = groups[index++]!;
+        const at = first.anchor ? presented(first.owner, first.anchor) : null;
+        const moveX = at && first.anchor ? at.x - first.anchor.x : 0,
+          moveY = at && first.anchor ? at.y - first.anchor.y : 0;
+        parts.push(
+          `m:${group.x + Math.round((moveX - group.moveX) * scale)},${group.y + Math.round((moveY - group.moveY) * scale)}`,
+        );
+        start = end;
+      }
+    }
+    if (presented && overlay.texts?.length) {
+      for (const text of overlay.texts) {
+        if (!text.owner || !text.anchor) continue;
+        const at = presented(text.owner, text.anchor);
+        if (at) parts.push(`t:${Math.round((at.x - text.anchor.x) * scale)},${Math.round((at.y - text.anchor.y) * scale)}`);
+      }
+    }
+    if (objectShift && overlay.strokes.length) {
+      const seenOwners = new Set<number>();
+      for (const stroke of overlay.strokes) {
+        if (!stroke.owner || seenOwners.has(stroke.owner)) continue;
+        seenOwners.add(stroke.owner);
+        const d = objectShift(stroke.owner);
+        if (d) parts.push(`s:${stroke.owner}:${Math.round(d.dx * scale)},${Math.round(d.dy * scale)}`);
+      }
+    }
+    return parts.join(';');
+  };
   const draw = (overlay: GameCommandOverlay | null) => {
     const size = host.frameSize();
     if (disposed || !ctx || !size || !enabled || !overlay) {
       canvas.style.display = 'none';
       painted = false;
-      groupKey = '';
+      motionKey = '';
       return;
     }
     const box = devicePixelBox(host.screen, size, window.devicePixelRatio || 1);
@@ -98,39 +184,38 @@ export function startHdCommandOverlay(host: {
       overlay,
       scale,
       assets.place?.() ?? null,
-      art ? { art, cache: sprites, createCanvas, presented, drawn: groups } : null,
+      art
+        ? {
+            art,
+            cache: sprites,
+            createCanvas,
+            presented: presentation.presented,
+            drawn: groups,
+            markLight: presentation.markLight,
+          }
+        : null,
+      {
+        presented: presentation.presented,
+        objectShift: presentation.objectShift,
+        pointShift: presentation.pointShift,
+        cursor: (frame) => assets.cursor(frame),
+        ghostSprite: presentation.ghostSprite,
+        glyphCache: glyphs,
+        createCanvas,
+      },
     );
     painted = !empty(overlay);
-    groupKey = groups.map((group) => `${group.x},${group.y}`).join(';');
+    motionKey = computeMotionKey(overlay);
+    lastGhostRevision = presentation.ghostRevision ?? 0;
     lastMs = performance.now() - started;
     totalMs += lastMs;
     draws++;
-  };
-  /** Device positions the mark groups would take now, without drawing: equal to the last drawing means no work. */
-  const movedGroups = () => {
-    const size = host.frameSize();
-    if (!drawn?.marks?.length || !groups.length || !size || !presented) return false;
-    let index = 0;
-    let key = '';
-    const marks = drawn.marks;
-    for (let start = 0; start < marks.length && index < groups.length; ) {
-      let end = start + 1;
-      while (end < marks.length && marks[end]!.owner === marks[start]!.owner) end++;
-      const first = marks[start]!;
-      const group = groups[index++]!;
-      const at = first.anchor ? presented(first.owner, first.anchor) : null;
-      const moveX = at && first.anchor ? at.x - first.anchor.x : 0,
-        moveY = at && first.anchor ? at.y - first.anchor.y : 0;
-      key += `${index > 1 ? ';' : ''}${group.x + Math.round((moveX - group.moveX) * scale)},${group.y + Math.round((moveY - group.moveY) * scale)}`;
-      start = end;
-    }
-    return key !== groupKey;
   };
   return {
     update(overlay) {
       const art = assets.marks?.() ?? null;
       // A mark without art would oscillate (the game draws it, the journal empties, the flag returns): give the
-      // health bars back to the game for the rest of the session.
+      // marks back to the game for the rest of the session.
       if (overlay?.marks?.length && art && !marksDrawable(overlay.marks, art)) marksBroken = true;
       if (!overlay) return draw(null);
       if (overlay.overflow && drawn) return draw(drawn);
@@ -139,16 +224,33 @@ export function startHdCommandOverlay(host: {
     },
     capabilities() {
       const art = assets.marks?.() ?? null;
+      const marksReady = !!art && !marksBroken;
+      const pips2Ready = marksReady && art!.shapes.length >= 3;
+      const cursorReady = !!assets.cursor(0);
+      const ghostReady =
+        !!presentation.ghostSprite &&
+        (!drawn?.buildingGhost?.length ||
+          drawn.buildingGhost.every((g) => !!presentation.ghostSprite!(g.type, g.frame, g.colorIndex)));
       return {
         dragBand: true,
         placement: placementArtDrawable(assets.place?.() ?? null),
         lines: true,
-        marks: !!art && !marksBroken,
+        marks: marksReady,
+        controlGroups: true,
+        primaryLabel: true,
+        veterancy: marksReady,
+        unitPips: pips2Ready,
+        mindControlLines: true,
+        buildingGhost: ghostReady,
+        planningLines: cursorReady,
       };
     },
     present(next) {
-      presented = next;
-      if (enabled && !disposed && painted && movedGroups()) draw(drawn);
+      presentation = typeof next === 'function' ? { presented: next } : (next ?? {});
+      if (!enabled || disposed) return;
+      const ghostArrived =
+        !!drawn?.buildingGhost?.length && (presentation.ghostRevision ?? 0) !== lastGhostRevision;
+      if (ghostArrived || (painted && computeMotionKey(drawn) !== motionKey)) draw(drawn);
     },
     setEnabled(on) {
       enabled = on;
@@ -162,6 +264,7 @@ export function startHdCommandOverlay(host: {
       assets.dispose();
       canvas.remove();
       sprites.sprites.clear();
+      glyphs.sprites.clear();
       drawn = null;
     },
   };

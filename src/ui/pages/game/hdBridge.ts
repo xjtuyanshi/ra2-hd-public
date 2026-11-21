@@ -615,12 +615,13 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
   // out under shroud, gap generator shroud included. Terrain passthrough skips the cell passes that write SHROUD.SHP
   // into that buffer, so the keyed picture's marks arrive at full brightness; their HD art takes the darkening of the
   // HD shroud at the same pixel instead. The post pass darkens linear light, so the display factor is about v^(1/2.2).
-  host.frameRenderer.setMarkLight((x, y) => {
+  const markLightAt = (x: number, y: number) => {
     const view = live;
     if (!view) return 1;
     const visibility = view.shroudVisibilityAt(x - (keyRect?.x ?? 0), y - (keyRect?.y ?? 0));
     return visibility >= 1 ? 1 : visibility <= 0 ? 0 : visibility ** (1 / 2.2);
-  });
+  };
+  host.frameRenderer.setMarkLight(markLightAt);
   /** Map names below are keys: lower-cased, without the extension (see `mapKey`). */
   let liveMap: string | null = null;
   /** Last snapshot pushed to `live`; readers return the identical object while nothing changed. */
@@ -1038,6 +1039,8 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
   const commandLineMask = /^\d+$/.test(commandLineParam ?? '') ? Number(commandLineParam) : COMMAND_LINE_FLAGS;
   /** `hd-cmd-bars=0` (development) leaves the health bars to the game, for A/B checks. */
   const commandBars = params.get('hd-cmd-bars') !== '0';
+  /** `hd-hud-marks=0` (development) leaves the eight HUD-mark elements native, matching the pre-hud-marks baseline. */
+  let hudMarksEnabled = params.get('hd-hud-marks') !== '0';
   let commandOverlayAlive = false;
   const wantedFlags = () => {
     const caps = commandOverlayAlive ? commandLayer?.capabilities() : null;
@@ -1047,7 +1050,14 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
       (caps.dragBand ? RENDER_PASSTHROUGH.dragBand : 0) |
       (caps.placement ? RENDER_PASSTHROUGH.placement : 0) |
       (caps.lines ? COMMAND_LINE_FLAGS & commandLineMask : 0) |
-      (caps.marks && commandBars ? RENDER_PASSTHROUGH.healthBars : 0)
+      (caps.marks && commandBars ? RENDER_PASSTHROUGH.healthBars : 0) |
+      (hudMarksEnabled && caps.controlGroups ? RENDER_PASSTHROUGH.controlGroups : 0) |
+      (hudMarksEnabled && caps.primaryLabel ? RENDER_PASSTHROUGH.primaryLabel : 0) |
+      (hudMarksEnabled && caps.veterancy ? RENDER_PASSTHROUGH.veterancy : 0) |
+      (hudMarksEnabled && caps.unitPips ? RENDER_PASSTHROUGH.unitPips : 0) |
+      (hudMarksEnabled && caps.mindControlLines ? RENDER_PASSTHROUGH.mindControlLines : 0) |
+      (hudMarksEnabled && caps.buildingGhost ? RENDER_PASSTHROUGH.buildingGhost : 0) |
+      (hudMarksEnabled && caps.planningLines ? RENDER_PASSTHROUGH.planningLines : 0)
     );
   };
   /** Only the terrain category fills the tactical view with the key colour; without it no pixel could be keyed. */
@@ -1138,21 +1148,64 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
    * the projected object position for a construction yard), and they must stay on the selection box, which is drawn
    * where the game put it. An object the view does not know also keeps the game's position.
    */
-  const markOwners = new Map<number, number>();
+  const markOwners = new Map<number, { uid: number; x: number; y: number }>();
   let markOwnersState: GameRenderState | null = null;
-  const presentedMarkPoint = (owner: number): { x: number; y: number } | null => {
+  const syncMarkOwners = () => {
     const state = latestState;
-    if (!live || !state) return null;
+    if (!state || !state.view) return null;
     if (state !== markOwnersState) {
       markOwnersState = state;
       markOwners.clear();
-      for (const object of state.objects) if (object.kind !== 'building') markOwners.set(object.id, object.uid);
+      for (const object of state.objects)
+        if (object.kind !== 'building')
+          markOwners.set(object.id, {
+            uid: object.uid,
+            x: ((object.x - object.y) * 30) / 256 - state.view.x,
+            y: ((object.x + object.y) * 15) / 256 - (object.z * 15) / 104 - state.view.y,
+          });
     }
-    const uid = markOwners.get(owner);
-    const point = uid === undefined ? null : live.presentedPixel(uid);
+    return state;
+  };
+  const presentedMarkPoint = (owner: number): { x: number; y: number } | null => {
+    if (!live || !syncMarkOwners()) return null;
+    const entry = markOwners.get(owner);
+    const point = entry === undefined ? null : live.presentedPixel(entry.uid);
     const rect = keyRect;
     return point ? { x: point.x + (rect?.x ?? 0), y: point.y + (rect?.y ?? 0) } : null;
   };
+  const presentedObjectShift = (owner: number): { dx: number; dy: number } | null => {
+    if (!live || !syncMarkOwners()) return null;
+    const entry = markOwners.get(owner);
+    const point = entry === undefined ? null : live.presentedPixel(entry.uid);
+    if (!entry || !point) return null;
+    const dx = point.x - entry.x,
+      dy = point.y - entry.y;
+    return Math.hypot(dx, dy) <= MARK_SHIFT_LIMIT ? { dx, dy } : null;
+  };
+  const presentedPointShift = (x: number, y: number): { dx: number; dy: number } | null => {
+    if (!live || !syncMarkOwners()) return null;
+    const rect = keyRect;
+    const tx = x - (rect?.x ?? 0),
+      ty = y - (rect?.y ?? 0);
+    let bestOwner = 0,
+      bestDist = 28;
+    for (const [owner, entry] of markOwners) {
+      const dist = Math.hypot(entry.x - tx, entry.y - ty);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestOwner = owner;
+      }
+    }
+    return bestOwner ? presentedObjectShift(bestOwner) : null;
+  };
+  const commandPresentation = () => ({
+    presented: markFollow ? presentedMarkPoint : null,
+    objectShift: markFollow ? presentedObjectShift : null,
+    pointShift: markFollow ? presentedPointShift : null,
+    markLight: markLightAt,
+    ghostSprite: live ? (type: string, frame: number, colorIndex: number) => live!.buildingGhostSprite(type, frame, colorIndex) : null,
+    ghostRevision: live?.ghostRevision ?? 0,
+  });
   const updateMarkShift = (redraw: boolean) => {
     const picture = shiftPicture;
     const depicted =
@@ -1888,7 +1941,10 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
     inBattle = !!state?.map;
     ui?.update(state?.sidebar ?? null);
     commandOverlayAlive = commandOverlayWanted && !!state?.commandOverlay;
-    commandLayer?.update(state?.commandOverlay ?? null);
+    if (commandLayer) {
+      commandLayer.present(commandPresentation());
+      commandLayer.update(state?.commandOverlay ?? null);
+    }
     if (state?.sidebar && state.sidebar.side >= 0) menuSide = state.sidebar.side;
     const mapName = state?.map?.fileName?.replace(/\.[^.]+$/, '') ?? null;
     const mapId = mapName?.toLowerCase() ?? null;
@@ -2003,6 +2059,13 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
     if (upcoming.join() !== upcomingKey) {
       upcomingKey = upcoming.join();
       live.prepare(upcoming);
+    }
+    // Pre-decode ready building placement ghost crops so hovering the battlefield shows the HD ghost on frame 1.
+    if (commandOverlayWanted && state.sidebar?.cameos.length) {
+      const localHouse = state.houses.find((h) => h.index === state.localHouse);
+      const scheme = localHouse?.colorIndex ?? 0;
+      for (const cameo of state.sidebar.cameos)
+        if (cameo.kind === 'building' && cameo.ready) live.buildingGhostSprite(cameo.id, 0, scheme);
     }
     // The opening is read at every snapshot: the starting units arrive in steps, and some are gone within seconds
     // (an MCV that deploys at once).
@@ -2333,7 +2396,7 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
         }
         live.render();
         updateMarkShift(true);
-        commandLayer?.present(markFollow ? presentedMarkPoint : null);
+        commandLayer?.present(commandPresentation());
         diagnostics?.draw(enabled && revealed && !!hole);
         shownFrames++;
         if (enabled && revealed && hole) host.presented?.(pushed?.frame ?? stateFrame);
@@ -2490,6 +2553,14 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
       },
       get enabled() {
         return uiVisible() && !!ui;
+      },
+      get hudMarks() {
+        return hudMarksEnabled;
+      },
+      setHudMarks(on: boolean) {
+        hudMarksEnabled = !!on;
+        if (hole && fadeFinished) requestPassthrough(wantedFlags());
+        return hudMarksEnabled;
       },
       toggle() {
         if (stopped) return false;
