@@ -1439,7 +1439,11 @@ documentation/naming of those generated assets, not shader restrictions. `ra2-as
   water look takes no grade of its own (it mixes the graded tile art's hue in already).
 - Terrain (`terrain.ts`): original tile art is lit by plain Lambert diffuse from the sun and sky, with specular only on
   wet ground, so flat ground at clear noon shows exactly composite x map lighting. Contact shading from the height
-  field darkens ground and water at the feet of cliffs; no sun shadows are cast.
+  field darkens ground and water at the feet of cliffs; no sun shadows are cast. Work that a share weights by exactly
+  zero is branched away, picture-neutral: the whole-map (non-lake-bed) water look runs only in 2x2 quads with some
+  water (`quadShare`, uniform per quad so its taps keep their mip level; `dryLandSkipsWater`), the inland-step taps
+  only near the shore, the puddle noise and wet sheen only on wet ground, and the per-position paved and weather-mask
+  taps only at night or in weather. Graph walks (mirror disposal) still see the gated nodes: they are Fn arguments.
 - Water (`waterLook.ts`, `shoreField.ts`, `../proceduralTextures.ts`): open water is shaded per pixel from the signed
   shore distance (land specks of at most `SPECK_TEXELS` field texels count as water). An optional `shoreIgnore` image
   in the map's `materials.json` uses the water mask's size/layout; greyscale values >= 128 mark cliff tops and walls
