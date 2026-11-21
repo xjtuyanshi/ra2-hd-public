@@ -71,7 +71,7 @@ def bundle_small(families, bundle_below, max_side, gutter=4):
     return large + merged
 
 
-def repack(source, output, max_side=1024, bundle_below=0):
+def repack(source, output, max_side=1024, bundle_below=0, keep_single_family=True):
     start = time.monotonic()
     library = json.loads((source / 'library.json').read_text())
     if not isinstance(library.get('spriteAtlasesHd'), list) or len(library['spriteAtlasesHd']) != len(library['spriteAtlases']):
@@ -97,8 +97,15 @@ def repack(source, output, max_side=1024, bundle_below=0):
         source_groups[page].append((family, records))
     ledger = []
     page_meta = []
+    kept_pages = []
     aliases = 0
     for old_page, families in sorted(source_groups.items()):
+        # A page that already holds one type family is as residency-efficient as it can be: its frames and files stay
+        # exactly as they are. Moving them would only shift their texels against the page's mip grid (an odd-density
+        # page, minified on screen, then shows different edge texels than the source did).
+        if keep_single_family and len(families) == 1:
+            kept_pages.append(old_page)
+            continue
         native_ref = library['spriteAtlases'][old_page]
         hd_ref = library.get('spriteAtlasesHd', [])[old_page] if old_page < len(library.get('spriteAtlasesHd', [])) else None
         mat_ref = normals['pages'].get(str(old_page))
@@ -189,9 +196,9 @@ def repack(source, output, max_side=1024, bundle_below=0):
     write_new(output/'library.json',(json.dumps(library,separators=(',',':'))+'\n').encode())
     write_new(output/'normals.json',(json.dumps(normals,separators=(',',':'))+'\n').encode())
     if windows: write_new(output/'windows.json',(json.dumps(windows,separators=(',',':'))+'\n').encode())
-    receipt={'seconds':time.monotonic()-start,'source_library_sha256':hashlib.sha256((source/'library.json').read_bytes()).hexdigest(),'source':str(source),'pages':page_meta,'aliases_shared':aliases,'exact_transfers':len(ledger),'transfers':ledger}
+    receipt={'seconds':time.monotonic()-start,'source_library_sha256':hashlib.sha256((source/'library.json').read_bytes()).hexdigest(),'source':str(source),'pages':page_meta,'kept_single_family_pages':kept_pages,'aliases_shared':aliases,'exact_transfers':len(ledger),'transfers':ledger}
     write_new(output/'memory-repack.json',(json.dumps(receipt,separators=(',',':'))+'\n').encode())
-    return {k:v for k,v in receipt.items() if k not in ('transfers','pages')}
+    return {k:v for k,v in receipt.items() if k not in ('transfers','pages','kept_single_family_pages')}
 
 
 def main():

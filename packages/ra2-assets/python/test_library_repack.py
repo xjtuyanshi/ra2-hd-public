@@ -55,6 +55,24 @@ class LibraryRepackTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             _assert_repack(Path(directory), 1, bundle_below=10_000)
 
+    def test_single_family_page_is_left_in_place(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source=Path(directory)/'src'; source.mkdir()
+            pixels=np.arange(64,dtype=np.uint8).reshape(8,8)
+            Image.fromarray(pixels).save(source/'indexed.png')
+            Image.fromarray(np.stack([np.repeat(np.repeat(pixels,5,0),5,1)]*4,axis=2)).save(source/'hd.png')
+            Image.fromarray(np.repeat(np.repeat(pixels,5,0),5,1)).save(source/'paint.png')
+            frame={'page':0,'rect':[1,1,3,3],'offset':[0,0]}
+            library={'spriteAtlases':[{'file':'indexed.png','width':8,'height':8}],
+                     'spriteAtlasesHd':[{'file':'hd.png','remap':'paint.png','scale':5,'width':40,'height':40}],
+                     'sprites':{'building:A':{'frames':[frame]}},'types':{'A':{'sprite':'building:A','atlasPages':[0]}}}
+            (source/'library.json').write_text(json.dumps(library))
+            dest=Path(directory)/'out';copy_tree_links(source,dest)
+            repack(source,dest,64)
+            got=json.loads((dest/'library.json').read_text())
+            assert got['sprites']==library['sprites'] and got['types']['A']['atlasPages']==[0]
+            assert len(got['spriteAtlases'])==1 and not list(dest.glob('memory-*.png'))
+
     def test_rejects_misaligned_hd_reference_arrays_before_output(self):
         with tempfile.TemporaryDirectory() as directory:
             source=Path(directory)/'source'; source.mkdir()
