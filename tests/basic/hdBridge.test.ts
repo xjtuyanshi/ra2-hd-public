@@ -5,6 +5,7 @@ import type { GameRenderState, GameRenderPreparation } from '../../src/games/ren
 import {
   classifyStarvedCapture,
   parseHdPace,
+  parseHdScale,
   sidebarUpcomingTypes,
   startHdBridge,
   starvedHoldMs,
@@ -3721,6 +3722,15 @@ describe('HD bridge frame pacing', () => {
     // Out of range is not a rate.
     expect(parseHdPace('5')).toEqual({ kind: 'auto' });
     expect(parseHdPace('1000')).toEqual({ kind: 'auto' });
+  });
+
+  it('reads ?hd-scale: device pixels by default, an opt-in share between 0.5 and 1', () => {
+    expect(parseHdScale(null)).toBe(1);
+    expect(parseHdScale('')).toBe(1);
+    expect(parseHdScale('nonsense')).toBe(1);
+    expect(parseHdScale('0.75')).toBe(0.75);
+    expect(parseHdScale('0.2')).toBe(0.5);
+    expect(parseHdScale('3')).toBe(1);
   });
 
   it('holds the shown view to 60 frames a second on a 120 Hz display and draws every frame of a 60 Hz one', async () => {

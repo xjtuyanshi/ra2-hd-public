@@ -682,6 +682,15 @@ the attainable whole-refresh rate and how many display frames lie between two dr
 `hdPace`. The native picture over the view (sidebar, radar, selection brackets, health bars, text), the HD interface
 layer and the cursor are not paced: they keep their own rate.
 
+In native play the fastest level draws at least 60 frames a second where the display allows (`FramePacer`
+`fastestAtLeast`): every second refresh of a 144 or 165 Hz display (72 / 82.5) instead of every third (48 / 55); 60,
+120 and 240 Hz displays draw 60 either way and a slower display every refresh. The emulator backend keeps the "at most
+60" rule, because its frames cost the game speed. The lower levels are unchanged.
+
+`?hd-scale=<0.5..1>` draws the HD scene at that share of the device pixels per axis and lets the compositor scale the
+canvas up; the default 1 is one buffer pixel per device pixel. It is an opt-in quality trade for GPUs that cannot fill
+a high-density display in time, never applied by the page itself.
+
 **The original picture under the HD view.** With native overlay passthrough (the default) the frame renderer draws
 the game's frame in one keyed 1:1 pass (`vmFrameRenderer.ts` `drawKeyed`) plus the smoothed region, the punched
 rectangle and the cursor. The page's own picture options (bicubic, FSR and ScaleFX upscaling, the AI models, the

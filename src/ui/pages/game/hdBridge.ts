@@ -268,6 +268,16 @@ const LOAD_RETRY_MS = 30_000;
 // A 4112x2580 device-pixel page needs 10,608,960 pixels before excluding the sidebar.
 const MAX_BUFFER_PIXELS = 12_000_000;
 /**
+ * `?hd-scale=`: share of the device pixels (per axis, 0.5..1) the HD scene is drawn at; the compositor scales the
+ * canvas up to the same rectangle. Default 1: one buffer pixel per device pixel. A quality trade for GPUs that cannot
+ * fill a high-density display in time (0.75 draws 56 % of the pixels and is visibly softer at 1:1): opt-in only,
+ * never chosen by the page itself. The interface canvas (#hd-ui) is not affected.
+ */
+export function parseHdScale(value: string | null): number {
+  const scale = value === null || value.trim() === '' ? NaN : Number(value);
+  return Number.isFinite(scale) ? Math.min(1, Math.max(0.5, scale)) : 1;
+}
+/**
  * How long the notice that a match shows the original picture stays up once the match is running. It is information
  * for the start of a match, not a banner for all of it: it returns at the next match on a map without an HD view, not
  * on every failed retry. The map is known, and its load fails, while the game still shows its loading screen, so the
@@ -678,6 +688,7 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
   /** Frames the shown view has drawn (cumulative; the speed telemetry takes differences). */
   let shownFrames = 0;
   const paceMode = parseHdPace(params.get('hd-pace'));
+  const bufferScale = parseHdScale(params.get('hd-scale'));
   const native = host.vm.runtimeInfo?.backend === 'native';
   let fadeStartedAt: number | null = null;
   let fadeFinished = false;
@@ -2148,7 +2159,7 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
     // has one pixel per device pixel and the compositor shows it as it is. A CSS box that is a fraction of a device
     // pixel larger than its buffer would be resampled, which softens the whole picture.
     const box = devicePixelBox(host.screen, size, window.devicePixelRatio || 1, rect);
-    const budget = Math.min(1, Math.sqrt(MAX_BUFFER_PIXELS / (box.width * box.height)));
+    const budget = Math.min(1, Math.sqrt(MAX_BUFFER_PIXELS / (box.width * box.height))) * bufferScale;
     let buffer: HdShownLayout = [
       Math.max(1, Math.round(box.width * budget)),
       Math.max(1, Math.round(box.height * budget)),
