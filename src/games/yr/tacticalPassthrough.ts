@@ -438,8 +438,9 @@ export const YR_PASSTHROUGH_GATES: readonly YrGate[] = [
   // the filled ones, frame 0 for the rest) and, for a mobile object, the PIPBRD.SHP frame (only while selected) and
   // PIPS.SHP ticks (frame 16 / 17 / 18 by the Rules thresholds at +0x1700 / +0x1708). The counts, frames and positions
   // are the engine's; inside the scope those shape draws become compact marks. Its tail call to DrawPips 0x709A90
-  // (vtable +0x450 at 0x6F682C / 0x6F6AB0, arg 0 = Point2D* anchor at [esp+0x78]) enters `unitPips` when unitPips or
-  // controlGroups is enabled, or unscopes when both are off so healthBars alone never captures pips or group boxes.
+  // (vtable +0x450 at 0x6F682C / 0x6F6AB0, arg 1 = Point2D* object center at [esp+0x7c], arg 0 = Point2D* pip corner)
+  // enters `unitPips` when unitPips or controlGroups is enabled, or unscopes when both are off so healthBars alone
+  // never captures pips or group boxes.
   {
     name: 'overlay:health-bar',
     category: 'healthBars',
@@ -453,7 +454,7 @@ export const YR_PASSTHROUGH_GATES: readonly YrGate[] = [
     action: {
       kind: 'scope',
       id: YR_JOURNAL_SCOPE.unitPips,
-      context: { owner: 'ecx', anchorArg: 0 },
+      context: { owner: 'ecx', anchorArg: 1 },
       elseUnscope: true,
     },
   },
