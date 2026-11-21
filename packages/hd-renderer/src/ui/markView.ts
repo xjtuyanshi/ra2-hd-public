@@ -371,10 +371,15 @@ export function drawCommandMarks(
     let key = '';
     let baseX = 0,
       baseY = 0;
+    const seen = new Set<string>();
     for (let i = start; i < end; i++) {
       const mark = marks[i]!;
       const rect = markRect(mark, art);
       if (!rect) continue;
+      // The game can issue an object's marks twice in one frame (seen for selected buildings): the same picture.
+      const same = `${mark.shape}.${mark.frame}.${rect.left}.${rect.top}`;
+      if (seen.has(same)) continue;
+      seen.add(same);
       if (!placed.length) {
         baseX = rect.left;
         baseY = rect.top;

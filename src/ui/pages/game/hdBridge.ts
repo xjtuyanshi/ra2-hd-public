@@ -1131,10 +1131,12 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
   /**
    * HD marks (health bars drawn by the command layer from the draw journal) are attached to the object as the view
    * presents it now: the layer moves a mark by the distance between this point and the screen point the game drew
-   * the mark around, so bar and body move as one on every display frame, without rounding to engine pixels. A
-   * building is presented at its engine position; an object the view does not know keeps the game's position.
+   * the mark around, so bar and body move as one on every display frame, without rounding to engine pixels. Only
+   * mobile objects are moved: the game draws a building's marks around a point of its own (measured 45 pixels below
+   * the projected object position for a construction yard), and they must stay on the selection box, which is drawn
+   * where the game put it. An object the view does not know also keeps the game's position.
    */
-  const markOwners = new Map<number, { uid: number; at?: { x: number; y: number; z: number } }>();
+  const markOwners = new Map<number, number>();
   let markOwnersState: GameRenderState | null = null;
   const presentedMarkPoint = (owner: number): { x: number; y: number } | null => {
     const state = latestState;
@@ -1142,16 +1144,10 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
     if (state !== markOwnersState) {
       markOwnersState = state;
       markOwners.clear();
-      for (const object of state.objects)
-        markOwners.set(
-          object.id,
-          object.kind === 'building'
-            ? { uid: object.uid, at: { x: object.x, y: object.y, z: object.z } }
-            : { uid: object.uid },
-        );
+      for (const object of state.objects) if (object.kind !== 'building') markOwners.set(object.id, object.uid);
     }
-    const known = markOwners.get(owner);
-    const point = known ? live.presentedPixel(known.uid, known.at) : null;
+    const uid = markOwners.get(owner);
+    const point = uid === undefined ? null : live.presentedPixel(uid);
     const rect = keyRect;
     return point ? { x: point.x + (rect?.x ?? 0), y: point.y + (rect?.y ?? 0) } : null;
   };

@@ -2540,14 +2540,14 @@ export class LiveView {
 
   /**
    * Tactical-view pixel (engine pixels from the view's top-left corner, at the camera last presented) of an object's
-   * point as it is presented now: a mobile object at its shown pose, anything else at `at` (its engine position).
-   * Null before a camera was presented, and for an object that is neither shown nor given.
+   * point as it is presented now (its shown pose). Null before a camera was presented and for an object that has no
+   * shown pose (not a mobile object, or not shown yet).
    */
-  presentedPixel(uid: number, at?: { x: number; y: number; z: number }): { x: number; y: number } | null {
+  presentedPixel(uid: number): { x: number; y: number } | null {
     const camera = this.cameraPixel;
     if (!camera) return null;
     const motion = this.visuals.get(uid)?.motion;
-    const point = motion?.hasShown ? motion.shown : at;
+    const point = motion?.hasShown ? motion.shown : null;
     if (!point) return null;
     return {
       x: ((point.x - point.y) * 30) / LEPTONS_PER_CELL - camera.x,

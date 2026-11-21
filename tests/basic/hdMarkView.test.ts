@@ -222,6 +222,12 @@ describe('战场标记（血条）HD 绘制', () => {
     // Another scale rebuilds the pictures.
     drawCommandMarks(ctx, marks, art, 2, cache, createCanvas);
     expect(made).toHaveLength(4);
+    // The same marks issued twice in one frame (the game does this for a selected building) are one picture.
+    const before = made.length;
+    const twice = vehicleBar(100, 100, 4, 16, 0x4000);
+    drawCommandMarks(ctx, [...twice, ...twice], art, 2, cache, createCanvas);
+    drawCommandMarks(ctx, twice, art, 2, cache, createCanvas);
+    expect(made.length).toBe(before + 1);
     // A mark without art is left out; nothing is invented for it.
     draws.length = 0;
     drawCommandMarks(ctx, [{ shape: 0, frame: 3, x: 1, y: 1, flags: 0x600, owner: 9 }], art, 2, cache, createCanvas);

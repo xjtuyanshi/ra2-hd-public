@@ -299,8 +299,9 @@ the state.
     back to the game (`capabilities().marks`); `hd-cmd-bars=0` does the same for A/B checks.
   - Marks follow the presented object: the layer moves the marks of one object by the distance between the screen
     point the game drew them around (journalled with the marks) and the point where the HD view presents that object
-    now (`LiveView.presentedPixel`: a mobile object's shown pose on the presented camera, a building's engine
-    position), on every HD frame. Bar and body therefore move as one, in device-pixel steps, whichever logic frame
+    now (`LiveView.presentedPixel`: a mobile object's shown pose on the presented camera), on every HD frame.
+    Buildings are not moved: the game draws their pips around a point of its own and they must stay on the selection
+    box, which is drawn where the game put it. Bar and body therefore move as one, in device-pixel steps, whichever logic frame
     the journal shows; no frame bookkeeping is involved. The journal's anchor was measured to be the object's
     position one logic frame before the state it arrives with. The layer redraws after an HD frame only when a mark
     group's device position changed, and does no canvas work at all while the overlay is empty.
