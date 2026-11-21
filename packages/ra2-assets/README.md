@@ -30,7 +30,7 @@ pnpm hd:preview -- --map RiverRam --map IsleLand [--cache <dir>] [--models] [--f
 pnpm hd:terrain-map -- --map RiverRam [--cache <dir>]
 
 # Type library for live matches (defaults: all six theaters, --out <repo>/gameres/hd-cache/_library)
-pnpm hd:library -- [--game <install dir>] [--theater temperate --theater snow ...] [--out <dir>] [--preview]
+pnpm hd:library -- [--game <install dir>] [--theater temperate --theater snow ...] [--out <dir>] [--only overlays|smudges|terrains|overlay-rules] [--preview]
 
 # Scenario types of existing map caches (new extractions write them): types the map's own rules define or redefine
 pnpm hd:scenario-types -- --game "$GAME_DIR" --cache "$HD_CACHE" [--map DeepFrze] [--map EB2=EB2.mmx] [--out <staging dir>]

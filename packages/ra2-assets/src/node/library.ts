@@ -65,7 +65,7 @@ export interface LibraryOptions {
    * Append only the selected cell art to each existing library; never repack its other sprites or voxels.
    * 'overlay-rules' writes no art at all: it re-derives the rule fields of the overlays already present.
    */
-  only?: 'overlays' | 'smudges' | 'overlay-rules';
+  only?: 'overlays' | 'smudges' | 'terrains' | 'overlay-rules';
   log?: (msg: string) => void;
 }
 
@@ -136,6 +136,7 @@ function extractTheater(
   if (opts.only === 'overlay-rules') return refreshOverlayRules(inst, theaterId, opts.outDir, log);
   if (opts.only === 'overlays') return appendOverlayLibrary(inst, theaterId, opts.outDir, log);
   if (opts.only === 'smudges') return appendSmudgeLibrary(inst, theaterId, opts.outDir, log);
+  if (opts.only === 'terrains') return appendTerrainLibrary(inst, theaterId, opts.outDir, log);
   const lib = collectTypeLibrary(inst, theaterId);
   return writeTypeLibrary(inst, theaterId, lib, opts.outDir, commonVoxels, log, t0);
 }
@@ -216,6 +217,41 @@ export function collectSmudgeLibrary(inst: InstallView, theaterId: TheaterId) {
   return { ...base, smudges };
 }
 
+/** Collect every resolvable TerrainType (trees, rocks, ore trees, street props) for native terrain disguises. */
+function collectTerrains(
+  src: ArtSource,
+  collector: SpriteCollector,
+  counts: Record<string, number>,
+): NonNullable<TypeLibrary['terrains']> {
+  const terrains: NonNullable<TypeLibrary['terrains']> = {};
+  const ids = [
+    ...new Set(
+      src.rules
+        .readRegistry('TerrainTypes')
+        .map((value) => value.trim())
+        .filter(Boolean),
+    ),
+  ];
+  counts['listed:terrain'] = ids.length;
+  for (const id of ids) {
+    const { image, sec } = src.artOf(id);
+    const sprite = `tree:${id}`;
+    // Ore blossoms (SpawnsTiberium=yes: TIBTRE01..03) draw with the unlit unit palette, like map extraction.
+    const palette = src.rulesBool(id, 'SpawnsTiberium') ? 'unit' : 'iso';
+    if (collector.addShp(sprite, src.shpCandidates(image, sec), palette, false)) terrains[id] = { sprite };
+  }
+  counts['types:terrain'] = Object.keys(terrains).length;
+  counts['skipped:terrain'] = ids.length - counts['types:terrain'];
+  return terrains;
+}
+
+/** Terrain-only collection never reads unrelated overlay, smudge or TechnoType art. */
+export function collectTerrainLibrary(inst: InstallView, theaterId: TheaterId) {
+  const base = cellLibrarySource(inst, theaterId);
+  const terrains = collectTerrains(base.src, base.collector, base.counts);
+  return { ...base, terrains };
+}
+
 function cellLibrarySource(inst: InstallView, theaterId: TheaterId) {
   const warnings: string[] = [];
   const warn = (m: string): void => {
@@ -248,6 +284,16 @@ export function appendSmudgeLibrary(
   log: (m: string) => void = () => {},
 ): LibraryResult {
   return appendCellLibrary(inst, theaterId, outDir, 'smudges', log);
+}
+
+/** Append all terrain-object types and frames while preserving the existing library and its atlas page indices. */
+export function appendTerrainLibrary(
+  inst: InstallView,
+  theaterId: TheaterId,
+  outDir: string,
+  log: (m: string) => void = () => {},
+): LibraryResult {
+  return appendCellLibrary(inst, theaterId, outDir, 'terrains', log);
 }
 
 /**
@@ -300,17 +346,21 @@ function appendCellLibrary(
   inst: InstallView,
   theaterId: TheaterId,
   outDir: string,
-  section: 'overlays' | 'smudges',
+  section: 'overlays' | 'smudges' | 'terrains',
   log: (m: string) => void,
 ): LibraryResult {
   const t0 = Date.now();
   const dir = join(outDir, theaterId);
   const existing = readLibrary(dir);
-  const kind = section === 'overlays' ? 'overlay' : 'smudge';
+  const kind = section === 'overlays' ? 'overlay' : section === 'smudges' ? 'smudge' : 'terrain';
   if (existing.version !== TYPE_LIBRARY_VERSION || existing.theater !== theaterId)
     throw new Error(`${kind} append requires a version ${TYPE_LIBRARY_VERSION} ${theaterId} library`);
   const collected =
-    section === 'overlays' ? collectOverlayLibrary(inst, theaterId) : collectSmudgeLibrary(inst, theaterId);
+    section === 'overlays'
+      ? collectOverlayLibrary(inst, theaterId)
+      : section === 'smudges'
+        ? collectSmudgeLibrary(inst, theaterId)
+        : collectTerrainLibrary(inst, theaterId);
   const { src, collector, counts, warnings } = collected;
   const packed = packSprites(collector.sprites, { format: 'indexed', maxPage: LIBRARY_ATLAS_MAX });
   const pageOffset = existing.spriteAtlases.length;
@@ -344,7 +394,11 @@ function appendCellLibrary(
   counts['atlasPages'] = addedPages.length;
   const library: TypeLibrary = {
     ...existing,
-    ...('overlays' in collected ? { overlays: collected.overlays } : { smudges: collected.smudges }),
+    ...('overlays' in collected
+      ? { overlays: collected.overlays }
+      : 'smudges' in collected
+        ? { smudges: collected.smudges }
+        : { terrains: collected.terrains }),
     sprites: { ...existing.sprites, ...packed.entries },
     spriteAtlases: [...existing.spriteAtlases, ...addedPages],
     ...(existing.spriteAtlasesHd
@@ -705,17 +759,7 @@ export function collectTypeLibrary(inst: InstallView, theaterId: TheaterId): Col
   const av = rules.getSection('AudioVisual');
   const overlays = collectOverlays(src, collector, counts);
   const smudges = collectSmudges(src, collector, counts);
-  const terrains: NonNullable<TypeLibrary['terrains']> = {};
-  for (const id of new Set(
-    src.rules
-      .readRegistry('TerrainTypes')
-      .map((value) => value.trim())
-      .filter(Boolean),
-  )) {
-    const { image, sec } = src.artOf(id);
-    const sprite = `tree:${id}`;
-    if (collector.addShp(sprite, src.shpCandidates(image, sec), 'iso', false)) terrains[id] = { sprite };
-  }
+  const terrains = collectTerrains(src, collector, counts);
   return {
     src,
     collector,

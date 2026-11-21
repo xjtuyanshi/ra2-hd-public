@@ -15,8 +15,10 @@ import { GameInstall } from '../src/node/install.ts';
 import {
   appendOverlayLibrary,
   appendSmudgeLibrary,
+  appendTerrainLibrary,
   collectOverlayLibrary,
   collectSmudgeLibrary,
+  collectTerrainLibrary,
   collectTypeLibrary,
   readLibrary,
   refreshOverlayRules,
@@ -260,7 +262,7 @@ function fakeInstall(
 }
 
 describe('native terrain disguise art', () => {
-  it('collects unplaced TerrainTypes with theater aliases, terrain palette and their own shadow', () => {
+  it('collects unplaced TerrainTypes with theater aliases, terrain/unit palettes and their own shadow', () => {
     const install = fakeInstall(
       {
         'plm01.tem': makeShp(
@@ -270,14 +272,19 @@ describe('native terrain disguise art', () => {
             { x: 15, y: 20, w: 12, h: 6, fill: 1 },
           ],
         ),
+        'tibtre01.tem': bodyAndShadow(2, 10, 14),
       },
       {
-        'rulesmd.ini': '[TerrainTypes]\n0=TREE03\n1=MISSING\n[TREE03]\nImage=PALM\n',
-        'artmd.ini': '[PALM]\nImage=PLM01\nTheater=yes\n',
+        'rulesmd.ini':
+          '[TerrainTypes]\n0=TREE03\n1=TIBTRE01\n2=MISSING\n[TREE03]\nImage=PALM\n[TIBTRE01]\nSpawnsTiberium=yes\n',
+        'artmd.ini': '[PALM]\nImage=PLM01\nTheater=yes\n[TIBTRE01]\nTheater=yes\n',
       },
     );
     const collected = collectTypeLibrary(install, 'temperate');
-    expect(collected.terrains).toEqual({ TREE03: { sprite: 'tree:TREE03' } });
+    expect(collected.terrains).toEqual({
+      TREE03: { sprite: 'tree:TREE03' },
+      TIBTRE01: { sprite: 'tree:TIBTRE01' },
+    });
     expect(collected.types.TREE03).toBeUndefined();
     const packed = packSprites(collected.collector.sprites, { format: 'indexed', maxPage: 2048 });
     const tree = packed.entries['tree:TREE03']!;
@@ -286,6 +293,8 @@ describe('native terrain disguise art', () => {
     expect(tree.shadows).toHaveLength(1);
     expect(tree.frames[0]!.rect.slice(2)).toEqual([8, 20]);
     expect(tree.shadows![0]!.rect.slice(2)).toEqual([12, 6]);
+    expect(packed.entries['tree:TIBTRE01']).toMatchObject({ palette: 'unit', remap: false });
+    expect(collectTerrainLibrary(install, 'temperate').terrains).toEqual(collected.terrains);
   });
 });
 
@@ -1260,5 +1269,38 @@ IsARock=yes
       );
       expect(readFileSync(join(dir, 'library.json'))).toEqual(before);
     }
+  });
+
+  it('appends terrains without changing existing library records, palettes or HD references', () => {
+    const { out, dir, original } = makeCopy();
+    const terrainInst = fakeInstall(
+      {
+        'tree02.tem': bodyAndShadow(1, 6, 8),
+        'tibtre01.tem': bodyAndShadow(2, 7, 9),
+      },
+      {
+        'rulesmd.ini': '[TerrainTypes]\n0=TREE02\n1=TIBTRE01\n2=MISSING\n[TIBTRE01]\nSpawnsTiberium=yes\n',
+        'artmd.ini': '[TREE02]\nTheater=yes\n[TIBTRE01]\nTheater=yes\n',
+      },
+    );
+    const library = appendTerrainLibrary(terrainInst, 'temperate', out).library;
+    expect(readLibrary(dir)).toEqual(library);
+    for (const key of ['depthTemplate', 'types', 'voxels', 'colorSchemes', 'colorSchemesByName', 'extractor'] as const)
+      expect(library[key]).toEqual(original[key]);
+    expect(library.sprites['building:KEEP']).toEqual(original.sprites['building:KEEP']);
+    expect(library.spriteAtlases[0]).toEqual(original.spriteAtlases[0]);
+    expect(library.spriteAtlases[1]!.file).toBe('sprites-terrains-0.png');
+    expect(library.spriteAtlasesHd).toEqual([...original.spriteAtlasesHd, null]);
+    expect(library.terrains).toEqual({
+      TREE02: { sprite: 'tree:TREE02' },
+      TIBTRE01: { sprite: 'tree:TIBTRE01' },
+    });
+    expect(library.sprites['tree:TREE02']).toMatchObject({ palette: 'iso', remap: false });
+    expect(library.sprites['tree:TIBTRE01']).toMatchObject({ palette: 'unit', remap: false });
+    expect(library.sprites['tree:TREE02']!.frames[0]!.page).toBe(1);
+    expect(library.terrainExtractor).toMatchObject({
+      tool: 'ra2-assets library --only terrains',
+      counts: { 'listed:terrain': 3, 'types:terrain': 2, 'skipped:terrain': 1, sprites: 2, frames: 6, atlasPages: 1 },
+    });
   });
 });

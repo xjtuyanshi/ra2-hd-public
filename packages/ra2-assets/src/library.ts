@@ -87,6 +87,8 @@ export interface TypeLibrary {
   smudges?: Record<string, LibrarySmudge>;
   /** Terrain art can also be selected by a live techno's disguise; it need not be placed on the starting map. */
   terrains?: Record<string, { sprite: string }>;
+  /** Diagnostics of a later terrains-only append; the original extraction record is preserved. */
+  terrainExtractor?: { tool: string; counts: Record<string, number>; warnings: string[] };
   /** Diagnostics of a later smudges-only append; the original extraction record is preserved. */
   smudgeExtractor?: { tool: string; counts: Record<string, number>; warnings: string[] };
   /**

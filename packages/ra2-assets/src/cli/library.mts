@@ -1,5 +1,5 @@
 /**
- * pnpm --filter ra2-assets library -- --game <install dir> [--theater temperate ...] [--out <dir>] [--only overlays|smudges|overlay-rules] [--preview]
+ * pnpm --filter ra2-assets library -- --game <install dir> [--theater temperate ...] [--out <dir>] [--only overlays|smudges|terrains|overlay-rules] [--preview]
  *
  * Extracts the per-theater type library (art for every building, vehicle, infantry and aircraft type) from the
  * player's own install into <out>/<theater>/ (default <repo>/gameres/hd-cache/_library, all six theaters), with voxel
@@ -36,9 +36,10 @@ if (
   values.only !== undefined &&
   values.only !== 'overlays' &&
   values.only !== 'smudges' &&
+  values.only !== 'terrains' &&
   values.only !== 'overlay-rules'
 ) {
-  console.error('--only accepts overlays, smudges or overlay-rules');
+  console.error('--only accepts overlays, smudges, terrains or overlay-rules');
   process.exit(2);
 }
 const t0 = Date.now();
@@ -51,7 +52,7 @@ const results = extractLibrary({
 for (const r of results) {
   const c = r.library.extractor.counts;
   if (values.only) {
-    const section = values.only === 'smudges' ? 'smudges' : 'overlays';
+    const section = values.only === 'smudges' ? 'smudges' : values.only === 'terrains' ? 'terrains' : 'overlays';
     console.log(`  ${r.theater}: ${Object.keys(r.library[section] ?? {}).length} ${values.only} -> ${r.dir}`);
     continue;
   }
