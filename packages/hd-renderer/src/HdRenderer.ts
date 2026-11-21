@@ -2168,8 +2168,23 @@ export class HdRenderer {
     this.terrain.updateGradeMap?.(this.renderer);
     this.terrainDepth.setReference(this.view.camera, this.view.target);
     this.beforeDepthCapture?.();
-    this.terrainDepth.render(this.renderer, this.scene, this.view.camera);
-    this.terrainDepth.renderMainPass(() => this.pipeline!.render());
+    // One frame draws the scene three times or more (depth capture, the main pass, a mirror per water plane in view),
+    // and three updates every world matrix at the start of each of those renders. Nothing moves between them, and
+    // the voxel shadow twins place themselves inside that update (ground lookups and building-shadow probes per
+    // unit), so the repeats were pure cost: about a fifth of the page's thread in a busy match. Poses are settled
+    // once here and the nested renders reuse them. Cameras update themselves (they are not in the scene).
+    const scene = this.scene;
+    const autoUpdate = scene.matrixWorldAutoUpdate;
+    if (autoUpdate) {
+      scene.updateMatrixWorld();
+      scene.matrixWorldAutoUpdate = false;
+    }
+    try {
+      this.terrainDepth.render(this.renderer, this.scene, this.view.camera);
+      this.terrainDepth.renderMainPass(() => this.pipeline!.render());
+    } finally {
+      scene.matrixWorldAutoUpdate = autoUpdate;
+    }
     // The graph that just drew holds every shader and pipeline it shares with the ones it replaced.
     if (this.retiredPipelines.length) this.disposeRetiredPipelines();
   }
