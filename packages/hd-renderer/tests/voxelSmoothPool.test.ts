@@ -4,7 +4,7 @@ import { AtmosphereNodes } from '../src/atmosphere';
 import type { HdRenderer } from '../src/HdRenderer';
 import { VoxelUnits } from '../src/live/voxelUnits';
 import type { Ra2Cache } from '../src/ra2/cache';
-import { buildSmoothSection, smoothVoxelOptions } from '../src/ra2/voxelSmooth';
+import { buildSmoothSection, smoothVoxelOptions, weldSmoothMesh } from '../src/ra2/voxelSmooth';
 import {
   buildSmoothVoxelGeometry,
   hasSmoothVoxelGeometry,
@@ -80,7 +80,7 @@ describe('smooth voxel Worker', () => {
       const section = syntheticSection(4);
       const options = smoothVoxelOptions({ ...OPTIONS, shape });
       const { reply, transfer } = answerSmoothSection({ id: 7, section, options });
-      expect(reply).toEqual({ id: 7, mesh: buildSmoothSection(section, options) });
+      expect(reply).toEqual({ id: 7, mesh: weldSmoothMesh(buildSmoothSection(section, options)) });
       const mesh = (reply as { mesh: ReturnType<typeof buildSmoothSection> }).mesh;
       expect(transfer).toEqual(smoothMeshBuffers(mesh));
       expect(new Set(transfer).size).toBe(transfer.length);
@@ -176,7 +176,7 @@ describe('smooth voxel pool', () => {
     workers[1]!.answer();
     const meshes = await Promise.all(built);
     for (const [index, section] of sections.entries())
-      expect(meshes[index]).toEqual(buildSmoothSection(section, OPTIONS));
+      expect(meshes[index]).toEqual(weldSmoothMesh(buildSmoothSection(section, OPTIONS)));
     expect(pool.pending).toBe(0);
     pool.dispose();
   });
@@ -190,7 +190,7 @@ describe('smooth voxel pool', () => {
     expect(workers[0]!.terminated).toBe(true);
     expect(workers).toHaveLength(2);
     workers[1]!.answer();
-    await expect(second).resolves.toEqual(buildSmoothSection(syntheticSection(3), OPTIONS));
+    await expect(second).resolves.toEqual(weldSmoothMesh(buildSmoothSection(syntheticSection(3), OPTIONS)));
     pool.dispose();
   });
 

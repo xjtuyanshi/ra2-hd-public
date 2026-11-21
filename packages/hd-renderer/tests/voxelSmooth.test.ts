@@ -8,6 +8,7 @@ import {
   DEFAULT_SMOOTH_VOXEL,
   smoothVoxelOptions,
   type SmoothMeshData,
+  weldSmoothMesh,
 } from '../src/ra2/voxelSmooth';
 import { buildSmoothPartGeometry, buildSmoothVoxelGeometry } from '../src/ra2/voxelSmoothGeometry';
 import { VOXEL_TO_WORLD, instantiateVoxel } from '../src/ra2/voxels';
@@ -409,7 +410,7 @@ it('shares equal options across houses and worlds, keeps depth/shadow twins, and
   }
   const merged = buildSmoothPartGeometry(
     // Enough sections for more than 65535 vertices at the default density.
-    Array.from({ length: 64 }, () => section),
+    Array.from({ length: 256 }, () => section),
     smoothVoxelOptions(options),
   );
   expect(merged.getIndex()!.array).toBeInstanceOf(Uint32Array);
@@ -471,3 +472,24 @@ it('selects the live look at construction, inherits world options and snapshots 
   engineSource.geometry.dispose();
   nodes.dispose();
 });
+
+it.each(['occupancy', 'imls'] as const)(
+  'welds only bit-identical %s vertices and keeps every triangle corner',
+  (shape) => {
+    const section = box([4, 3, 5]);
+    const mesh = buildSmoothSection(section, smoothVoxelOptions({ shape, aoRays: 4 }));
+    const welded = weldSmoothMesh(mesh);
+    expect(welded.indices.length).toBe(mesh.indices.length);
+    expect(welded.pindex.length).toBeLessThan(mesh.pindex.length / 2);
+    const sizes = { position: 3, normal: 3, vpos: 3, pindex: 1, pshade: 1, occlusion: 1, curvature: 1 } as const;
+    const bits = (a: Float32Array) => new Uint32Array(a.buffer, a.byteOffset, a.length);
+    for (let i = 0; i < mesh.indices.length; i++) {
+      const a = mesh.indices[i]!;
+      const b = welded.indices[i]!;
+      for (const [name, size] of Object.entries(sizes) as [keyof typeof sizes, number][])
+        for (let c = 0; c < size; c++) expect(bits(welded[name])[b * size + c]).toBe(bits(mesh[name])[a * size + c]);
+    }
+    // No two kept vertices are equal: welding is complete, and idempotent.
+    expect(weldSmoothMesh(welded)).toEqual(welded);
+  },
+);

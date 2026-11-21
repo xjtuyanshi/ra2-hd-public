@@ -212,6 +212,14 @@ They draw a silhouette geometry (`ra2/voxels.ts` `buildOutlinePartGeometry`: one
 corners, positions only) in place of the part's render mesh, and the contact footprint draws only its leading range
 of upward faces (`SILHOUETTE_FOOTPRINT`). In the measured scene shadows were 48 of 59 million triangles per frame.
 
+**Smooth voxel meshes share their vertices (`ra2/voxelSmooth.ts` `weldSmoothMesh`).** `buildSmoothSection` writes
+four vertices per quad because a palette index cannot interpolate; a corner shared by quads of the same palette voxel
+therefore repeats with bit-identical attributes. The Worker and the in-place build keep one copy of each bit-identical
+vertex and re-index, which changes no triangle, order or interpolated value. In a frozen 400-unit frame (3456x2234,
+123 projected part meshes, 13.3 million triangles) vertices fell from 26.5 to 10.5 million and the frame's GPU time by
+about 3 ms (main pass, depth capture and water mirror all draw these meshes). The persistent mesh cache version was
+raised so unwelded meshes are not reused.
+
 **Units off the shown view cost nothing (`live/liveView.ts` `OFF_VIEW_MARGIN_PX`).** While the view is shown, a voxel
 unit whose anchor lies outside the views the frame interpolates between, widened by 360 engine pixels (shadows,
 reflections and lights of units just outside stay in the picture), is hidden with its whole subtree and its matrices

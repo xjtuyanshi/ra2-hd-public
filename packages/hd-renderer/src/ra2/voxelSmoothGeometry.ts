@@ -9,7 +9,13 @@ import {
   type VoxelShape,
 } from './voxels';
 import { registerSilhouetteGeometry } from './voxelShadow';
-import { buildSmoothSection, smoothVoxelOptions, type SmoothMeshData, type SmoothVoxelOptions } from './voxelSmooth';
+import {
+  buildSmoothSection,
+  smoothVoxelOptions,
+  weldSmoothMesh,
+  type SmoothMeshData,
+  type SmoothVoxelOptions,
+} from './voxelSmooth';
 import type { SmoothSectionBuilder } from './voxelSmoothPool';
 import { voxelPbrMaterialFor } from './voxelPbr';
 
@@ -18,7 +24,7 @@ export function buildSmoothPartGeometry(
   sections: readonly VoxelSection[],
   options: SmoothVoxelOptions,
 ): BufferGeometry {
-  return smoothPartGeometry(sections.map((section) => buildSmoothSection(section, options)));
+  return smoothPartGeometry(sections.map((section) => weldSmoothMesh(buildSmoothSection(section, options))));
 }
 
 /** One part's geometry from the meshes of its sections, in section order (wherever they were built). */

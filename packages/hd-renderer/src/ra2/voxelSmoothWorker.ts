@@ -4,10 +4,10 @@
  * it never has to run on the thread that presents frames. See voxelSmoothPool.ts for the owner of these Workers.
  */
 import type { VoxelSection } from '../../../ra2-assets/src/manifest';
-import { buildSmoothSection, type SmoothMeshData, type SmoothVoxelOptions } from './voxelSmooth';
+import { buildSmoothSection, weldSmoothMesh, type SmoothMeshData, type SmoothVoxelOptions } from './voxelSmooth';
 
 /** Bump when the mesh algorithm or its input interpretation changes; old meshes are never shown across versions. */
-const MESH_CACHE_VERSION = 2;
+const MESH_CACHE_VERSION = 3;
 /** Persistent meshes are an optional acceleration, bounded independently of the browser's storage quota. */
 const MESH_CACHE_BYTES = 128 * 1024 * 1024;
 
@@ -156,7 +156,7 @@ export function answerSmoothSection(request: SmoothSectionRequest): {
   transfer: ArrayBuffer[];
 } {
   try {
-    const mesh = buildSmoothSection(request.section, request.options);
+    const mesh = weldSmoothMesh(buildSmoothSection(request.section, request.options));
     return { reply: { id: request.id, mesh }, transfer: smoothMeshBuffers(mesh) };
   } catch (error) {
     return { reply: { id: request.id, error: error instanceof Error ? error.message : String(error) }, transfer: [] };

@@ -56,6 +56,62 @@ export interface SmoothMeshData {
   indices: Uint16Array | Uint32Array;
 }
 
+/**
+ * The same mesh with bit-identical vertices stored once. buildSmoothSection writes four vertices per quad (its
+ * palette index cannot interpolate), so a corner shared by quads of the same palette voxel is written up to four times
+ * with equal values. Indexing one copy changes no triangle, no triangle order and no interpolated value, so the GPU
+ * draws the same picture; it runs the vertex shader up to four times less often and uploads less.
+ * Equality is exact over every attribute (Float32 bit patterns), never a tolerance.
+ */
+export function weldSmoothMesh(mesh: SmoothMeshData): SmoothMeshData {
+  const count = mesh.pindex.length;
+  const names = ['position', 'normal', 'vpos', 'pindex', 'pshade', 'occlusion', 'curvature'] as const;
+  const sizes = [3, 3, 3, 1, 1, 1, 1];
+  const bits = names.map((name) => new Uint32Array(mesh[name].buffer, mesh[name].byteOffset, mesh[name].length));
+  const same = (a: number, b: number): boolean => {
+    for (let k = 0; k < bits.length; k++) {
+      const size = sizes[k]!;
+      const view = bits[k]!;
+      for (let c = 0; c < size; c++) if (view[a * size + c] !== view[b * size + c]) return false;
+    }
+    return true;
+  };
+  const first = new Map<number, number[]>();
+  const remap = new Uint32Array(count);
+  const kept: number[] = [];
+  for (let v = 0; v < count; v++) {
+    let h = 2166136261;
+    for (let k = 0; k < bits.length; k++) {
+      const size = sizes[k]!;
+      for (let c = 0; c < size; c++) h = Math.imul(h ^ bits[k]![v * size + c]!, 16777619);
+    }
+    const bucket = first.get(h);
+    const match = bucket?.find((u) => same(kept[u]!, v));
+    if (match !== undefined) {
+      remap[v] = match;
+      continue;
+    }
+    remap[v] = kept.length;
+    if (bucket) bucket.push(kept.length);
+    else first.set(h, [kept.length]);
+    kept.push(v);
+  }
+  const out = {} as SmoothMeshData;
+  names.forEach((name, k) => {
+    const size = sizes[k]!;
+    const source = mesh[name];
+    const data = new Float32Array(kept.length * size);
+    kept.forEach((v, i) => {
+      for (let c = 0; c < size; c++) data[i * size + c] = source[v * size + c]!;
+    });
+    out[name] = data;
+  });
+  const indices = kept.length > 65535 ? new Uint32Array(mesh.indices.length) : new Uint16Array(mesh.indices.length);
+  for (let i = 0; i < indices.length; i++) indices[i] = remap[mesh.indices[i]!]!;
+  out.indices = indices;
+  return out;
+}
+
 /** Validate before allocating: malformed review parameters must not silently select another geometry variant. */
 export function smoothVoxelOptions(options: Partial<SmoothVoxelOptions> = {}): Readonly<SmoothVoxelOptions> {
   const result = { ...DEFAULT_SMOOTH_VOXEL, ...options };
