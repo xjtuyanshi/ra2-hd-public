@@ -1467,6 +1467,15 @@ cloud-shaded ends, so `applyMoistTone` also returns lush2's cloud options and th
 `shoreKeep` 1 leaves the shore band as the untoned look draws it. The tuning panel is opt-in through the
 development flag `hd-tune=1`.
 
+By default (`?hd-mood=map`, `packages/hd-renderer/src/ra2/mapMood.ts`), the bridge adapts the enhanced look and
+`lush2` parameters to each map's theatre and `[Lighting]` RGB: snow maps keep their authored cold hue and overcast
+feel (no snow whitening or 1.8x object/ground lift, no cumulus cloud blotches, no directional sprite sun relight or
+stretched sun shadows), and strongly tinted non-snow maps (`(max - min) / max > 0.16`, full from `0.35`, such as
+XDeath) relax `mapTintAdapt`, grade tints/saturation and `lush2`'s unlit-grass hue rotation so grass retains the map's
+tint. Neutral and near-neutral temperate/urban maps (XMP27T8, RiverRam, Transylv) take zero weight and stay unchanged.
+Pass `?hd-mood=legacy` (or call `__hdBridge.mood.set('legacy')` / `__hdBridge.mood.toggle()` in a development session)
+to restore the unadapted look on the same frame for A/B comparison.
+
 ### Terrain-only lush selection
 
 `hd-tone=lush` uses the existing lazy tone import and leaves default startup unchanged. Unlike moist1–3,

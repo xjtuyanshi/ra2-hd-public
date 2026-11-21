@@ -1,5 +1,6 @@
 import { setSessionShortcutCode } from './gameInput';
 import { parseAliveParams } from '../../../../packages/hd-renderer/src/livingWorld';
+import { parseMapMood, type MapMoodMode } from '../../../../packages/hd-renderer/src/ra2/mapMood';
 import { parseWaterStyle, WATER_STYLES, type WaterStyle } from '../../../../packages/hd-renderer/src/ra2/waterStyles';
 import type { VmShell } from '../../../adapter/vmShell';
 import type { VmFrame } from '../../../vm86/win32';
@@ -608,6 +609,7 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
   host.screen.parentElement!.insertBefore(canvas, host.screen);
 
   let live: LiveView | null = null;
+  let applyLiveMood: ((mode: MapMoodMode) => void) | null = null;
   let tuningPanel: { dispose(): void } | null = null;
   // YR draws rank marks through its shroud-lit buffer (0x70AA4F, blitter flags 0xE00), so the original blacks them
   // out under shroud, gap generator shroud included. Terrain passthrough skips the cell passes that write SHROUD.SHP
@@ -1641,9 +1643,12 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
       ?.trim()
       .replace(/^\/+|\/+$/g, '');
     let tuningModule: typeof import('../../../../packages/hd-renderer/src/ra2/lush2Tuning') | null = null;
+    let moodModule: typeof import('../../../../packages/hd-renderer/src/ra2/mapMood') | null = null;
+    let applyViewMood: ((mode: MapMoodMode, resetLook?: boolean) => void) | null = null;
     void Promise.all([
       import('../../../../packages/hd-renderer/src/live/liveView'),
       preset ? import('../../../../packages/hd-renderer/src/HdRenderer') : null,
+      import('../../../../packages/hd-renderer/src/ra2/mapMood'),
       params.has('hd-tone') ? import('../../../../packages/hd-renderer/src/ra2/moistTone') : null,
       // The tuning panel is opt-in even though the owner look sets hd-tone=lush2: it reserves the backquote key and
       // can restore values saved in this browser, so the default look never depends on it.
@@ -1651,13 +1656,15 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
         ? import('../../../../packages/hd-renderer/src/ra2/lush2Tuning')
         : null,
     ])
-      .then(async ([{ LiveView }, renderer, tone, tuning]) => {
+      .then(async ([{ LiveView }, renderer, mood, tone, tuning]) => {
         tuningModule = tuning;
+        moodModule = mood;
         // A stopped bridge must not create a GPU device for its detached canvas.
         if (stopped) return null;
         const timeOfDay = params.has('hd-time') ? Number(params.get('hd-time')) : undefined;
         // A preset's suggested hour stages day maps only: dusk and night maps keep their own [Lighting] hour.
         const dayHour = preset && renderer ? renderer.LOOK_PRESETS[preset].hour : undefined;
+        const baseAlive = parseAliveParams(params, 'hd-alive');
         const view = await LiveView.create(canvas, {
           mapBase: `/hd-cache/${encodeURIComponent(mapName)}`,
           libraryBase: '/hd-cache/_library',
@@ -1678,7 +1685,7 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
           // Explicit water preset; unknown values retain the classic default.
           water: parseWaterStyle(params.get('hd-water')),
           // The shared parser requires alive-wind=1 in addition to the entry's cloud flag.
-          alive: parseAliveParams(params, 'hd-alive'),
+          alive: baseAlive,
           // hd-glints=off: leave out the engine's ore/gem glints; hd-sparkle=0..1: the HD star twinkle on crystals.
           ...(params.get('hd-glints') === 'off' ? { oreGlints: false } : {}),
           ...(params.has('hd-sparkle') && Number.isFinite(Number(params.get('hd-sparkle')))
@@ -1689,21 +1696,32 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
             ? { voxelProjection: `/hd-cache/${projectionDir}` }
             : {}),
         });
-        if (preset && renderer) {
-          renderer.applyLookPreset(view.hd.settings, preset);
-        }
-        if (tone) {
-          // lush2 grades through its own cloud patches; without them its shade side would follow the entry's preset.
-          const toneAlive = tone.applyMoistTone(
-            view.hd.settings,
-            view.theater,
-            tone.parseToneStyle(params.get('hd-tone')),
-          );
-          if (toneAlive) view.hd.setAlive(toneAlive);
-        }
-        // hd-veh-display=legacy: baked vehicle pages as displayed before the display match (A/B reference).
+        const initialSettings = structuredClone(view.hd.settings);
+        const toneStyle = tone ? tone.parseToneStyle(params.get('hd-tone')) : 'off';
+        const mapLighting = () => view.world?.mapLight?.base ?? view.world?.cache?.manifest.lighting;
+        applyViewMood = (mode: MapMoodMode, resetLook = false) => {
+          if (preset && renderer) renderer.applyLookPreset(view.hd.settings, preset);
+          else if (resetLook) Object.assign(view.hd.settings, structuredClone(initialSettings));
+          const toneAlive = tone ? tone.applyMoistTone(view.hd.settings, view.theater, toneStyle) : null;
+          const moodAlive = mood.applyMapMood(view.hd.settings, {
+            theater: view.theater,
+            lighting: mapLighting(),
+            mode,
+            enhancedLook: preset === 'cinematic' || preset === 'golden',
+            toneStyle,
+            baseAlive,
+            toneAlive,
+          });
+          if (moodAlive) view.hd.setAlive(moodAlive);
+          else if (resetLook) view.hd.setAlive(baseAlive);
+          // hd-veh-display=legacy: baked vehicle pages as displayed before the display match (A/B reference).
+          if (params.get('hd-veh-display') === 'legacy') view.hd.settings.vehiclePageDisplay = 'legacy';
+          if (preset || tone || moodAlive || resetLook) view.hd.applySettings();
+        };
         if (params.get('hd-veh-display') === 'legacy') view.hd.settings.vehiclePageDisplay = 'legacy';
-        if (preset || tone) view.hd.applySettings();
+        if (preset || tone || (activeMapMood === 'map' && view.theater === 'snow' && baseAlive.clouds)) {
+          applyViewMood(activeMapMood, false);
+        }
         if (topEffects) view.hd.enableTopEffects();
         // A watched view never waits for a pipeline compiler: what is new appears a few frames later instead of the
         // whole picture standing still (?hd-pipelines=sync keeps three's own behaviour).
@@ -1719,13 +1737,22 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
         tuningPanel = null;
         live?.dispose();
         live = view;
+        applyLiveMood = (mode: MapMoodMode) => applyViewMood?.(mode, true);
         if (tuningModule) {
+          const baseAlive = parseAliveParams(params, 'hd-alive');
+          const lushMood = moodModule?.mapMoodLush2(
+            view.theater,
+            view.world?.mapLight?.base ?? view.world?.cache?.manifest.lighting,
+            activeMapMood,
+          );
           const panel = tuningModule.mountLush2Tuning(
             canvas.parentElement!,
             view.hd,
             view.theater,
-            parseAliveParams(params, 'hd-alive'),
+            activeMapMood === 'map' && view.theater === 'snow' ? { ...baseAlive, clouds: false, cloud: 0 } : baseAlive,
             () => host.screen.focus({ preventScroll: true }),
+            undefined,
+            lushMood ? { recommended: lushMood.values, mapping: lushMood.mapping } : undefined,
           );
           // Input was installed before this async view. Reserve by physical code at its forwarding entry,
           // rather than relying on registration order among window capture listeners.
@@ -2338,6 +2365,7 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
 
   // Console handle for A/B checks: __hdBridge.toggle() switches between the HD view and the original picture.
   let activeWaterLook = parseWaterStyle(params.get('hd-water'));
+  let activeMapMood = parseMapMood(params.get('hd-mood'));
   const handle = {
     ...(import.meta.env.DEV
       ? {
@@ -2353,6 +2381,21 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
             },
             cycle() {
               return this.set(WATER_STYLES[(WATER_STYLES.indexOf(activeWaterLook) + 1) % WATER_STYLES.length]!);
+            },
+          },
+          mood: {
+            get mode() {
+              return activeMapMood;
+            },
+            set(value: MapMoodMode) {
+              if (stopped || !live || !applyLiveMood) throw new Error('HD view is not ready');
+              activeMapMood = parseMapMood(value);
+              applyLiveMood(activeMapMood);
+              console.info('[HD mood]', activeMapMood);
+              return activeMapMood;
+            },
+            toggle() {
+              return this.set(activeMapMood === 'map' ? 'legacy' : 'map');
             },
           },
         }
@@ -2535,6 +2578,7 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
     tuningPanel?.dispose();
     tuningPanel = null;
     host.frameRenderer.setMarkLight(null);
+    applyLiveMood = null;
     live?.dispose();
     live = null;
     governor = null;

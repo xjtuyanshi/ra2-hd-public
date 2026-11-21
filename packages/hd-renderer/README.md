@@ -1959,11 +1959,16 @@ nor post graphs are rebuilt. Strength zero is exact identity with the added clou
 | 雪地蓝 [snowBlue]        | 0–1          | 1                 | Eligible snow shade tint                               |
 | 雪地提亮 [snowLift]      | 1–2          | 1.05              | Snow luminance lift with highlight headroom            |
 
-Urban/newurban use grassLight .98, grassHue 5, grassChroma 1.04, shadeChroma 1.25, cover .4 and shadeDepth .26. Desert uses
-1/3/1.02, shadeChroma 1.25, gold .1, cover .35 and shadeDepth .24. Snow uses identity grass parameters, gold 0, cover .28 and
-shadeDepth .12, snowLift 1.8 and snowWhite 1. Snow/lunar set wetSand, wetShallow, wetSheen and treeBlend to 0; snow keeps no shore
-band. Lunar disables the look and retains r3 grassChroma 1.2/shadeChroma 1.25. Other shared defaults are defined
-by the schema/mapping source.
+Urban/newurban use grassLight .98, grassHue 5, grassChroma 1.04, shadeChroma 1.25, cover .4 and shadeDepth .34. Desert uses
+1/3/1.02, shadeChroma 1.25, gold .1, cover .35 and shadeDepth .34. Legacy snow (`?hd-mood=legacy` or `&mood=legacy`) uses identity
+grass parameters, gold 0, cover .28 and shadeDepth .34, snowLift 1.8 and snowWhite 1. By default (`?hd-mood=map`, `src/ra2/mapMood.ts`),
+snow maps keep their authored `[Lighting]` hue and overcast sky (`snowLift` 1, `snowBlue` 0, `snowWhite` 0, `cover` 0, `shadeDepth` 0,
+`grassLight` .9, neutral white balance and grade tints, no sprite sun relighting or sun-stretched shadows), while non-snow maps whose
+`[Lighting]` RGB span `(max - min) / max` exceeds .16 smoothly relax `mapTintAdapt`, grade tints/saturation and `lush2`'s grass hue
+rotation across .16–.35 so strongly tinted maps (such as XDeath 1.09/.8/.49) keep their tint on grass as well as sand. Neutral and
+near-neutral maps (XMP27T8, RiverRam, Transylv) have zero tint weight and stay bit-identical to `legacy`. Snow/lunar set wetSand,
+wetShallow, wetSheen and treeBlend to 0; snow keeps no shore band. Lunar disables the look and retains r3 grassChroma 1.2/shadeChroma
+1.25. Other shared defaults are defined by the schema/mapping source.
 
 `src/cloudToneMap.ts` owns one filterable RGBA16F endpoint atlas. Each half is sized
 `ceil(sourceWidth/(blockWidth*mapScale))` by the corresponding height; lit and shade live side by side.
