@@ -711,6 +711,8 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
           displayRefreshMs: host.displayRefreshMs,
           rates: paceMode.kind === 'fixed' ? [paceMode.rate] : PACE_RATES,
           sharedDrawingScheduler: !native,
+          // A native game is its own process: on a display faster than 60 Hz its first level draws at least 60.
+          fastestAtLeast: native && paceMode.kind === 'auto',
         });
   /** The game's counters at the last pace sample, with their own timestamp; null before one and after a gap. */
   let paceLast: { atMs: number; frame: number; waitMs: number | null } | null = null;

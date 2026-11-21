@@ -29,6 +29,14 @@ export interface FramePacerOptions {
   displayRefreshMs?(): number | null;
   /** Whether drawing competes with the workload's scheduler. Independent workloads recover the cap on target. */
   sharedDrawingScheduler?: boolean;
+  /**
+   * The fastest level draws at least its rate where the display allows, instead of at most about that rate: on a
+   * 165 Hz display the 60 level then draws every second refresh (82.5 a second) rather than every third (55), on
+   * 144 Hz 72 rather than 48; 120 Hz and 60 Hz displays draw 60 either way, slower displays every refresh. For a
+   * workload that does not share the drawing scheduler (a native game process): the extra frames cost it nothing,
+   * and 55 frames a second of a game running at 62.5 shows a beat. Lower levels keep the "at most" rule. Default off.
+   */
+  fastestAtLeast?: boolean;
   /** Frame rates the view may be held to, fastest first. Default [60, 40, 30]. */
   rates?: readonly number[];
   /** A frame is due once the level's interval divided by this has passed. Default 1.1. */
@@ -73,6 +81,7 @@ const REFRESH_WINDOW = 32;
 export class FramePacer {
   private readonly displayRefreshMs: FramePacerOptions['displayRefreshMs'];
   private readonly sharedDrawingScheduler: boolean;
+  private readonly fastestAtLeast: boolean;
   private readonly rates: readonly number[];
   private readonly intervals: readonly number[];
   private readonly tolerance: number;
@@ -108,6 +117,7 @@ export class FramePacer {
   constructor(options: FramePacerOptions = {}) {
     this.displayRefreshMs = options.displayRefreshMs;
     this.sharedDrawingScheduler = options.sharedDrawingScheduler ?? true;
+    this.fastestAtLeast = options.fastestAtLeast ?? false;
     const rates = options.rates ?? [60, 40, 30];
     if (!rates.length || rates.some((rate, index) => !(rate > 0) || (index > 0 && rate >= rates[index - 1]!)))
       throw new RangeError('Frame rates must be positive and descending');
@@ -162,6 +172,9 @@ export class FramePacer {
   get stride(): number {
     const refresh = this.refreshMs;
     if (refresh === null) return 1;
+    // The fastest level of an independent workload: the most refreshes that still reach the level's rate (a hair
+    // above the quotient, so two 8.33 ms refreshes count as 60 a second).
+    if (this.fastestAtLeast && this.current === 0) return Math.max(1, Math.floor(this.intervals[0]! / refresh + 0.02));
     // A hair below the quotient: 30.3 ms of a 165 Hz display against a 30.3 ms threshold is five frames, not six.
     return Math.max(1, Math.ceil(this.intervals[this.current]! / this.tolerance / refresh - 0.02));
   }

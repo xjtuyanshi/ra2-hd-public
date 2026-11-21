@@ -125,6 +125,29 @@ describe('which display frames a paced view draws', () => {
     expect(pacer.level).toBe(1);
   });
 
+  it('draws at least the first rate on fast displays when asked to (an independent workload)', () => {
+    const strideAt = (hz: number, fastestAtLeast: boolean) =>
+      new FramePacer({ displayRefreshMs: () => 1000 / hz, fastestAtLeast, sharedDrawingScheduler: false }).stride;
+    // At most ~60: 165 Hz draws every third refresh (55 a second), 144 Hz every third (48).
+    expect([48, 60, 120, 144, 165, 240].map((hz) => strideAt(hz, false))).toEqual([1, 1, 2, 3, 3, 4]);
+    // At least 60: 165 Hz every second refresh (82.5), 144 Hz every second (72); 120, 60 and 240 Hz still draw 60.
+    expect([48, 60, 120, 144, 165, 240].map((hz) => strideAt(hz, true))).toEqual([1, 1, 2, 2, 2, 4]);
+    const pacer = new FramePacer({
+      displayRefreshMs: () => 1000 / 165,
+      fastestAtLeast: true,
+      sharedDrawingScheduler: false,
+    });
+    expect(pacer.rate).toBe(82.5);
+    // Every second 6.06 ms refresh is due, the ones between are not.
+    const drawn = Array.from({ length: 8 }, (_, i) => pacer.due((i * 1000) / 165));
+    expect(drawn).toEqual([true, false, true, false, true, false, true, false]);
+    // Behind its target, the lower levels keep the "at most" rule: 40 on 165 Hz is every fourth refresh.
+    pacer.sample({ intervalMs: 1000, rate: 55, targetRate: 62.5, idleShare: null });
+    pacer.sample({ intervalMs: 1000, rate: 55, targetRate: 62.5, idleShare: null });
+    expect(pacer.level).toBe(1);
+    expect(pacer.stride).toBe(4);
+  });
+
   it('rejects rates that are not positive and descending', () => {
     expect(() => new FramePacer({ rates: [] })).toThrow(RangeError);
     expect(() => new FramePacer({ rates: [30, 60] })).toThrow(RangeError);
