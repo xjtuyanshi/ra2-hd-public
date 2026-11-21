@@ -1,6 +1,7 @@
 import type { VoxelSection } from '../../../ra2-assets/src/manifest';
 import { sectionNormalsMode } from '../../../ra2-assets/src/voxelNormals';
 import { lookupNormal, normalTableFor } from '../../../ra2-formats/src/vxl/vxlNormals';
+import { MeshoptSimplifier } from 'meshoptimizer';
 import { VOXEL_TO_WORLD } from './voxelScale';
 
 export interface SmoothVoxelOptions {
@@ -17,6 +18,12 @@ export interface SmoothVoxelOptions {
   shadeRadius: number;
   shadeThreshold: number;
   shadeRamp: number;
+  /**
+   * Level of detail: greatest surface deviation of the simplified mesh in frame pixels (one frame pixel is at most two
+   * device pixels, see canvasFit's MAX_BACKING_SCALE, and the HD view never zooms in further); 0 keeps every lattice
+   * triangle. See simplifySmoothMesh.
+   */
+  lodError: number;
 }
 
 /**
@@ -28,6 +35,9 @@ export interface SmoothVoxelOptions {
  * scene pass and a third off the depth capture, with unit pixels differing only along silhouettes (mean absolute
  * difference 0.13 of 255 over the frame). Review captures at higher zoom can ask for more (`vsmooth=supersample:3`).
  */
+/** 0.25 device pixels at the largest view scale; chosen with the silhouette probe (docs in the README). */
+const LOD_ERROR_DEFAULT = 0.125;
+
 export const DEFAULT_SMOOTH_VOXEL: Readonly<SmoothVoxelOptions> = Object.freeze({
   supersample: 2,
   shape: 'occupancy',
@@ -42,6 +52,7 @@ export const DEFAULT_SMOOTH_VOXEL: Readonly<SmoothVoxelOptions> = Object.freeze(
   shadeRadius: 1.5,
   shadeThreshold: 3,
   shadeRamp: 16,
+  lodError: LOD_ERROR_DEFAULT,
 });
 
 /** GPU-independent output. Each quad owns four vertices with constant pindex and smoothly varying pshade. */
@@ -112,6 +123,158 @@ export function weldSmoothMesh(mesh: SmoothMeshData): SmoothMeshData {
   return out;
 }
 
+/** Resolves once the mesh simplifier can run (it instantiates WebAssembly); simplifySmoothMesh needs it. */
+export const smoothSimplifierReady: Promise<void> = MeshoptSimplifier.ready;
+let simplifierReady = false;
+void smoothSimplifierReady.then(
+  () => (simplifierReady = true),
+  () => undefined,
+);
+
+/** Whether simplifySmoothMesh can run synchronously now. */
+export function smoothSimplifierAvailable(): boolean {
+  return simplifierReady;
+}
+
+/**
+ * Attribute weights for the simplifier, in world units of error per unit of attribute change (normal xyz, palette
+ * shade 0..255, occlusion 0..1, curvature -4..4). A normal turned by 0.05 or a shade two palette steps off costs about
+ * as much as moving the surface by one LOD error at the default bound, so flat and evenly shaded areas merge while
+ * shading detail keeps its vertices.
+ */
+const LOD_ATTRIBUTE_WEIGHTS = [0.05, 0.05, 0.05, 0.0015, 0.1, 0.02];
+
+/**
+ * Level of detail of a welded smooth mesh: edge collapses (meshoptimizer's quadric simplifier) while the surface
+ * moves at most `error` world units. Silhouette, the projected page coordinates (they come from the surface
+ * position) and the shading attributes stay within that bound. Kept exactly:
+ * - every vertex that remains is an original vertex with all its attribute values (no new values are made);
+ * - palette seams: vertices with equal positions but other attributes are collapsed only along their seam;
+ * - the six vertices with the least and greatest x, y and z, so the bounding box (it fixes the native card's bottom,
+ *   extent and depth push, see voxelNativeDepth.ts) is bit-identical;
+ * - tips: vertices whose angle defect (2 pi minus the corner angles around the position) is at least
+ *   LOD_TIP_DEFECT. The quadric error measures distance to the planes around a vertex, which underestimates how far
+ *   a thin spike (an antenna, a wing tip, a barrel end) shortens when its tip collapses: without this lock the
+ *   silhouette probe saw up to 2.5 device pixels of change on four models at a 0.25 pixel bound;
+ * - triangle winding.
+ * Remaining vertices are kept in their original order and the result is deterministic for the same input.
+ */
+export function simplifySmoothMesh(mesh: SmoothMeshData, error: number): SmoothMeshData {
+  const count = mesh.pindex.length;
+  if (!(error > 0) || mesh.indices.length === 0) return mesh;
+  const attributes = new Float32Array(count * 6);
+  for (let v = 0; v < count; v++) {
+    attributes[v * 6] = mesh.normal[v * 3]!;
+    attributes[v * 6 + 1] = mesh.normal[v * 3 + 1]!;
+    attributes[v * 6 + 2] = mesh.normal[v * 3 + 2]!;
+    attributes[v * 6 + 3] = mesh.pshade[v]!;
+    attributes[v * 6 + 4] = mesh.occlusion[v]!;
+    attributes[v * 6 + 5] = mesh.curvature[v]!;
+  }
+  const lock = new Uint8Array(count);
+  for (let axis = 0; axis < 3; axis++) {
+    let low = 0;
+    let high = 0;
+    for (let v = 1; v < count; v++) {
+      if (mesh.position[v * 3 + axis]! < mesh.position[low * 3 + axis]!) low = v;
+      if (mesh.position[v * 3 + axis]! > mesh.position[high * 3 + axis]!) high = v;
+    }
+    lock[low] = lock[high] = 1;
+  }
+  lockTips(mesh, lock);
+  const [simplified] = MeshoptSimplifier.simplifyWithAttributes(
+    Uint32Array.from(mesh.indices),
+    mesh.position,
+    3,
+    attributes,
+    6,
+    LOD_ATTRIBUTE_WEIGHTS,
+    lock,
+    0,
+    error,
+    ['ErrorAbsolute', 'LockBorder'],
+  );
+  const remap = new Int32Array(count).fill(-1);
+  for (let i = 0; i < simplified.length; i++) remap[simplified[i]!] = 0;
+  let kept = 0;
+  for (let v = 0; v < count; v++) if (remap[v] === 0) remap[v] = kept++;
+  const out = {} as SmoothMeshData;
+  for (const [name, size] of [
+    ['position', 3],
+    ['normal', 3],
+    ['vpos', 3],
+    ['pindex', 1],
+    ['pshade', 1],
+    ['occlusion', 1],
+    ['curvature', 1],
+  ] as const) {
+    const source = mesh[name];
+    const data = new Float32Array(kept * size);
+    for (let v = 0; v < count; v++) {
+      const to = remap[v]!;
+      if (to < 0) continue;
+      for (let c = 0; c < size; c++) data[to * size + c] = source[v * size + c]!;
+    }
+    out[name] = data;
+  }
+  const indices = kept > 65535 ? new Uint32Array(simplified.length) : new Uint16Array(simplified.length);
+  for (let i = 0; i < indices.length; i++) indices[i] = remap[simplified[i]!]!;
+  out.indices = indices;
+  return out;
+}
+
+/** Radians; a cube corner has pi / 2, a smooth or flat surface about 0. */
+const LOD_TIP_DEFECT = 1.5;
+
+function lockTips(mesh: SmoothMeshData, lock: Uint8Array): void {
+  const count = mesh.pindex.length;
+  const p = mesh.position;
+  // Seams store one position several times; the defect belongs to the position, so sum over all its copies.
+  const bits = new Uint32Array(p.buffer, p.byteOffset, p.length);
+  const ids = new Map<string, number>();
+  const id = new Int32Array(count);
+  for (let v = 0; v < count; v++) {
+    const key = `${bits[v * 3]},${bits[v * 3 + 1]},${bits[v * 3 + 2]}`;
+    let group = ids.get(key);
+    if (group === undefined) ids.set(key, (group = ids.size));
+    id[v] = group;
+  }
+  const angle = new Float64Array(ids.size);
+  const index = mesh.indices;
+  for (let t = 0; t < index.length; t += 3)
+    for (let c = 0; c < 3; c++) {
+      const a = index[t + c]! * 3;
+      const b = index[t + ((c + 1) % 3)]! * 3;
+      const d = index[t + ((c + 2) % 3)]! * 3;
+      const ux = p[b]! - p[a]!,
+        uy = p[b + 1]! - p[a + 1]!,
+        uz = p[b + 2]! - p[a + 2]!;
+      const wx = p[d]! - p[a]!,
+        wy = p[d + 1]! - p[a + 1]!,
+        wz = p[d + 2]! - p[a + 2]!;
+      const length = Math.hypot(ux, uy, uz) * Math.hypot(wx, wy, wz);
+      if (length > 0) angle[id[a / 3]!] += Math.acos(Math.max(-1, Math.min(1, (ux * wx + uy * wy + uz * wz) / length)));
+    }
+  for (let v = 0; v < count; v++) if (Math.abs(2 * Math.PI - angle[id[v]!]!) >= LOD_TIP_DEFECT) lock[v] = 1;
+}
+
+/** World units of LOD error for these options (lodError is in frame pixels). */
+export function smoothLodError(options: SmoothVoxelOptions): number {
+  return options.lodError * VOXEL_TO_WORLD;
+}
+
+/**
+ * The finished section mesh: lattice surface, exact weld, then the level of detail (when the simplifier is loaded;
+ * every production path awaits smoothSimplifierReady first, see voxelSmoothWorker.ts and voxelSmoothGeometry.ts).
+ */
+export function buildSmoothSectionMesh(section: VoxelSection, options: SmoothVoxelOptions): SmoothMeshData {
+  const welded = weldSmoothMesh(buildSmoothSection(section, options));
+  const error = smoothLodError(smoothVoxelOptions(options));
+  if (!(error > 0)) return welded;
+  if (!simplifierReady) throw new Error('smooth voxel LOD: simplifier not loaded (await smoothSimplifierReady)');
+  return simplifySmoothMesh(welded, error);
+}
+
 /** Validate before allocating: malformed review parameters must not silently select another geometry variant. */
 export function smoothVoxelOptions(options: Partial<SmoothVoxelOptions> = {}): Readonly<SmoothVoxelOptions> {
   const result = { ...DEFAULT_SMOOTH_VOXEL, ...options };
@@ -127,6 +290,7 @@ export function smoothVoxelOptions(options: Partial<SmoothVoxelOptions> = {}): R
     'shadeRadius',
     'shadeThreshold',
     'shadeRamp',
+    'lodError',
   ] as const) {
     if (!Number.isFinite(result[name]) || result[name] < 0) throw new RangeError(`Invalid smooth voxel ${name}`);
   }
@@ -144,6 +308,7 @@ export function smoothVoxelOptions(options: Partial<SmoothVoxelOptions> = {}): R
     result.bandIn >= 0.5 ||
     result.bandOut > 1 ||
     result.aoLength > 256 ||
+    result.lodError > 2 ||
     !Number.isInteger(result.shadeRamp) ||
     result.shadeRamp < 1 ||
     result.shadeRamp > 256 ||

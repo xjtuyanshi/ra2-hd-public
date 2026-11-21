@@ -73,7 +73,8 @@ describe('voxel silhouette geometry', () => {
 
   it('is far coarser than the smooth mesh it stands for, and lies on the same part', () => {
     const model = syntheticModel([syntheticSection(8, true)]);
-    const options = smoothVoxelOptions({ aoRays: 0 });
+    // The full lattice (no level of detail): the silhouette must be coarser than the densest smooth mesh.
+    const options = smoothVoxelOptions({ aoRays: 0, lodError: 0 });
     ensureSmoothVoxelGeometry(model, options);
     const smooth = smoothVoxelPartGeometries(model, options)![0]!;
     const outline = silhouetteGeometry(smooth);

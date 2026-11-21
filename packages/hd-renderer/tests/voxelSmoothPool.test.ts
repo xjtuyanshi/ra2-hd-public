@@ -1,10 +1,15 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Mesh } from 'three/webgpu';
 import { AtmosphereNodes } from '../src/atmosphere';
 import type { HdRenderer } from '../src/HdRenderer';
 import { VoxelUnits } from '../src/live/voxelUnits';
 import type { Ra2Cache } from '../src/ra2/cache';
-import { buildSmoothSection, smoothVoxelOptions, weldSmoothMesh } from '../src/ra2/voxelSmooth';
+import {
+  buildSmoothSection,
+  buildSmoothSectionMesh,
+  smoothSimplifierReady,
+  smoothVoxelOptions,
+} from '../src/ra2/voxelSmooth';
 import {
   buildSmoothVoxelGeometry,
   hasSmoothVoxelGeometry,
@@ -24,6 +29,8 @@ import type { HdWorld } from '../src/ra2/world';
 import { syntheticModel, syntheticSection } from './fixtures/syntheticVoxels';
 
 const OPTIONS = smoothVoxelOptions({ aoRays: 0, supersample: 2 });
+
+beforeAll(() => smoothSimplifierReady);
 
 /** A Worker stand-in that answers with the Worker module's own handler, when the test lets it. */
 class FakeWorker implements SmoothWorkerLike {
@@ -80,7 +87,7 @@ describe('smooth voxel Worker', () => {
       const section = syntheticSection(4);
       const options = smoothVoxelOptions({ ...OPTIONS, shape });
       const { reply, transfer } = answerSmoothSection({ id: 7, section, options });
-      expect(reply).toEqual({ id: 7, mesh: weldSmoothMesh(buildSmoothSection(section, options)) });
+      expect(reply).toEqual({ id: 7, mesh: buildSmoothSectionMesh(section, options) });
       const mesh = (reply as { mesh: ReturnType<typeof buildSmoothSection> }).mesh;
       expect(transfer).toEqual(smoothMeshBuffers(mesh));
       expect(new Set(transfer).size).toBe(transfer.length);
@@ -176,7 +183,7 @@ describe('smooth voxel pool', () => {
     workers[1]!.answer();
     const meshes = await Promise.all(built);
     for (const [index, section] of sections.entries())
-      expect(meshes[index]).toEqual(weldSmoothMesh(buildSmoothSection(section, OPTIONS)));
+      expect(meshes[index]).toEqual(buildSmoothSectionMesh(section, OPTIONS));
     expect(pool.pending).toBe(0);
     pool.dispose();
   });
@@ -190,7 +197,7 @@ describe('smooth voxel pool', () => {
     expect(workers[0]!.terminated).toBe(true);
     expect(workers).toHaveLength(2);
     workers[1]!.answer();
-    await expect(second).resolves.toEqual(weldSmoothMesh(buildSmoothSection(syntheticSection(3), OPTIONS)));
+    await expect(second).resolves.toEqual(buildSmoothSectionMesh(syntheticSection(3), OPTIONS));
     pool.dispose();
   });
 

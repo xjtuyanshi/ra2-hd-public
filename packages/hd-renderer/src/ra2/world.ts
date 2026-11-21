@@ -27,7 +27,7 @@ import {
   type VoxelShape,
 } from './voxels';
 import { loadVoxelLighting } from './vpl';
-import { smoothVoxelOptions, type SmoothVoxelOptions } from './voxelSmooth';
+import { smoothSimplifierReady, smoothVoxelOptions, type SmoothVoxelOptions } from './voxelSmooth';
 import { projectionSmoothVoxelOptions } from './voxelProjectionMath';
 import { buildSmoothVoxelGeometry } from './voxelSmoothGeometry';
 import { projectionParts, voxelProjectionLibrary, type VoxelProjectionLibrary } from './voxelProjection';
@@ -123,6 +123,8 @@ export async function loadRa2World(
   const nodes = options.nodes ?? new AtmosphereNodes();
   const voxelLook = options.voxelLook ?? 'engine';
   const smoothVoxel = smoothVoxelOptions(options.smoothVoxel);
+  // In-place smooth meshes (no Worker, or a Worker failure) are built synchronously and need the LOD simplifier.
+  if (voxelLook === 'remaster') await smoothSimplifierReady;
   const projections = options.voxelProjection ? voxelProjectionLibrary(options.voxelProjection, nodes) : undefined;
   if (options.voxelShape) setVoxelShapeFor(nodes, options.voxelShape);
   else voxelShapeFor(nodes);

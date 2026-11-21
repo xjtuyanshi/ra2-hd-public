@@ -220,6 +220,17 @@ vertex and re-index, which changes no triangle, order or interpolated value. In 
 about 3 ms (main pass, depth capture and water mirror all draw these meshes). The persistent mesh cache version was
 raised so unwelded meshes are not reused.
 
+**Smooth voxel meshes have a level of detail (`ra2/voxelSmooth.ts` `simplifySmoothMesh`, option `lodError`).** After
+the weld, meshoptimizer's attribute-aware quadric simplifier collapses edges while the surface moves at most
+`lodError` frame pixels (default 0.125 = 0.25 device pixels: the canvas fit never shows a frame pixel larger than two
+device pixels and the HD view does not zoom in). Kept vertices are original vertices with all their attributes;
+palette seams, the six extreme vertices of every section (so the bounding box, the native card's bottom and its depth
+push are bit-identical) and spike tips (angle defect at least 1.5 rad: the quadric error underestimates how far a thin
+antenna or barrel shortens) are locked. A silhouette probe over every vehicle with a page set (32 headings x 4 tilts,
+4x4 sub-pixels of the 2x device grid) found no silhouette change beyond one device pixel. The frozen 400-unit frame
+draws 3.5 instead of 13.3 million projected-mesh triangles. `vsmooth=lodError:0` keeps every lattice triangle. Mesh
+cache version 4.
+
 **Units off the shown view cost nothing (`live/liveView.ts` `OFF_VIEW_MARGIN_PX`).** While the view is shown, a voxel
 unit whose anchor lies outside the views the frame interpolates between, widened by 360 engine pixels (shadows,
 reflections and lights of units just outside stay in the picture), is hidden with its whole subtree and its matrices

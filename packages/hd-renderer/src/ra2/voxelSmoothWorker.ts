@@ -4,10 +4,15 @@
  * it never has to run on the thread that presents frames. See voxelSmoothPool.ts for the owner of these Workers.
  */
 import type { VoxelSection } from '../../../ra2-assets/src/manifest';
-import { buildSmoothSection, weldSmoothMesh, type SmoothMeshData, type SmoothVoxelOptions } from './voxelSmooth';
+import {
+  buildSmoothSectionMesh,
+  smoothSimplifierReady,
+  type SmoothMeshData,
+  type SmoothVoxelOptions,
+} from './voxelSmooth';
 
 /** Bump when the mesh algorithm or its input interpretation changes; old meshes are never shown across versions. */
-const MESH_CACHE_VERSION = 3;
+const MESH_CACHE_VERSION = 4;
 /** Persistent meshes are an optional acceleration, bounded independently of the browser's storage quota. */
 const MESH_CACHE_BYTES = 128 * 1024 * 1024;
 
@@ -156,7 +161,7 @@ export function answerSmoothSection(request: SmoothSectionRequest): {
   transfer: ArrayBuffer[];
 } {
   try {
-    const mesh = weldSmoothMesh(buildSmoothSection(request.section, request.options));
+    const mesh = buildSmoothSectionMesh(request.section, request.options);
     return { reply: { id: request.id, mesh }, transfer: smoothMeshBuffers(mesh) };
   } catch (error) {
     return { reply: { id: request.id, error: error instanceof Error ? error.message : String(error) }, transfer: [] };
@@ -172,6 +177,8 @@ export async function answerSmoothSectionCached(
   cache: SmoothSectionCache = persistentMeshes,
 ): Promise<ReturnType<typeof answerSmoothSection>> {
   let key: string | undefined;
+  // The level of detail needs the simplifier's WebAssembly; a failure to load it surfaces as this request's error.
+  await smoothSimplifierReady.catch(() => undefined);
   try {
     const input = new TextEncoder().encode(JSON.stringify([MESH_CACHE_VERSION, request.section, request.options]));
     const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', input));

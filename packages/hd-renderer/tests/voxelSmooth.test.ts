@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { Mesh } from 'three/webgpu';
 import { lookupNormal, normalTableFor } from '../../ra2-formats/src/vxl/vxlNormals';
 import type { VoxelSection } from '../../ra2-assets/src/manifest';
@@ -9,6 +9,11 @@ import {
   smoothVoxelOptions,
   type SmoothMeshData,
   weldSmoothMesh,
+  simplifySmoothMesh,
+  smoothLodError,
+  smoothSimplifierReady,
+  buildSmoothSectionMesh,
+  DEFAULT_SMOOTH_VOXEL,
 } from '../src/ra2/voxelSmooth';
 import { buildSmoothPartGeometry, buildSmoothVoxelGeometry } from '../src/ra2/voxelSmoothGeometry';
 import { VOXEL_TO_WORLD, instantiateVoxel } from '../src/ra2/voxels';
@@ -19,6 +24,8 @@ import type { HdWorld } from '../src/ra2/world';
 import type { Ra2Cache } from '../src/ra2/cache';
 import { syntheticModel, syntheticSection } from './fixtures/syntheticVoxels';
 import { auditSmoothMesh, projectedMeshArea } from './fixtures/smoothMeshAudit';
+
+beforeAll(() => smoothSimplifierReady);
 
 /** A box with outward artist normals and identity bounds, independent of proprietary voxel art. */
 function box(
@@ -409,17 +416,19 @@ it('shares equal options across houses and worlds, keeps depth/shadow twins, and
     variant[0]!.geometry.dispose();
   }
   const merged = buildSmoothPartGeometry(
-    // Enough sections for more than 65535 vertices at the default density.
+    // Enough sections for more than 65535 vertices at the default density without level of detail.
     Array.from({ length: 256 }, () => section),
-    smoothVoxelOptions(options),
+    smoothVoxelOptions({ ...options, lodError: 0 }),
   );
+  const single = buildSmoothPartGeometry([section], smoothVoxelOptions({ ...options, lodError: 0 }));
   expect(merged.getIndex()!.array).toBeInstanceOf(Uint32Array);
   expect(merged.boundingSphere!.radius).toBeGreaterThan(0);
   expect(merged.getAttribute('pshade').itemSize).toBe(1);
   expect(merged.getAttribute('pshade').count).toBe(merged.getAttribute('pindex').count);
-  expect(merged.getAttribute('pshade').array.slice(0, first[0]!.geometry.getAttribute('pshade').count)).toEqual(
-    first[0]!.geometry.getAttribute('pshade').array,
+  expect(merged.getAttribute('pshade').array.slice(0, single.getAttribute('pshade').count)).toEqual(
+    single.getAttribute('pshade').array,
   );
+  single.dispose();
   first[0]!.geometry.dispose();
   changed[0]!.geometry.dispose();
   merged.dispose();
@@ -493,3 +502,143 @@ it.each(['occupancy', 'imls'] as const)(
     expect(weldSmoothMesh(welded)).toEqual(welded);
   },
 );
+
+/** Distance from point p to triangle abc (Ericson, Real-Time Collision Detection 5.1.5). */
+function pointTriangleDistance(p: number[], a: number[], b: number[], c: number[]): number {
+  const sub = (u: number[], v: number[]) => [u[0]! - v[0]!, u[1]! - v[1]!, u[2]! - v[2]!];
+  const dot = (u: number[], v: number[]) => u[0]! * v[0]! + u[1]! * v[1]! + u[2]! * v[2]!;
+  const at = (s: number, t: number) => [0, 1, 2].map((i) => a[i]! + s * ab[i]! + t * ac[i]!);
+  const ab = sub(b, a),
+    ac = sub(c, a),
+    ap = sub(p, a);
+  const d1 = dot(ab, ap),
+    d2 = dot(ac, ap);
+  let q: number[];
+  if (d1 <= 0 && d2 <= 0) q = a;
+  else {
+    const bp = sub(p, b),
+      d3 = dot(ab, bp),
+      d4 = dot(ac, bp);
+    const cp = sub(p, c),
+      d5 = dot(ab, cp),
+      d6 = dot(ac, cp);
+    const vc = d1 * d4 - d3 * d2,
+      vb = d5 * d2 - d1 * d6,
+      va = d3 * d6 - d5 * d4;
+    if (d3 >= 0 && d4 <= d3) q = b;
+    else if (d6 >= 0 && d5 <= d6) q = c;
+    else if (vc <= 0 && d1 >= 0 && d3 <= 0) q = at(d1 / (d1 - d3), 0);
+    else if (vb <= 0 && d2 >= 0 && d6 <= 0) q = at(0, d2 / (d2 - d6));
+    else if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
+      const w = (d4 - d3) / (d4 - d3 + (d5 - d6));
+      q = [0, 1, 2].map((i) => b[i]! + w * (c[i]! - b[i]!));
+    } else {
+      const denom = 1 / (va + vb + vc);
+      q = at(vb * denom, vc * denom);
+    }
+  }
+  return Math.hypot(...sub(p, q));
+}
+
+describe('smooth voxel level of detail', () => {
+  const vertex = (m: { position: Float32Array }, v: number) => [0, 1, 2].map((c) => m.position[v * 3 + c]!);
+  const bounds = (m: { position: Float32Array }) => {
+    const out = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+    for (let v = 0; v < m.position.length / 3; v++)
+      for (let c = 0; c < 3; c++) {
+        out[c] = Math.min(out[c]!, m.position[v * 3 + c]!);
+        out[c + 3] = Math.max(out[c + 3]!, m.position[v * 3 + c]!);
+      }
+    return out;
+  };
+
+  it('defaults to 0.25 device pixels at the largest view scale (two device pixels per frame pixel)', () => {
+    expect(DEFAULT_SMOOTH_VOXEL.lodError * 2).toBe(0.25);
+    expect(smoothLodError(DEFAULT_SMOOTH_VOXEL)).toBeCloseTo(0.125 / (60 / Math.SQRT2), 12);
+    expect(() => smoothVoxelOptions({ lodError: -1 })).toThrow(RangeError);
+    expect(() => smoothVoxelOptions({ lodError: 3 })).toThrow(RangeError);
+  });
+
+  it.each(['occupancy', 'imls'] as const)(
+    'keeps original %s vertices, the bounding box and the surface within the bound, with fewer triangles',
+    (shape) => {
+      const options = smoothVoxelOptions({ shape, aoRays: 4 });
+      const welded = weldSmoothMesh(buildSmoothSection(syntheticSection(6, true), options));
+      // A coarse bound so the synthetic cube really simplifies (its faces are flat), checked with exact distances.
+      const error = 4 * smoothLodError(options);
+      const lod = simplifySmoothMesh(welded, error);
+      expect(lod.indices.length).toBeLessThan(welded.indices.length / 2);
+      expect(bounds(lod)).toEqual(bounds(welded));
+      // Every kept vertex is an original vertex with all its attribute values, in the original order.
+      const sizes = { position: 3, normal: 3, vpos: 3, pindex: 1, pshade: 1, occlusion: 1, curvature: 1 } as const;
+      const key = (m: typeof welded, v: number) =>
+        (Object.entries(sizes) as [keyof typeof sizes, number][])
+          .map(([name, size]) => Array.from(m[name].subarray(v * size, v * size + size)).join(','))
+          .join('|');
+      const original = new Map<string, number>();
+      for (let v = 0; v < welded.pindex.length; v++) original.set(key(welded, v), v);
+      let last = -1;
+      for (let v = 0; v < lod.pindex.length; v++) {
+        const from = original.get(key(lod, v));
+        expect(from).toBeDefined();
+        expect(from!).toBeGreaterThan(last);
+        last = from!;
+      }
+      // Every original vertex lies within the bound of the simplified surface (one-sided Hausdorff over vertices;
+      // the kept vertices lie on the original surface by construction). The quadric error is an estimate: allow 1.5x.
+      for (let v = 0; v < welded.pindex.length; v++) {
+        const p = vertex(welded, v);
+        let best = Infinity;
+        for (let t = 0; t < lod.indices.length && best > error; t += 3)
+          best = Math.min(
+            best,
+            pointTriangleDistance(
+              p,
+              vertex(lod, lod.indices[t]!),
+              vertex(lod, lod.indices[t + 1]!),
+              vertex(lod, lod.indices[t + 2]!),
+            ),
+          );
+        expect(best).toBeLessThanOrEqual(error * 1.5);
+      }
+      // Deterministic, and a zero bound changes nothing.
+      expect(simplifySmoothMesh(welded, error)).toEqual(lod);
+      expect(simplifySmoothMesh(welded, 0)).toBe(welded);
+    },
+  );
+
+  it('keeps thin spikes that are not extremes within the bound (angle-defect lock)', () => {
+    const section = box([6, 6, 2]);
+    const spikes = [...Uint8Array.from(atob(section.voxels), (c) => c.charCodeAt(0))];
+    for (let z = 2; z < 10; z++) spikes.push(1, 1, z, 7, 0);
+    for (let z = 2; z < 7; z++) spikes.push(4, 4, z, 7, 0);
+    const tall = {
+      ...section,
+      size: [6, 6, 10] as [number, number, number],
+      voxels: btoa(String.fromCharCode(...spikes)),
+    };
+    const options = smoothVoxelOptions({ aoRays: 0 });
+    const welded = weldSmoothMesh(buildSmoothSection(tall, options));
+    const lod = buildSmoothSectionMesh(tall, options);
+    const error = smoothLodError(options);
+    expect(lod.indices.length).toBeLessThan(welded.indices.length);
+    expect(bounds(lod)).toEqual(bounds(welded));
+    let worst = 0;
+    for (let v = 0; v < welded.pindex.length; v++) {
+      const p = vertex(welded, v);
+      let best = Infinity;
+      for (let t = 0; t < lod.indices.length && best > error; t += 3)
+        best = Math.min(
+          best,
+          pointTriangleDistance(
+            p,
+            vertex(lod, lod.indices[t]!),
+            vertex(lod, lod.indices[t + 1]!),
+            vertex(lod, lod.indices[t + 2]!),
+          ),
+        );
+      worst = Math.max(worst, best);
+    }
+    expect(worst).toBeLessThanOrEqual(error * 1.5);
+  });
+});

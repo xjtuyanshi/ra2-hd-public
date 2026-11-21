@@ -69,6 +69,9 @@ importers:
 
   packages/hd-renderer:
     dependencies:
+      meshoptimizer:
+        specifier: 1.1.1
+        version: 1.1.1
       three:
         specifier: 0.186.1
         version: 0.186.1
