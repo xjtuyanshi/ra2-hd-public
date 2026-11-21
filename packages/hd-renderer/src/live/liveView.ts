@@ -72,6 +72,7 @@ import {
   harvesterRefineryBonus,
   attachedLayerDepth,
   buildingDepthProfile,
+  terrainObjectDepth,
   type NativeSpriteDepth,
 } from '../ra2/nativeDepth';
 import type { WeatherFoundation } from '../weatherGroundMask';
@@ -3823,10 +3824,13 @@ export class LiveView {
   ): void {
     const id = object.disguise?.type;
     if (!id) return;
+    const mapEntry = this.cache.manifest.sprites[`tree:${id}`];
     const libraryId = this.library?.library.terrains?.[id]?.sprite;
     const libraryEntry = libraryId ? this.library?.library.sprites[libraryId] : undefined;
-    // Older libraries can use the same HD terrain sprite already loaded by the map cache.
-    const entry = libraryEntry ?? this.cache.manifest.sprites[`tree:${id}`];
+    // Prefer the map cache's own HD sprite when placed on this map so adjacent trees share one exact atlas;
+    // unplaced terrain types use the theater library's terrains table.
+    const fromLibrary = !mapEntry?.frames[0] && !!libraryEntry;
+    const entry = mapEntry?.frames[0] ? mapEntry : libraryEntry;
     if (!entry?.frames[0]) {
       this.incompletePictures++;
       if (!this.warnedTypes.has(`tree:${id}`)) {
@@ -3836,9 +3840,9 @@ export class LiveView {
       return;
     }
     const anchor = leptonAnchor(pose.x, pose.y, pose.z, 0, 0, this.spritePool.anchor());
-    const palette = libraryEntry ? this.libraryPalette(entry.palette) : entry.palette;
+    const palette = fromLibrary ? this.libraryPalette(entry.palette) : entry.palette;
     const submit = (instance: ObjectSprite) => {
-      if (libraryEntry) this.queue(batch, instance);
+      if (fromLibrary) this.queue(batch, instance);
       else {
         let list = batch.get('map');
         if (!list) batch.set('map', (list = []));
@@ -3846,7 +3850,7 @@ export class LiveView {
       }
     };
     const shadow = entry.shadows?.[0];
-    if (shadow) {
+    if (shadow && shadow.rect[2] > 0) {
       const card = this.spritePool.take(anchor, shadow, palette, 0, true, true);
       card.terrainShadow = true;
       submit(card);
@@ -3857,6 +3861,7 @@ export class LiveView {
     card.houseConverter = false;
     card.lighting = entry.palette === 'unit' ? 'none' : 'full';
     card.windSway = isLivingTree({ kind: 'tree', type: id });
+    if (this.world && this.groundCard(object)) card.nativeDepth = terrainObjectDepth(frame);
     submit(card);
     visual.root.position.copy(anchor);
   }
@@ -3947,7 +3952,7 @@ export class LiveView {
   private visualFor(object: LiveObject, colorIndex: number, frame: number): Visual {
     const paletteKey = this.housePaletteKeys.get(colorIndex) ?? '';
     const disguise = object.disguise;
-    if (disguise) {
+    if (disguise && !this.cache.manifest.sprites[`tree:${disguise.type}`]?.frames[0]) {
       const sprite = this.library?.library.terrains?.[disguise.type]?.sprite;
       const entry = sprite && this.library?.library.sprites[sprite];
       if (entry) {

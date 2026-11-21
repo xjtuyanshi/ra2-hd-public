@@ -166,6 +166,76 @@ describe('live engine-selected draw images', () => {
     expect(cards[1]!.anchor.toArray()).toEqual(cards[0]!.anchor.toArray());
     expect(h.state.voxelUnits.build).not.toHaveBeenCalled();
   });
+
+  it('prefers placed map-cache tree art and uses theater library terrains with terrain native depth for unplaced trees', () => {
+    const h = visualView();
+    const mapFrame: SpriteFrame = { rect: [0, 0, 40, 80], offset: [-20, -76] };
+    const libFrame: SpriteFrame = { rect: [10, 10, 40, 80], offset: [-20, -76], page: 7 };
+    const libShadow: SpriteFrame = { rect: [60, 10, 70, 34], offset: [2, -32], page: 7 };
+    h.state.cache.manifest.sprites['tree:TREE04'] = {
+      palette: 'iso',
+      remap: false,
+      canvas: [160, 160],
+      frames: [mapFrame],
+    };
+    h.state.library.library.terrains = {
+      TREE02: { sprite: 'tree:TREE02' },
+      TREE04: { sprite: 'tree:TREE04' },
+    };
+    h.state.library.library.sprites['tree:TREE02'] = {
+      palette: 'iso',
+      remap: false,
+      canvas: [160, 160],
+      frames: [libFrame],
+      shadows: [libShadow],
+    };
+    h.state.library.library.sprites['tree:TREE04'] = {
+      palette: 'iso',
+      remap: false,
+      canvas: [160, 160],
+      frames: [libFrame],
+    };
+    Object.assign(h.state.library, {
+      page: vi.fn((page: number) => (page === 7 ? { width: 512, height: 512 } : null)),
+      hasHdPage: vi.fn(() => true),
+      hdPage: vi.fn(() => ({ width: 1024, height: 1024 })),
+    });
+    Object.assign(h.view, {
+      world: { terrain: { heightAt: () => 0, surfaceHeightAt: () => 0 } },
+    });
+
+    // Placed on map: keeps the map's own atlas entry without queuing library terrain page 7.
+    h.object.disguise = { kind: 'terrain', type: 'TREE04', active: true };
+    const onMap = h.view.visualFor(h.object, 0, 10);
+    expect(h.state.aheadPages.size).toBe(0);
+    const mapBatch = new Map<string | number, unknown[]>();
+    h.view.terrainDisguiseSprites(h.object, h.object, onMap, mapBatch as Map<string, unknown[]>);
+    expect(mapBatch.get('map')).toEqual([
+      expect.objectContaining({
+        frame: mapFrame,
+        palette: 'iso',
+        nativeDepth: { mode: 'card', bottom: 3, bonus: 12, writer: true },
+      }),
+    ]);
+
+    // Unplaced default disguise (TREE02): warms and draws from library page 7 with lib:iso and terrain native depth.
+    h.object.disguise = { kind: 'terrain', type: 'TREE02', active: true };
+    const unplaced = h.view.visualFor(h.object, 0, 11);
+    expect([...h.state.aheadPages]).toEqual([7]);
+    const libBatch = new Map<string | number, unknown[]>();
+    h.view.terrainDisguiseSprites(h.object, h.object, unplaced, libBatch as Map<string, unknown[]>);
+    expect(libBatch.get(7)).toEqual([
+      expect.objectContaining({ frame: libShadow, palette: 'lib:iso', shadow: true, flat: true, terrainShadow: true }),
+      expect.objectContaining({
+        frame: libFrame,
+        palette: 'lib:iso',
+        shadow: false,
+        lighting: 'full',
+        windSway: true,
+        nativeDepth: { mode: 'card', bottom: 3, bonus: 12, writer: true },
+      }),
+    ]);
+  });
   it.each(['V3ROCKET', 'DMISL', 'CMISL'])(
     'house-remaps voxel aircraft %s even when its art records Remapable=no',
     (type) => {
