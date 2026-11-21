@@ -53,6 +53,7 @@ interface BindingBackend {
       depth?: boolean;
       textureNode?: { value: Texture; getDepthNode(): { value: Texture } };
     }[];
+    fragmentShader: string;
     getBindings(): {
       // r186's SampledTexture extends Sampler: a texture binding carries isSampler too.
       bindings: { isSampledTexture?: boolean; isSampler?: boolean; texture?: Texture; visibility: number }[];
@@ -98,6 +99,40 @@ function fragmentBindings(geometry: Mesh['geometry'], material: Material): { tex
     textures: [...textures.filter((texture) => !placeholders.has(texture)), ...own],
     samplers: bindings.filter((binding) => binding.isSampler && !binding.isSampledTexture).length,
   };
+}
+
+/** The generated WGSL of the fragment stage of `material` (same builder setup as fragmentBindings). */
+function fragmentCode(geometry: Mesh['geometry'], material: Material): string {
+  const renderer = new WebGPURenderer({ canvas: { width: 1, height: 1 } as HTMLCanvasElement });
+  renderer.hasFeature = () => false;
+  renderer.hasCompatibility = () => false;
+  const builder = (renderer.backend as unknown as BindingBackend).createNodeBuilder(
+    new Mesh(geometry, material),
+    renderer,
+  );
+  builder.camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 400);
+  builder.scene = new Scene();
+  builder.lightsNode = lights([new DirectionalLight(), new HemisphereLight()]);
+  builder.build();
+  return builder.fragmentShader;
+}
+
+/**
+ * Texture samples of `code` by whether an enclosing `if` tests a screen-space derivative (the quad-uniform gates of
+ * terrain.ts quadShare) or not.
+ */
+function samplesByGate(code: string): { gated: number; open: number } {
+  const stack: boolean[] = [];
+  let gated = 0,
+    open = 0;
+  for (const line of code.split('\n')) {
+    if (/\btextureSample\w*\s*\(/.test(line)) stack.some(Boolean) ? gated++ : open++;
+    for (const ch of line) {
+      if (ch === '{') stack.push(/\bif\s*\(.*dpdx/.test(line));
+      else if (ch === '}') stack.pop();
+    }
+  }
+  return { gated, open };
 }
 
 const isGradeMap = (texture: Texture) => texture.name.startsWith('CloudToneMap.');
@@ -295,6 +330,19 @@ describe('terrain material texture budget', () => {
       expect(contact.itemSize).toBe(3);
     },
   );
+
+  it('samples the clear water look (noise and mirror taps) only in quad-uniform branches, so dry land skips it', async () => {
+    // The owner's maps: clear water, whole-map art without a painted lake bed.
+    const { build, ground } = fullMap(1, 'clear', false, true);
+    const code = fragmentCode(build.mesh.geometry, ground);
+    const { gated, open } = samplesByGate(code);
+    if (process.env.DUMP_WGSL)
+      (await import('node:fs')).writeFileSync(process.env.DUMP_WGSL, `${code}\n// ${gated} ${open}\n`);
+    // The look's normal-map taps, its noise taps and the mirror taps are all inside the gate; the land's own taps
+    // (art, masks, shore field, light field, grade) stay outside.
+    expect(gated).toBeGreaterThanOrEqual(20);
+    expect(open).toBeGreaterThan(0);
+  });
 
   it("does not bind three's DFG lookup, which the art lighting model never reads", () => {
     const { build, ground, wall } = fullMap(1, 'enhanced');

@@ -42,11 +42,14 @@ import {
   attribute,
   clamp,
   color,
+  dFdx,
+  dFdy,
   diffuseColor,
   dot,
   float,
   floor,
   fract,
+  mat3,
   max,
   mix,
   normalView,
@@ -792,7 +795,13 @@ function wetGround(
   nodes: AtmosphereNodes,
 ): { albedo: ShaderNode; puddle: ShaderNode; roughness: ShaderNode } {
   const { night } = nodes;
-  const puddle = puddleNoise(positionWorld, float(1).sub(nodes.night)).mul(wetness).mul(paved);
+  // Exactly 0 on dry ground (wetness 0): the fractal noise is evaluated only where the ground is wet.
+  const puddle = onlyWhere(
+    wetness.greaterThan(0),
+    puddleNoise(positionWorld, float(1).sub(nodes.night)).mul(wetness).mul(paved),
+    float(0),
+    [wetness, paved],
+  );
   const darken = mix(
     float(1),
     mix(
@@ -1004,6 +1013,56 @@ function mappedArtGrade(
   })();
 }
 
+/**
+ * `share` (≥ 0) spread to every pixel of its 2x2 shading quad: positive wherever any pixel of the quad has a positive
+ * share. A branch on it is uniform per quad, so the texture taps inside keep the implicit derivatives (mip level) they
+ * had without the branch; a branch on the share itself left the quad's other pixels out at its edge and changed the
+ * filtered taps of the edge pixels (a one-pixel line along every waterline). Two steps reach the diagonal pixel.
+ */
+export function quadShare(share: ShaderNode): ShaderNode {
+  const spread = (v: ShaderNode): ShaderNode => v.add(abs(dFdx(v))).add(abs(dFdy(v)));
+  return spread(spread(share));
+}
+
+/**
+ * The water look's body and reflected light reach the ground only through its water share: the ground mixes the body in
+ * by `waterness` and the look's emission is scaled by it (and is exactly 0 where it is 0, see tonedReflection). Where
+ * `waterness` is 0 (all dry land, most of a typical view) both are skipped by one branch, uniform per 2x2 quad (quadShare): the noise taps, the
+ * mirror taps and the light field of the look. The result is the same as computing them and weighting them by zero.
+ * Both outputs come from one branch (packed as two columns of a matrix) so that no value the two share is first built
+ * inside a block the other cannot see; values the look shares with the land shading are put on the stack before it.
+ */
+export function dryLandSkipsWater<T extends { body: ShaderNode; emission: ShaderNode }>(
+  look: T,
+  waterness: ShaderNode,
+  shared: readonly ShaderNode[],
+): T {
+  const packed: ShaderNode = Fn(() => {
+    for (const node of shared) node.toStack();
+    const result = mat3(vec3(0), vec3(0), vec3(0)).toVar();
+    If(quadShare(waterness).greaterThan(0), () => {
+      result.assign(mat3(look.body, look.emission, vec3(0)));
+    });
+    return result;
+  })();
+  return { ...look, body: packed.element(0), emission: packed.element(1) };
+}
+
+/**
+ * A value needed only where `inside` is true (else exactly 0 is used in its place): texture taps whose results are
+ * weighted by a share that is exactly zero elsewhere are then not sampled there.
+ */
+function onlyWhere(inside: ShaderNode, value: ShaderNode, zero: ShaderNode, shared: readonly ShaderNode[]): ShaderNode {
+  return Fn(() => {
+    for (const node of shared) node.toStack();
+    const result = zero.toVar();
+    If(inside, () => {
+      result.assign(value);
+    });
+    return result;
+  })();
+}
+
 /** Only near-shore land pays for irregular wet-strip noise; water optics keep their original distance. */
 function lushShoreMask(distance: ShaderNode, nodes: AtmosphereNodes): ShaderNode {
   return Fn(() => {
@@ -1171,7 +1230,13 @@ function createMaterials(
   let albedo: ShaderNode = wet.albedo;
   let roughness: ShaderNode = wet.roughness;
   let gloss: ShaderNode = groundWetness.mul(mix(paved, float(1), nodes.night));
-  let sheen: ShaderNode = wetSheen(wet.albedo, localLight, water.skyHorizon, groundWetness, paved, wet.puddle, nodes);
+  // Every term of the sheen is scaled by the ground's wetness (directly or through the puddles): exactly 0 when dry.
+  let sheen: ShaderNode = onlyWhere(
+    quadShare(groundWetness).greaterThan(0),
+    wetSheen(wet.albedo, localLight, water.skyHorizon, groundWetness, paved, wet.puddle, nodes),
+    vec3(0),
+    [wet.albedo, wet.puddle, localLight, groundWetness, paved],
+  );
   let weatherLand: ShaderNode = float(1);
   let landMask: ShaderNode = float(1);
   let shoreWetMask: ShaderNode = float(0);
@@ -1397,24 +1462,41 @@ function createMaterials(
         // The spread class itself fades to a beach beyond about three cells; the gate only bounds it.
         shoreQuay = max(quay, smoothstep(0.7, 0.3, sandy).mul(smoothstep(4, 3, painted)));
       }
-      const look = waterLook(
-        {
-          position: positionWorld,
-          theater: cache.manifest.theater,
-          maskShore: painted,
+      const look = dryLandSkipsWater(
+        waterLook(
+          {
+            position: positionWorld,
+            theater: cache.manifest.theater,
+            maskShore: painted,
+            shore,
+            waterness,
+            art: art.rgb,
+            uniforms: { ...water, artTone: tone },
+            reflection,
+            calm,
+            quay: shoreQuay,
+            cliffNear: sheltered,
+            shoreTone: shoreLand ? shoreLand.b : undefined,
+            shoreMass: shoreLand ? shoreLand.a : undefined,
+            grade,
+          },
+          nodes,
+        ),
+        waterness,
+        [
+          painted,
           shore,
           waterness,
-          art: art.rgb,
-          uniforms: { ...water, artTone: tone },
-          reflection,
           calm,
-          quay: shoreQuay,
-          cliffNear: sheltered,
-          shoreTone: shoreLand ? shoreLand.b : undefined,
-          shoreMass: shoreLand ? shoreLand.a : undefined,
+          sheltered,
           grade,
-        },
-        nodes,
+          art,
+          tone,
+          nodes.alive.coverage,
+          localLight,
+          groundWetness,
+          paved,
+        ],
       );
       // The original paints a grey-blue wet band along every shore. Replace that band with the ground found a little
       // further inland (stepping against the distance field's gradient), then darken it as wet sand, so the shoreline
@@ -1427,17 +1509,20 @@ function createMaterials(
       // Step about 0.7 cells inland, measured in composite pixels (one cell spans roughly 42 engine pixels).
       const reach = vec2((0.7 * 42 * map.ref.scale) / map.ref.width, (0.35 * 42 * map.ref.scale) / map.ref.height);
       const inlandUv: ShaderNode = uv.sub(towardsWater.mul(reach).mul(smoothstep(-0.7, 0.0, shore)));
-      const inland: ShaderNode = srgbScale(texture(colourMap, inlandUv).rgb, grade);
+      // The band below is exactly 0 at or beyond 0.55 cells inland: the stepped taps are sampled only nearer the water.
+      const nearWater: ShaderNode = quadShare(max(shore.add(0.55), 0)).greaterThan(0);
+      // One branch for both stepped taps (they share the gradient taps and the stepped UV).
+      const inlandTaps: ShaderNode = onlyWhere(
+        nearWater,
+        vec4(texture(colourMap, inlandUv).rgb, texture(map.shore, inlandUv).r),
+        vec4(0),
+        [shore, uv],
+      );
+      const inland: ShaderNode = srgbScale(inlandTaps.rgb, grade);
       // An islet or rock narrower than the step has no inland: the tap crosses it into the water on the far side, and
       // copying that painted water over the whole rock drew it as a dark, almost invisible blot (SOV07TMD's lake rocks
       // at night). Only ground whose tap is still on land, a few tenths of a cell from the water, is replaced.
-      const inlandOnLand: ShaderNode = smoothstep(
-        -0.15,
-        -0.4,
-        texture(map.shore, inlandUv)
-          .r.mul(SHORE_MAX - SHORE_MIN)
-          .add(SHORE_MIN),
-      );
+      const inlandOnLand: ShaderNode = smoothstep(-0.15, -0.4, inlandTaps.a.mul(SHORE_MAX - SHORE_MIN).add(SHORE_MIN));
       // On maps staged as dusk or night (water.artTone) the water and its shore stay as the map paints them: the
       // look's daylight body read as glowing blue where the original is near-black, and its shallows, foam and wet
       // band traced the cell-stepped edge of the water mask under cliffs as a cyan sawtooth. Only the look's
