@@ -218,6 +218,40 @@ development HD sessions unless `native-mark-smooth=0`; the console handle `__nat
 the nearest output for A/B checks, and the canvas `data-mark-smooth="1"` reports it. A device failure in the flag pass
 switches it off for the session. Only native 16-bit pictures use it; indexed and RGBA pictures keep nearest output.
 
+## Command overlays from the draw journal (`hd-cmd=1`, native route, development)
+
+The drag band and the building placement grid are redrawn by the HD page at device density from the game's own leaf
+draw calls, and the game's pixels for them are removed. Nothing is inferred from game state: the arguments the engine
+passed to its primitives are the state.
+
+- **Gates** (`src/games/yr/tacticalPassthrough.ts`, categories `dragBand` 8 and `placement` 16, not part of
+  `RENDER_PASSTHROUGH_ALL`): `call` sites `0x6D46BD` (`0x6DA180`, drag band) and `0x6D4651` / `0x6D46D8` (`0x6D5030`,
+  placement, two passes) run the original inside a journal *scope* (high half of the depth word). Only primitives that
+  carry a `record` spec react: DSurface `+0x54` DrawRectEx (`0x7BADC0`) and `CC_Draw_Shape` (`0x4AED70`) filtered to the
+  PLACE.SHP pointer global `0x8A03FC`. They append a 128-byte record (ecx, edx, stack arguments, the pointed-to clip
+  and rectangle / position and bounds blocks, copied because they live on the caller's stack) instead of drawing.
+  The building ghost drawn inside `0x6D5030` and every other primitive stay native. With the record switch off, the
+  shape filter unmatched or outside a scope the primitives draw as before. Journal memory (36 KiB, 287 records) is
+  reserved only when the host asks (`installYrTacticalPassthrough(..., { journal: true })`; the native host does).
+- **Frame coherence**: the passthrough redraw stub rewinds the journal at the start of every `GScreenClass::Render`
+  and advances a stamp. The native mirror is taken at the logic hook between renders, so the mirrored journal is the
+  complete last frame, the same frame as the last picture. The journal range is added to the mirror
+  (`additionalRanges`) and re-attached whenever the core rebuilds its policy (`attachPassthrough`).
+- **Reader** (`src/games/yr/commandOverlayReader.ts`): validates header, pointer, record kinds; any inconsistency is
+  `null` with a reason (`commandOverlayStatus`), never an empty set. The bridge requests the overlay flags only while
+  the journal reads back valid and the layer can draw the element (`capabilities()`; placement needs
+  `_ui/place/place.json`), so an unreadable journal or missing art leaves the original drawing in place. A frame
+  whose journal overflowed keeps the previous drawing.
+- **Drawing** (`packages/hd-renderer/src/ui/commandOverlayView.ts`, canvas `#hd-cmd` between the HD scene and the
+  native picture): the band is a one-frame-pixel border snapped to device pixels in the game's colour; each placement
+  cell is the PLACE.SHP frame's silhouette as a vector polygon (row spans from `pnpm hd:ui -- place`, 2:1 staircase to
+  straight edges), filled flat with the colour the original shows (measured: free `120,192,63`, blocked `194,69,32`),
+  one path per colour. Cell frame 0 is placeable, frame 2 and above are blocked (frame = slope + 2).
+- **Limits**: the grid is drawn over the HD objects, while the original lets tall objects hide the cells behind them
+  (the two passes differ only in depth flags); selection brackets, target/rally/waypoint lines, planning lines and
+  health bars are not covered yet and keep their native pixels. After a page reload the new client re-installs the
+  gates; verify the journal status before relying on it.
+
 ## Building occlusion and fidelity
 
 The original rear brackets run before the building body; front brackets and numbers run in the native extras order.

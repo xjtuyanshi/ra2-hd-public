@@ -1142,6 +1142,16 @@ The vertical centre is cameo y+20; long translations shrink to 10 px and then fi
 is 85%; queued Hold stays left aligned so its badge remains visible. Name captions retain their existing styling.
 All extracted or derived art stays outside Git.
 
+- `_ui/power/power.json` (`pnpm hd:ui -- power`): `{ "version": 1, "sides": { "0": { "width": 12, "height": 2,
+  "frames": [["#rrggbb ...", "..."]] } } }`, the five POWERP.SHP frames (0 empty, 1 surplus, 2 reserve, 3 used,
+  4 flash) per side as exact palette colours (`.` transparent). With it the HD power bar draws the native slot order
+  (`powerBarFrames`: empty slots, flash slot while `S+0x151C` is above zero and even, surplus, reserve, used; 3 px
+  pitch) in the original's own colours; without it the procedural bar stays.
+- `_ui/place/place.json` (`pnpm hd:ui -- place`): row spans of every PLACE.SHP frame for the HD placement grid
+  (see [HD battlefield overlays](HD_OVERLAYS.md#command-overlays-from-the-draw-journal-hd-cmd1-native-route-development)).
+  Page option `hd-cmd=1` (development, native route) enables the command overlay layer; `__hdBridge.ui.commandOverlay`
+  reports `alive`, the journal status, the requested/confirmed passthrough flags and the last decoded journal.
+
 `__hdBridge.toggle()` toggles both battlefield and interface for original/HD A/B checks.
 `__hdBridge.ui.enabled` reports the effective interface switch and `__hdBridge.ui.toggle()` independently toggles
 only the interface. `__hdBridge.ui.state` returns a detached read-only-access snapshot of the last sidebar publication

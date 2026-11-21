@@ -254,6 +254,7 @@ describe('YR 1.001 read-only sidebar', () => {
     f.i32(H + 0x53a4, 90);
     f.i32(H + 0x53a8, 100);
     [3, 5, 7].forEach((n, i) => f.i32(S + 0x152c + i * 4, n));
+    f.i32(S + 0x151c, 4);
     f.u8(S + 0x11b0, 1);
     f.i32(S + 0x14ac, 3);
     f.i32(G.tabs + 0x60 + 0x38, 15);
@@ -282,7 +283,7 @@ describe('YR 1.001 read-only sidebar', () => {
       { count: 0, flashing: false },
     ]);
     expect(r.credits).toBe(-123);
-    expect(r.power).toEqual({ output: 90, drain: 100, surplus: 3, reserve: 5, used: 7, low: true, flash: 0 });
+    expect(r.power).toEqual({ output: 90, drain: 100, surplus: 3, reserve: 5, used: 7, low: true, flash: 4 });
     expect(r.modes).toEqual({ repair: true, sell: false });
     expect(r.radarActive).toBe(true);
     // A second resolution and live art header override the base-art fallback.
