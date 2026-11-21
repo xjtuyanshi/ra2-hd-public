@@ -1037,14 +1037,16 @@ export function dryLandSkipsWater<T extends { body: ShaderNode; emission: Shader
   waterness: ShaderNode,
   shared: readonly ShaderNode[],
 ): T {
-  const packed: ShaderNode = Fn(() => {
+  // The look's outputs go in as call arguments (not closed over), so a walk of the material's graph (disposeWaterLooks
+  // finding the mirror, tests) still reaches them; an inline Fn builds its arguments where its body uses them.
+  const packed: ShaderNode = Fn(([body, emission]: ShaderNode[]) => {
     for (const node of shared) node.toStack();
     const result = mat3(vec3(0), vec3(0), vec3(0)).toVar();
     If(quadShare(waterness).greaterThan(0), () => {
-      result.assign(mat3(look.body, look.emission, vec3(0)));
+      result.assign(mat3(body!, emission!, vec3(0)));
     });
     return result;
-  })();
+  })(look.body, look.emission);
   return { ...look, body: packed.element(0), emission: packed.element(1) };
 }
 
@@ -1053,14 +1055,14 @@ export function dryLandSkipsWater<T extends { body: ShaderNode; emission: Shader
  * weighted by a share that is exactly zero elsewhere are then not sampled there.
  */
 function onlyWhere(inside: ShaderNode, value: ShaderNode, zero: ShaderNode, shared: readonly ShaderNode[]): ShaderNode {
-  return Fn(() => {
+  return Fn(([inner]: ShaderNode[]) => {
     for (const node of shared) node.toStack();
     const result = zero.toVar();
     If(inside, () => {
-      result.assign(value);
+      result.assign(inner!);
     });
     return result;
-  })();
+  })(value);
 }
 
 /** Only near-shore land pays for irregular wet-strip noise; water optics keep their original distance. */
