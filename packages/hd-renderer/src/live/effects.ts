@@ -594,24 +594,6 @@ export class LiveEffectsDriver {
         // A laser is the engine's additive one-pixel line (LaserDrawClass, see yrHouseLaserColors): no soft halo.
         ...(bolt ? {} : { flank: true }),
       });
-      if (!bolt) {
-        // The centre pass spread over a pixel either side: on screen the ORIGINAL's centre line is about two
-        // engine pixels wide (live profile, bugs4), the HD core alone under one; the summed light stays the same.
-        const side = new Vector3(to.z - from.z, 0, from.x - to.x);
-        if (side.lengthSq() > 1e-8) side.normalize();
-        else side.set(Math.SQRT1_2, 0, -Math.SQRT1_2);
-        const half = laserAdd(srgb).multiplyScalar(LASER_HALF_SHARE);
-        for (const sign of [-1, 1] as const)
-          native.push({
-            from: from.clone().addScaledVector(side, (sign * LASER_HALF_OFFSET) / PIXELS_PER_CELL_EDGE),
-            to: to.clone().addScaledVector(side, (sign * LASER_HALF_OFFSET) / PIXELS_PER_CELL_EDGE),
-            colour: half.clone(),
-            bolt: false,
-            seed,
-            flash: false,
-            flank: true,
-          });
-      }
       // Thick house lasers (Prism Tank/Tower, Thickness > 1): each further pass one engine pixel further out on both
       // sides at half the previous pass's colour, until every channel is below 8 (0x550F6A).
       if (!bolt && beam.outerColor && (beam.thickness ?? 1) > 1) {
@@ -1355,11 +1337,12 @@ export function advanceSmoke(
  */
 const LASER_GROUND: readonly [number, number, number] = [115, 135, 55];
 const LASER_GAIN = 1;
-/** Share of the centre pass drawn on the centre line and on each half-pixel side line (sum 1.0). */
-/** Engine pixels between the centre line and each of its side lines. */
-const LASER_HALF_OFFSET = 1.0;
-const LASER_CORE_SHARE = 0.34;
-const LASER_HALF_SHARE = 0.33;
+/**
+ * The centre pass is one engine-pixel line (a flat one-pixel box in BeamLayer since polish5). bugs4 split it into a
+ * centre and two side lines at +-1 px (0.34/0.33/0.33) to widen the thin peaked core; with the box that split only
+ * spread the centre pass over three pixels, so it is drawn whole again.
+ */
+const LASER_CORE_SHARE = 1;
 export function laserAdd(srgb: readonly [number, number, number]): Vector3 {
   const lin = (v: number) => Math.pow(Math.min(255, Math.max(0, v)) / 255, 2.2);
   const d = (c: number, g: number) => (lin(g + c) - lin(g)) * LASER_GAIN;

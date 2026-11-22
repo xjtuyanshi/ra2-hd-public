@@ -2434,6 +2434,8 @@ export const BEAM_LIGHTS = 256;
 /** Glow width of a beam segment (world units, about 2.5 engine pixels) and its white-hot core, as a fraction. */
 const BEAM_WIDTH = 0.06;
 const BEAM_CORE = 0.42;
+/** Engine pixels per world unit along the ground (world.ts PIXELS_PER_CELL_EDGE = 60 / sqrt 2). */
+const PX_PER_UNIT_BEAM = 60 / Math.SQRT2;
 
 /**
  * Beam segments as camera-facing quads stretched between their endpoints with round, soft ends: a thin core in the
@@ -2475,7 +2477,14 @@ export class BeamLayer {
       const glow: ShaderNode = smoothstep(1.0, 0.0, r);
       const core: ShaderNode = smoothstep(BEAM_CORE, BEAM_CORE * 0.3, r);
       const halo: ShaderNode = enhanced.lessThan(0).select(float(0), float(0.4));
-      const original = tint.mul(glow.mul(glow).mul(halo).add(core.mul(0.9)));
+      // A flank strand (laser pass) is the engine's one-pixel line: a flat box one engine pixel wide (r of half a pixel
+      // over the quad's half width), softened over a fifth of a pixel. The old peaked core was about 0.7 px wide, so
+      // the HD Prism beam measured 1.75 px FWHM against the ORIGINAL's 2.3-2.5 (polish5).
+      const boxEdge = 0.5 / ((BEAM_WIDTH * PX_PER_UNIT_BEAM) / 2);
+      const box: ShaderNode = smoothstep(boxEdge + 0.08, boxEdge - 0.08, r);
+      const original = enhanced
+        .lessThan(0)
+        .select(tint.mul(box), tint.mul(glow.mul(glow).mul(halo).add(core.mul(0.9))));
       const e = ENHANCED.bolts;
       const hotCore = smoothstep(e.core, 0, r).mul(e.coreGain);
       const inner = smoothstep(e.inner, 0, r).mul(e.innerGain);
