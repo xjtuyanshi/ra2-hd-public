@@ -588,12 +588,30 @@ export class LiveEffectsDriver {
       native.push({
         from,
         to,
-        colour: bolt ? toLinear(srgb) : laserAdd(srgb),
+        colour: bolt ? toLinear(srgb) : laserAdd(srgb).multiplyScalar(LASER_CORE_SHARE),
         bolt,
         seed,
         // A laser is the engine's additive one-pixel line (LaserDrawClass, see yrHouseLaserColors): no soft halo.
         ...(bolt ? {} : { flank: true }),
       });
+      if (!bolt) {
+        // The centre pass spread over half a pixel either side: on screen the ORIGINAL's centre line is about two
+        // engine pixels wide (live profile, bugs4), the HD core alone under one; the summed light stays the same.
+        const side = new Vector3(to.z - from.z, 0, from.x - to.x);
+        if (side.lengthSq() > 1e-8) side.normalize();
+        else side.set(Math.SQRT1_2, 0, -Math.SQRT1_2);
+        const half = laserAdd(srgb).multiplyScalar(LASER_HALF_SHARE);
+        for (const sign of [-1, 1] as const)
+          native.push({
+            from: from.clone().addScaledVector(side, (sign * 0.5) / PIXELS_PER_CELL_EDGE),
+            to: to.clone().addScaledVector(side, (sign * 0.5) / PIXELS_PER_CELL_EDGE),
+            colour: half.clone(),
+            bolt: false,
+            seed,
+            flash: false,
+            flank: true,
+          });
+      }
       // Thick house lasers (Prism Tank/Tower, Thickness > 1): each further pass one engine pixel further out on both
       // sides at half the previous pass's colour, until every channel is below 8 (0x550F6A).
       if (!bolt && beam.outerColor && (beam.thickness ?? 1) > 1) {
@@ -1331,16 +1349,19 @@ export function advanceSmoke(
 
 /**
  * Display value a laser line ADDS (engine: additive on the 8-bit picture) as the linear colour the HD additive beam must
- * emit to raise a mid-tone ground (LASER_GROUND, about the grass and sand values the beams cross) by that much on
+ * emit to raise a mid-tone ground (LASER_GROUND, per channel: the grass the beams usually cross) by that much on
  * screen, divided by the beam's core coverage (0.9, BeamLayer). The HD scene is linear: adding the sRGB value itself
  * (as before) raised a mid-tone by far less, and blending towards white made the Prism beam white-cyan.
  */
-const LASER_GROUND = 120;
+const LASER_GROUND: readonly [number, number, number] = [115, 135, 55];
 const LASER_GAIN = 1 / 0.9;
+/** Share of the centre pass drawn on the centre line and on each half-pixel side line (sum 1.05). */
+const LASER_CORE_SHARE = 0.45;
+const LASER_HALF_SHARE = 0.3;
 export function laserAdd(srgb: readonly [number, number, number]): Vector3 {
   const lin = (v: number) => Math.pow(Math.min(255, Math.max(0, v)) / 255, 2.2);
-  const d = (c: number) => (lin(LASER_GROUND + c) - lin(LASER_GROUND)) * LASER_GAIN;
-  return new Vector3(d(srgb[0]), d(srgb[1]), d(srgb[2]));
+  const d = (c: number, g: number) => (lin(g + c) - lin(g)) * LASER_GAIN;
+  return new Vector3(d(srgb[0], LASER_GROUND[0]), d(srgb[1], LASER_GROUND[1]), d(srgb[2], LASER_GROUND[2]));
 }
 
 /** Preserve explicit bolt colours; replace only the legacy uncalibrated [150, 200, 255] blue placeholder. */

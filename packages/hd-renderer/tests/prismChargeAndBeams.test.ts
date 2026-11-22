@@ -72,18 +72,19 @@ describe('Prism beams and charge-turret pre-warming (Defect 3)', () => {
 
     expect(captured).toHaveLength(1);
     const specs = captured[0]!;
-    // Thick Prism laser (Thickness 3): core + pass 2 at ±1 px (outer colour) + pass 3 at ±2 px (half of it), every
-    // strand a halo-free additive line (flank), then the plain red laser = 6.
-    expect(specs).toHaveLength(6);
-    expect(specs.slice(0, 5).every((spec) => spec.flank === true)).toBe(true);
-    expect(specs.slice(1, 5).every((spec) => spec.flash === false)).toBe(true);
-    expect(specs[1]!.from.distanceTo(specs[0]!.from)).toBeCloseTo(1 / PIXELS_PER_CELL_EDGE, 6);
-    expect(specs[3]!.from.distanceTo(specs[0]!.from)).toBeCloseTo(2 / PIXELS_PER_CELL_EDGE, 6);
-    // Added light, never white: the core's colour is what it adds to a mid-tone ground; red adds nothing for cyan.
-    expect(specs[1]!.colour.x).toBe(0);
-    expect(specs[3]!.colour.y).toBeLessThan(specs[1]!.colour.y);
-    expect(specs[5]!.colour.y).toBe(0);
-    expect(specs[5]!.colour.x).toBeGreaterThan(0.5);
+    // Thick Prism laser (Thickness 3): centre line + its two half-pixel side lines, pass 2 at ±1 px (outer colour),
+    // pass 3 at ±2 px (half of it), all halo-free additive lines (flank); then the plain red laser's 3 lines = 10.
+    expect(specs).toHaveLength(10);
+    expect(specs.every((spec) => spec.flank === true)).toBe(true);
+    expect(specs.slice(1, 7).every((spec) => spec.flash === false)).toBe(true);
+    expect(specs[1]!.from.distanceTo(specs[0]!.from)).toBeCloseTo(0.5 / PIXELS_PER_CELL_EDGE, 6);
+    expect(specs[3]!.from.distanceTo(specs[0]!.from)).toBeCloseTo(1 / PIXELS_PER_CELL_EDGE, 6);
+    expect(specs[5]!.from.distanceTo(specs[0]!.from)).toBeCloseTo(2 / PIXELS_PER_CELL_EDGE, 6);
+    // Added light, never white: cyan adds no red; the outer passes add less than the inner ones.
+    expect(specs[3]!.colour.x).toBe(0);
+    expect(specs[5]!.colour.y).toBeLessThan(specs[3]!.colour.y);
+    expect(specs[7]!.colour.y).toBe(0);
+    expect(specs[7]!.colour.x).toBeGreaterThan(0.2);
   });
 
   it('pre-warms SREF charge-1..3 turret variants while idle so stage transitions swap in one frame', () => {
