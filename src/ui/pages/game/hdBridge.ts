@@ -34,6 +34,7 @@ import { QualityGovernor } from '../../../../packages/hd-renderer/src/qualityGov
 import { FramePacer } from '../../../graphics/framePacer';
 import { createWebGpuFrameCapture } from '../../../graphics/webGpuFrameCapture';
 import { t } from '../../shared/i18n/translate';
+import { MENU_UPLOAD_PIXELS, MENU_WARM_PACE, MenuInputClock } from './hdMenuWarm';
 
 /** Farm directory selected by the optional baked-vehicle page path. */
 export const VEHICLE_PAGES_DIR = 'vehicles-pages';
@@ -670,11 +671,13 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
     // Campaigns need not publish an empty state. A fresh hinted view can use the loading interval anyway, but a
     // reused view in menus cannot. A real battle surface ends fast preparation even before its state arrives.
     const emptyState = stateMap === liveMap && latestState?.objects.length === 0 && !viewHadObjects;
-    const loadingPace = live.outOfSight && !nativeBattleSurface && (!viewHadState || emptyState);
+    // A menu dialog is interactive: it never gets the loading screen's pace (hdMenuWarm.ts).
+    const menuPace = live.outOfSight && nativeDialogSurface && !nativeBattleSurface;
+    const loadingPace = live.outOfSight && !nativeBattleSurface && !menuPace && (!viewHadState || emptyState);
     live.newArtPerFrame = loadingPace ? Infinity : HIDDEN_NEW_ART_PER_FRAME;
-    live.hiddenUploadPixels = loadingPace ? LOADING_UPLOAD_PIXELS : HIDDEN_UPLOAD_PIXELS;
+    live.hiddenUploadPixels = loadingPace ? LOADING_UPLOAD_PIXELS : menuPace ? MENU_UPLOAD_PIXELS : HIDDEN_UPLOAD_PIXELS;
     live.hiddenGpuBacklogMs = HIDDEN_GPU_BACKLOG_MS;
-    live.hiddenWarmPace = loadingPace ? LOADING_WARM_PACE : HIDDEN_WARM_PACE;
+    live.hiddenWarmPace = loadingPace ? LOADING_WARM_PACE : menuPace ? MENU_WARM_PACE : HIDDEN_WARM_PACE;
   };
   /** Whether the view of the current match was handed its remembered list (once per match). */
   let warmed = false;
@@ -700,6 +703,8 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
   let nativeBattleSurface = false;
   let nativeMenuSurface = false;
   let nativeDialogSurface = false;
+  /** Player input on the page: menu-time preparation yields to it (hdMenuWarm.ts). Disposed by stop(). */
+  const menuInput = new MenuInputClock();
   let battleEpoch = 0;
   /**
    * Battles the native picture has entered (a battle-sized surface after a menu-sized one or none). Unlike battleEpoch,
@@ -1895,7 +1900,9 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
       stateMap !== null ||
       !host.vm.getRenderPreparation ||
       preparationAsking ||
-      now - preparationAskedAt < 500
+      now - preparationAskedAt < 500 ||
+      // Building a view is one long task: in a menu it waits for a pause after the last click or key.
+      (nativeDialogSurface && !live && menuInput.pressedWithin(now))
     )
       return;
     preparationAskedAt = now;
@@ -2411,7 +2418,8 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
       }
       // Not while the view is being switched off (the key colour's trail): the game repaints its whole picture then.
       if (!native && hole) samplePace(now);
-    } else if (live && preparing()) {
+    } else if (live && preparing() && !(nativeDialogSurface && !nativeBattleSurface && menuInput.busy(now))) {
+      // In a menu, a frame right after pointer or key input is the player's: preparation resumes after a pause.
       shownAt = null;
       publishTier(null);
       applyHiddenPace();
@@ -2623,6 +2631,7 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
   const stop = () => {
     if (stopped) return;
     stopped = true;
+    menuInput.dispose();
     diagnostics?.dispose();
     cancelAnimationFrame(frame);
     if (nativePollTimer !== null) clearTimeout(nativePollTimer);
