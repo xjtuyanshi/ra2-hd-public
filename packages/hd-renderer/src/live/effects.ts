@@ -195,6 +195,36 @@ export function hdSize(row: EffectTableRow): number {
 
 /** Engine pixels per world unit along a card. */
 const PX_PER_UNIT = PIXELS_PER_CELL_EDGE;
+
+/**
+ * YR BulletClass::Detonate (0x469C7C, 0x46A2DF -> 0x48ACE0) constructs every warhead detonation anim with
+ * ZAdjust = -15. Building damage fires (0x43C0D0: -43..-264, category 'fire') and building-interior anims (0x44CC9D:
+ * -100; 0x4404CF / 0x4586C0: -200) carry explicit interior Z offsets that fix their depth (`engineZ = true`) outside
+ * whole-object terrainDepth engulfment. Warhead detonations keep `depthBias` as their fallback base depth while
+ * remaining eligible (`engineZ` unset) for `terrainDepth` object-depth engulfment against hit vehicles and buildings.
+ */
+export const DETONATION_Z_ADJUST = 15;
+
+/**
+ * Whether an Air card participates in whole-object `terrainDepth` engulfment (`LiveView.updateFireEngulf`).
+ * Includes explosions, collapses, bullet/spark impacts (`PIFF*`, `XGRYSML*`), electric warhead bursts (`TSTIMPCT`,
+ * `ELECTRO`, `EXPLOLB`), and flak warhead puffs (`HTRKPUFF`, `SMKPUFF`, identified by non-zero detonation `depthBias`,
+ * whereas zero-bias projectile/debris smoke trails like `V3TRAIL` / `SMOKEY2` do not trigger capture).
+ */
+export function isEngulfingAirCard(effect: EffectInstance): boolean {
+  if (effect.alpha <= 0 || effect.draw !== 'card' || effect.pass !== 'air' || effect.engineZ) return false;
+  switch (effect.category) {
+    case 'explosion':
+    case 'collapse':
+    case 'impact':
+    case 'electric':
+      return true;
+    case 'smoke':
+      return (effect.baseDepthBias ?? effect.depthBias ?? 0) > 0;
+    default:
+      return false;
+  }
+}
 /**
  * Bolt colours, sRGB: the Tesla bolt's blue line as the engine draws it (live frozen framebuffers: (82, 80, 255) next to
  * a white line), and the alternate (psychic/magnetron, violet) bolt, not measured.
@@ -680,13 +710,18 @@ export class LiveEffectsDriver {
         );
       }
       const depth = engineDepth(drawAt.x, drawAt.y, drawAt.z) + (a.zAdjust ?? 0) * 0.001;
-      // The engine's own Z offset of this instance (building damage fires) moves the card's depth like the
-      // engine moves its Z; such a card keeps that depth instead of the per-fire object-depth combination.
-      const engineBias = engineZAdjustBias(anim.zAdjust ?? 0);
+      // Building damage fires (category 'fire') and explicit building-interior offsets (|zAdjust| > DETONATION_Z_ADJUST)
+      // lock the card's depth (`engineZ: true`); ordinary bullet detonations (zAdjust = -15) keep `depthBias` as their
+      // fallback base offset while remaining eligible for whole-object terrainDepth engulfment on vehicles/buildings.
+      const rawZAdjust = anim.zAdjust ?? 0;
+      const engineBias = engineZAdjustBias(rawZAdjust);
+      const explicitEngineZ =
+        Boolean(engineBias) && (tracked.row.c === 'fire' || Math.abs(rawZAdjust) > DETONATION_Z_ADJUST);
       const depthBias = (lead?.depthBias ?? 0) + engineBias;
-      const zFields = engineBias ? { depthBias, engineZ: true } : depthBias ? { depthBias } : {};
+      const zFields = explicitEngineZ ? { depthBias, engineZ: true } : depthBias ? { depthBias } : {};
       // Native art never carried the merge's engulf bias; it takes only the engine's own offset.
-      const nativeZ = engineBias && !flat ? { depthBias: engineBias, engineZ: true } : {};
+      const nativeZ =
+        engineBias && !flat ? { depthBias: engineBias, ...(explicitEngineZ ? { engineZ: true } : {}) } : {};
       const attached =
         !flat && !lead && anim.attachedTo
           ? {

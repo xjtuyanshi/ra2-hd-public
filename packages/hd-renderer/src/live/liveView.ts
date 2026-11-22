@@ -93,7 +93,14 @@ import {
   type EffectDisplayBounds,
   type EffectInstance,
 } from './effectSprites';
-import { LiveEffectsDriver, smokeOnVehicle, type EffectStyle, type LiveAnim, type LiveEffects } from './effects';
+import {
+  LiveEffectsDriver,
+  isEngulfingAirCard,
+  smokeOnVehicle,
+  type EffectStyle,
+  type LiveAnim,
+  type LiveEffects,
+} from './effects';
 import { LiveBeams } from './beams';
 import { CAPTURABLE_BUILDINGS, EXTRA_LIGHT, NORMALIZED_BUILDINGS, SMOKE_SYSTEMS } from './effectTable';
 import { BuildingLightGate, buildingLightOverlay, buildingLightSources } from './buildingLights';
@@ -731,7 +738,8 @@ const CAPTURABLE = new Set(CAPTURABLE_BUILDINGS);
 const NORMALIZED = new Set(NORMALIZED_BUILDINGS);
 
 /** Anims every battle shows (explosions, impacts, muzzle flashes, trail smoke, fires): their pages are preloaded. */
-const COMBAT_ANIMS = /^(TWLT|S_|EXPLO|GUNFIRE|PIFF|MGUN|VTMUZZLE|GCMUZZLE|UC|SMOKEY|FIRE0)/;
+const COMBAT_ANIMS =
+  /^(TWLT|S_|EXPLO|APOCEXP|VTEXPLOD|XGRY|TSTIMPCT|GUNFIRE|PIFF|MGUN|VTMUZZLE|GCMUZZLE|UC|SMOKEY|FIRE0)/;
 
 /**
  * Whether a building layer stands still on its first frame although the fallback would play it. Capturable tech
@@ -2290,13 +2298,7 @@ export class LiveView {
     const fires = this.engulfFires;
     let count = 0;
     for (const effect of this.effectInstances) {
-      if (
-        effect.alpha <= 0 ||
-        effect.draw !== 'card' ||
-        effect.pass !== 'air' ||
-        (effect.category !== 'explosion' && effect.category !== 'collapse')
-      )
-        continue;
+      if (!isEngulfingAirCard(effect)) continue;
       const bounds = this.engulfBounds;
       effectDisplayBounds(effect, bounds);
       if (bounds.width <= 0 || bounds.height <= 0) continue;
