@@ -2446,10 +2446,7 @@ export class BeamLayer {
   private readonly buffer = new BeamSegmentBuffer();
 
   constructor(cameraRight: ShaderNode, cameraUp: ShaderNode, now: ShaderNode = uniform(0)) {
-    // Premultiplied: a faithful beam covers the ground with its own colour (alpha = coverage), as the engine's opaque
-    // one-pixel lines do (live YR prism beam (95,218,170) over yellow-green ground: its red is below the ground's, so
-    // it is not added light); the enhanced electric layers keep alpha 0, i.e. stay purely additive.
-    const material = premultiplied();
+    const material = additive();
     // The quad's winding depends on the segment's direction on screen (the side vector is a cross product), so half of
     // all segments would face away from the camera: draw both sides.
     material.side = DoubleSide;
@@ -2478,8 +2475,7 @@ export class BeamLayer {
       const glow: ShaderNode = smoothstep(1.0, 0.0, r);
       const core: ShaderNode = smoothstep(BEAM_CORE, BEAM_CORE * 0.3, r);
       const halo: ShaderNode = enhanced.lessThan(0).select(float(0), float(0.4));
-      const coverage: ShaderNode = clamp(glow.mul(glow).mul(halo).add(core.mul(0.9)), 0, 1);
-      const original = tint.mul(coverage);
+      const original = tint.mul(glow.mul(glow).mul(halo).add(core.mul(0.9)));
       const e = ENHANCED.bolts;
       const hotCore = smoothstep(e.core, 0, r).mul(e.coreGain);
       const inner = smoothstep(e.inner, 0, r).mul(e.innerGain);
@@ -2493,8 +2489,7 @@ export class BeamLayer {
         mx_noise_float(position.mul(e.noiseScale).add(vec3(now.mul(e.flickerRate), 0, 0))).mul(e.flicker),
       );
       const electric = vec3(hotCore).add(tint.mul(inner)).add(outer).mul(flicker);
-      const k: ShaderNode = enhanced.max(0);
-      return vec4(mix(original, electric, k), mix(coverage, float(0), k));
+      return vec4(mix(original, electric, enhanced.max(0)), 1);
     })();
     this.mesh = new InstancedMesh(new PlaneGeometry(1, 1), material, BEAM_SEGMENTS);
     this.mesh.frustumCulled = false;
