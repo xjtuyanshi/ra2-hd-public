@@ -1891,7 +1891,20 @@ export class LiveView {
       light.fade = this.hd.lightField.sourceFade(light.key, now);
     }
     this.hd.lightField.retainSources(this.activeSourceKeys);
-    const overlay = buildingLightOverlay(lights, snapshot?.frame ?? 0, now, {
+    // The lit windows' discs and the plasma arcs are drawn on screen only: building them for every lit building on
+    // the map (Tesla coils' arc search included) was a per-frame cost that grew with the map, not with the view.
+    const near =
+      this.outOfSight || this.hd.warming || !this.current ? null : this.nearViewBounds(this.previous, this.current);
+    const drawn = near
+      ? lights.filter((light) =>
+          insideBounds(
+            near,
+            { x: (light.headX ?? light.x) * LEPTONS_PER_CELL, y: (light.headZ ?? light.z) * LEPTONS_PER_CELL, z: 0 },
+            BUILDING_OFF_VIEW_EXTRA_PX,
+          ),
+        )
+      : lights;
+    const overlay = buildingLightOverlay(drawn, snapshot?.frame ?? 0, now, {
       right: this.hd.emissiveOverlay.cameraRight.value,
       up: this.hd.emissiveOverlay.cameraUp.value,
       toCamera: this.hd.emissiveOverlay.toCamera.value,
