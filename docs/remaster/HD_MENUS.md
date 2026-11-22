@@ -119,6 +119,30 @@ Missing metadata, an unknown editor or active IME composition retains the comple
 Keep decorative logos as sourced artwork; never bake dynamic captions or guessed Chinese text into images.
 Native animation and original art not yet redrawn remain explicitly identified limitations.
 
+## Single-player submenu and skirmish score
+
+YR dialog 256 (single-player: title 1684, buttons 1672/1673/1401/1670, status 1685, movie area 1818, gauge 1820) is
+identified as `single-player` and drawn exactly like the main menu: the same shell art, button plates and game-font
+captions; the left movie and gauge stay native. An activated shell button keeps its pressed plate until the next
+dialog replaces it (as the source does), also when the release lands while a fresh snapshot is pending.
+
+YR dialog 264 (`GUI:MultiplayerScore`) is identified as `score` only with its Continue button, title, the ten row
+frames 1935..1944, the column captions and the per-player statics (`src/games/yr/hdMenus.ts`). The game draws the
+side's left art (`MP?SCRNL.SHP`) at (0,0) and, for each used row, the picture `mp?scrnlbarNN.pcx` (440x36 at
+x 96, y 117 + 36k); it types every caption, name and value in character by character at the place of the whole string,
+flashing new characters lighter, and pulses some rows' colours. `src/ui/pages/game/hdMenuScore.ts` reads each
+verified native picture back at 1x against the original art shipped in the layer: the side whose backdrop matches
+below the rows, each row's bar or backdrop, every text's ink colours per column and extent, and all-digit values
+glyph by glyph against the game font's digit bitmaps. The page then draws the device-resolution art, the drawn
+rows, and only the typed prefix of each string (or the value read) at the game's position in the game's colours.
+Any read that matches neither (unknown side, half-painted row, unexplained ink, unreadable digits) hides the layer for
+that picture (`data-fallback` `score-uncertain` / `score-text-uncertain`, with `data-fallback-detail`).
+The art is fetched only when a score dialog is identified; the device-resolution pictures are released on any other
+page. Layer keys (`menus.json` `score`): `scale`, `size` [632, 568], `row` [x, y, w, h], `sides` {key: plain, bars
+(4x), plain1x, bars1x (original)}, `digits` (digit glyph rows of `game.fnt`). Without `score` the page stays original.
+The shell-art extractor `packages/ra2-assets` `shell-art` dumps named shapes and raw files (PCX) from the player's
+install for such layers.
+
 ## Atomic fallback and validation
 
 Validate the whole active screen signature, all visible controls, required text/state and loaded artwork first.
