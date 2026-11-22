@@ -21,6 +21,11 @@ export class MenuHold<T extends { width: number; height: number }> {
     this.since = null;
   }
 
+  /** The last verified picture drawn, if any (the dialog an input landed on while a fresh snapshot is pending). */
+  get lastShown(): T | null {
+    return this.last;
+  }
+
   /** The drawn picture is no longer verified (native redraw, activation, failed query): start the hold once. */
   begin(now: number): void {
     if (this.last && this.since === null) this.since = now;

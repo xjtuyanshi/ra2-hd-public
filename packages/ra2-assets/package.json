@@ -32,7 +32,8 @@
     "materials": "tsx src/cli/materials.mts",
     "ui": "tsx src/cli/ui.mts",
     "scenario-types": "tsx src/cli/scenarioTypes.mts",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "shell-art": "tsx src/cli/shellArt.mts"
   },
   "dependencies": {
     "ra2-formats": "workspace:*"

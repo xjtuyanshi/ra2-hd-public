@@ -1,6 +1,32 @@
 import type { MenuControlSnapshot, MenuSnapshot } from '../../vm86/menuSnapshot';
 
-export type YrHdMenu = 'main' | 'options' | 'quit' | 'setup' | 'choose-map';
+export type YrHdMenu = 'main' | 'single-player' | 'options' | 'quit' | 'setup' | 'choose-map' | 'score';
+
+/**
+ * Skirmish/multiplayer score (dialog 264, GUI:MultiplayerScore): ten row frames (1935..1944, each one 440x36 bar
+ * picture of the side's score art), the title row (game number 1746, time 1002), the column captions and per player
+ * name / kills / losses / built / score statics whose texts the game counts up.
+ */
+export const YR_SCORE_ROW_FRAMES = [1936, 1937, 1935, 1938, 1939, 1940, 1941, 1942, 1943, 1944] as const;
+export const YR_SCORE_CAPTIONS = [1693, 1695, 1694, 1696, 1931] as const;
+/** Per player row: name, kills, losses, built, score (rows 1..8 top to bottom). */
+export const YR_SCORE_PLAYER_ROWS = [0, 1, 2, 3, 4, 5, 6, 7].map((row) => [
+  1041 + row,
+  1049 + row,
+  [1699, 1700, 1705, 1708, 1711, 1714, 1717, 1720][row]!,
+  [1701, 1703, 1706, 1709, 1712, 1715, 1718, 1721][row]!,
+  [1702, 1704, 1707, 1710, 1713, 1716, 1719, 1722][row]!,
+]);
+const scoreTexts = [1746, 1002, ...YR_SCORE_CAPTIONS, ...YR_SCORE_PLAYER_ROWS.flat()];
+
+export function yrScoreTextControl(id: number): boolean {
+  return scoreTexts.includes(id);
+}
+
+/** Pages drawn on the main-menu shell (right-hand sidebar art, shell buttons, gauge aperture 1820). */
+export function yrShellMenu(screen: YrHdMenu): boolean {
+  return screen === 'main' || screen === 'single-player' || screen === 'score';
+}
 /** Original BKGDLG geometry; smaller surfaces require their own verified artwork/layout. */
 export const YR_HD_DIALOG_ART_SIZE = { width: 856, height: 736 } as const;
 
@@ -198,7 +224,7 @@ export function yrSetupRowFlagFallback(snapshot: MenuSnapshot, flagControlId: nu
 
 /** These complete game-drawn images remain inside apertures or HD redraws in the shell. */
 export function yrMenuNativeArtControl(screen: YrHdMenu, id: number): boolean {
-  return (screen === 'main' && id === 1820) || yrMenuPreviewControl(screen, id) || yrMenuSetupFlagControl(screen, id);
+  return (yrShellMenu(screen) && id === 1820) || yrMenuPreviewControl(screen, id) || yrMenuSetupFlagControl(screen, id);
 }
 
 export function yrMenuCheckControl(screen: YrHdMenu, id: number): boolean {
@@ -215,6 +241,17 @@ const screens: { name: YrHdMenu; required: number[]; allowed: number[] }[] = [
     name: 'options',
     required: [1670, 1313, 1310, 1314, 1311, 1312, 1684],
     allowed: [1670, 1313, 1310, 1314, 1311, 1312, 1684, 1685],
+  },
+  {
+    // Dialog 256 (GUI:SinglePlayerMenu): New Campaign, Load Saved Game, Skirmish, Main Menu on the main shell.
+    name: 'single-player',
+    required: [1684, 1672, 1673, 1401, 1670],
+    allowed: [1684, 1672, 1673, 1401, 1670, 1685, 1818, 1820],
+  },
+  {
+    name: 'score',
+    required: [1745, 1684, 1746, 1002, ...YR_SCORE_CAPTIONS, ...YR_SCORE_ROW_FRAMES],
+    allowed: [1745, 1684, 1685, 1820, ...YR_SCORE_ROW_FRAMES, ...scoreTexts],
   },
   { name: 'quit', required: [1670, 1737, 65535], allowed: [1670, 1737, 65535, 1810, 1685] },
   {
@@ -288,7 +325,7 @@ export function identifyYrHdMenu(snapshot: MenuSnapshot): YrHdMenu | null {
             !row.some((id) => controls.some((control) => control.id === id)) ||
             row.every((id) => controls.filter((control) => control.id === id).length === 1),
         )) &&
-      (['main', 'setup', 'choose-map'].includes(screen.name)
+      (['main', 'single-player', 'setup', 'choose-map', 'score'].includes(screen.name)
         ? snapshot.width === 800 && snapshot.height === 600
         : snapshot.width >= YR_HD_DIALOG_ART_SIZE.width && snapshot.height >= YR_HD_DIALOG_ART_SIZE.height)
     )
@@ -299,6 +336,8 @@ export function identifyYrHdMenu(snapshot: MenuSnapshot): YrHdMenu | null {
 
 function knownControl(screen: YrHdMenu, control: MenuControlSnapshot): boolean {
   const className = control.className.toLowerCase();
+  if (screen === 'score')
+    return className === 'button' ? control.id === 1745 : className === 'static' && control.id !== 1745;
   if (screen !== 'setup' && screen !== 'choose-map') return ['button', 'static'].includes(className);
   if (yrMenuNativeArtControl(screen, control.id)) return className === 'static';
   if (className === 'static')
