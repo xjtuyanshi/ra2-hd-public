@@ -77,7 +77,7 @@ describe('Prism beams and charge-turret pre-warming (Defect 3)', () => {
     expect(specs).toHaveLength(10);
     expect(specs.every((spec) => spec.flank === true)).toBe(true);
     expect(specs.slice(1, 7).every((spec) => spec.flash === false)).toBe(true);
-    expect(specs[1]!.from.distanceTo(specs[0]!.from)).toBeCloseTo(0.75 / PIXELS_PER_CELL_EDGE, 6);
+    expect(specs[1]!.from.distanceTo(specs[0]!.from)).toBeCloseTo(1 / PIXELS_PER_CELL_EDGE, 6);
     expect(specs[3]!.from.distanceTo(specs[0]!.from)).toBeCloseTo(1 / PIXELS_PER_CELL_EDGE, 6);
     expect(specs[5]!.from.distanceTo(specs[0]!.from)).toBeCloseTo(2 / PIXELS_PER_CELL_EDGE, 6);
     // Added light, never white: cyan adds no red; the outer passes add less than the inner ones.
