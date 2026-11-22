@@ -72,6 +72,15 @@ export const NUM_FONT = '"DIN Alternate","Bahnschrift","Roboto Condensed","Arial
  */
 export const CREDITS_TOP = 'rgb(255,255,0)';
 export const CREDITS_BOTTOM = 'rgb(228,228,6)';
+/**
+ * The Allied sidebar draws the credits digits flat light blue (165,211,255 on every digit row; bugs4 same-camera
+ * ORIGINAL capture, Allied player on XMP27T8). Soviet and Yuri sidebars keep the yellow ramp above.
+ */
+export const CREDITS_ALLIED = 'rgb(165,211,255)';
+/** Top and bottom ink of the credits digits for a sidebar side (0 Allied, 1 Soviet, 2 Yuri). */
+export function creditsInk(side: number): [string, string] {
+  return side === 0 ? [CREDITS_ALLIED, CREDITS_ALLIED] : [CREDITS_TOP, CREDITS_BOTTOM];
+}
 const ACCENTS = ['#4a9dff', '#e0402f', '#b45cff'];
 const accentOf = (side: number) => ACCENTS[side] ?? '#9aa4b2';
 // The native progress clock washes the unbuilt part 50% toward a colour from the side's sidebar palette. Mean-colour
@@ -789,8 +798,8 @@ export function drawSidebar(
   font(900, 12, true);
   ctx.textBaseline = 'top';
   const creditsBox = { x: l.creditsAnchor.x, y: l.creditsAnchor.y + 3.5, width: 0, height: 9 };
-  const creditsInk = gradient(creditsBox, CREDITS_TOP, CREDITS_BOTTOM);
-  outlinedText(String(sidebar.credits), creditsBox.x, creditsBox.y, creditsInk, 0.6);
+  const creditsInkPaint = gradient(creditsBox, ...creditsInk(sidebar.side));
+  outlinedText(String(sidebar.credits), creditsBox.x, creditsBox.y, creditsInkPaint, 0.6);
   ctx.restore();
 
   if (sidebar.tooltip) {

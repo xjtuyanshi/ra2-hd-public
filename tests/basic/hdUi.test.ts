@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  CREDITS_ALLIED,
   CREDITS_BOTTOM,
   CREDITS_TOP,
+  creditsInk,
   chromeSlices,
   commandBarTiles,
   clockWashOf,
@@ -708,6 +710,12 @@ describe('HD sidebar drawing', () => {
     expect(labels).not.toContain('$800');
     expect(calls.find((c) => c.name === 'fillText' && c.args[0] === '12345')?.args.slice(1)).toEqual([716, 159.5]);
     expect(calls.filter((c) => c.name === 'clip').length).toBeGreaterThan(2);
+  });
+  it('draws the Allied credits flat light blue and the Soviet/Yuri credits in the yellow ramp', () => {
+    expect(CREDITS_ALLIED).toBe('rgb(165,211,255)');
+    expect(creditsInk(0)).toEqual([CREDITS_ALLIED, CREDITS_ALLIED]);
+    expect(creditsInk(1)).toEqual([CREDITS_TOP, CREDITS_BOTTOM]);
+    expect(creditsInk(2)).toEqual([CREDITS_TOP, CREDITS_BOTTOM]);
   });
   it('uses the native credits colour and heavier ink at the lowered, horizontally centred anchor', () => {
     const s = hdSidebar();
