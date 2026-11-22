@@ -56,7 +56,7 @@ export function unlitDisplayColour(colour: ShaderNode, nodes: AtmosphereNodes): 
   const display = unlitDisplayFor(nodes);
   const vignette = float(1).sub(smoothstep(0.45, 1.05, length(screenUV.sub(0.5).mul(1.6))).mul(display.vignette));
   const exposed: ShaderNode = colour.mul(display.exposure).mul(vignette);
-  let linear: ShaderNode = faithfulToneMap(exposed);
+  let linear: ShaderNode = faithfulToneMap(exposed, nodes.faithfulKnee);
   for (const [index, mapper] of [AgXToneMapping, NeutralToneMapping, ACESFilmicToneMapping].entries()) {
     linear = display.toneMapper.equal(index + 1).select(toneMapping(mapper, float(1), vec4(exposed, 1)).rgb, linear);
   }

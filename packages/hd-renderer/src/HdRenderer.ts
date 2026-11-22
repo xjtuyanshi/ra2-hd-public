@@ -81,6 +81,7 @@ import { cloudNeutralGradeTint } from './cloudTone';
 import {
   cinematicGrade,
   cinematicGradeRgb,
+  FAITHFUL_KNEE,
   faithfulToneMap,
   hasCinematicGrade,
   neutralGrade,
@@ -220,6 +221,8 @@ export interface HdSettings extends CinematicGradeParams {
   sunPath: 'fixed' | 'arc';
   /** 0: daylight keeps noon's exposure (faithful); 1: flat ground keeps noon's brightness at every daylight hour. */
   adaptExposure: number;
+  /** Knee of the 'faithful' display shoulder (linear); omitted = FAITHFUL_KNEE 0.8. The snow map mood raises it. */
+  faithfulKnee?: number;
   /** 0: noon white balance (faithful); 1: current flat-ground white balance, preserving luminance. Fades at night. */
   whiteAdapt: number;
   /**
@@ -1456,7 +1459,7 @@ export class HdRenderer {
       return;
     }
     // 'faithful': the palette's own colours by day, PBR Neutral at night (the night presentation's calibration).
-    const faithful: ShaderNode = faithfulToneMap(composite);
+    const faithful: ShaderNode = faithfulToneMap(composite, this.nodes.faithfulKnee);
     const neutral: ShaderNode = neutralToneMapping(composite, float(1));
     // (TSL's chained a.mix(b, t) is mix(b, t, a); call mix() directly.)
     const mixed: ShaderNode = mix(faithful, neutral, this.nightDisplay);
@@ -1488,7 +1491,7 @@ export class HdRenderer {
           .mul(this.exposure)
           .mul(vignette)
           .toVar();
-        const keyFaithful: ShaderNode = faithfulToneMap(keyComposite);
+        const keyFaithful: ShaderNode = faithfulToneMap(keyComposite, this.nodes.faithfulKnee);
         const keyNeutral: ShaderNode = neutralToneMapping(keyComposite, float(1));
         toneKey =
           toneMapper === 'faithful'
@@ -1810,6 +1813,7 @@ export class HdRenderer {
     this.bloomThreshold.value = dayThreshold + (NIGHT_BLOOM_THRESHOLD - dayThreshold) * nightGrade;
     this.nightDisplay.value = nightGrade;
     this.nodes.faithfulDisplay.value = this.settings.toneMapper === 'faithful' ? 1 - nightGrade : 0;
+    this.nodes.faithfulKnee.value = this.settings.faithfulKnee ?? FAITHFUL_KNEE;
     // Authored dusk uses the engine's full grade and sources at its golden-hour key, without daytime neutralisation.
     // Airless daylight uses neutral sun/sky, leaving the authored ambient, tint and local light-source pools to this
     // same palette-domain grade.

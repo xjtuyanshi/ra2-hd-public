@@ -28,27 +28,34 @@ export const FAITHFUL_KNEE = 0.8;
 export const FAITHFUL_SPAN = 1 - FAITHFUL_KNEE;
 
 /** The curve on the brightest channel (JavaScript twin of faithfulToneMap, for tests and CPU-side checks). */
-export function faithfulCurve(m: number): number {
-  if (m <= FAITHFUL_KNEE) return m;
-  return FAITHFUL_KNEE + FAITHFUL_SPAN * (1 - Math.exp(-(m - FAITHFUL_KNEE) / FAITHFUL_SPAN));
+export function faithfulCurve(m: number, knee = FAITHFUL_KNEE): number {
+  if (m <= knee) return m;
+  const span = 1 - knee;
+  return knee + span * (1 - Math.exp(-(m - knee) / span));
 }
 
 /** Apply the curve to a linear RGB colour: every channel scaled by curve(max) / max. */
-export function faithfulToneMapRgb(rgb: readonly [number, number, number]): [number, number, number] {
+export function faithfulToneMapRgb(
+  rgb: readonly [number, number, number],
+  knee = FAITHFUL_KNEE,
+): [number, number, number] {
   const m = Math.max(rgb[0], rgb[1], rgb[2]);
-  if (m <= FAITHFUL_KNEE) return [rgb[0], rgb[1], rgb[2]];
-  const k = faithfulCurve(m) / m;
+  if (m <= knee) return [rgb[0], rgb[1], rgb[2]];
+  const k = faithfulCurve(m, knee) / m;
   return [rgb[0] * k, rgb[1] * k, rgb[2] * k];
 }
 
-/** TSL version for the post pipeline: linear, exposed scene colour (vec3) in, display-referred linear colour out. */
-export function faithfulToneMap(colour: ShaderNode): ShaderNode {
+/**
+ * TSL version for the post pipeline: linear, exposed scene colour (vec3) in, display-referred linear colour out.
+ * `knee` may be a uniform (the renderer's per-theatre knee); the span is always 1 - knee.
+ */
+export function faithfulToneMap(colour: ShaderNode, knee: ShaderNode | number = FAITHFUL_KNEE): ShaderNode {
   const rgb: ShaderNode = vec3(colour).max(0);
   const m: ShaderNode = max(rgb.x, max(rgb.y, rgb.z));
-  const shoulder: ShaderNode = float(FAITHFUL_KNEE).add(
-    float(FAITHFUL_SPAN).mul(float(1).sub(exp(m.sub(FAITHFUL_KNEE).div(FAITHFUL_SPAN).negate()))),
-  );
-  const scale: ShaderNode = m.greaterThan(FAITHFUL_KNEE).select(shoulder.div(m.max(1e-6)), float(1));
+  const k: ShaderNode = float(knee);
+  const span: ShaderNode = float(1).sub(k).max(1e-4);
+  const shoulder: ShaderNode = k.add(span.mul(float(1).sub(exp(m.sub(k).div(span).negate()))));
+  const scale: ShaderNode = m.greaterThan(k).select(shoulder.div(m.max(1e-6)), float(1));
   return rgb.mul(scale);
 }
 

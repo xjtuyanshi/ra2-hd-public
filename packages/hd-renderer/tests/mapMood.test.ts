@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { applyLookPreset, DEFAULT_SETTINGS, type HdSettings } from '../src/HdRenderer';
 import { ALIVE_DEFAULTS, type AliveOptions } from '../src/livingWorld';
 import { cloudToneRgb } from '../src/cloudTone';
-import { cinematicGradeRgb } from '../src/post';
+import { cinematicGradeRgb, faithfulCurve, faithfulToneMapRgb } from '../src/post';
 import { applyMoistTone } from '../src/ra2/moistTone';
 import {
   applyMapMood,
@@ -10,6 +10,7 @@ import {
   mapTintSpan,
   mapTintWeight,
   parseMapMood,
+  SNOW_FAITHFUL_KNEE,
   type MapMoodLighting,
   type MapMoodMode,
 } from '../src/ra2/mapMood';
@@ -168,5 +169,38 @@ describe('RA2 map-derived look mood', () => {
     const faithfulMood = buildSetup('snow', xmp32s8, 'map', 'faithful', 'off');
     const faithfulLegacy = buildSetup('snow', xmp32s8, 'legacy', 'faithful', 'off');
     expect(faithfulMood.settings).toEqual(faithfulLegacy.settings);
+  });
+});
+
+describe('snow display knee (polish5)', () => {
+  const snowLight: MapMoodLighting = { ambient: 0.8, red: 0.87, green: 1, blue: 1.1 };
+  it('raises the faithful knee on snow and clears it again for legacy or other theatres', () => {
+    const snow = buildSetup('snow', snowLight, 'map').settings;
+    expect(snow.faithfulKnee).toBe(SNOW_FAITHFUL_KNEE);
+    const legacy = buildSetup('snow', snowLight, 'legacy').settings;
+    expect(legacy.faithfulKnee).toBeUndefined();
+    expect(buildSetup('temperate', { red: 1, green: 1, blue: 1 }, 'map').settings.faithfulKnee).toBeUndefined();
+    // A mood switch re-applies onto settings that still carry the knee.
+    const reused: HdSettings = { ...snow };
+    applyMapMood(reused, { theater: 'snow', lighting: snowLight, mode: 'legacy', enhancedLook: true, toneStyle: 'lush2' });
+    expect(reused.faithfulKnee).toBeUndefined();
+  });
+  it('keeps the original open-snow colour up to the knee and never brightens', () => {
+    // Original XMP32S8 open snow (live pair mean) and a bright drift crest.
+    for (const srgb of [
+      [194, 238, 253],
+      [222, 250, 255],
+    ] as const) {
+      const lin = linear(srgb);
+      const old = display(faithfulToneMapRgb(lin));
+      const now = display(faithfulToneMapRgb(lin, SNOW_FAITHFUL_KNEE));
+      for (let c = 0; c < 3; c++) {
+        expect(now[c]).toBeLessThanOrEqual(srgb[c] + 1e-6);
+        expect(now[c]).toBeGreaterThan(old[c]);
+      }
+      expect(luma(now)).toBeGreaterThan(luma(srgb) - 4);
+    }
+    expect(faithfulCurve(0.9, SNOW_FAITHFUL_KNEE)).toBe(0.9);
+    expect(faithfulCurve(1.5, SNOW_FAITHFUL_KNEE)).toBeLessThan(1);
   });
 });

@@ -66,6 +66,8 @@ export class AtmosphereNodes extends SceneLightingUniforms {
   readonly weatherGroundSize = uniform(new Vector2(1, 1));
   readonly moonNeutral = uniform(new Color(1, 1, 1));
   readonly faithfulDisplay = uniform(1);
+  /** Knee of the faithful display shoulder (post.ts FAITHFUL_KNEE by default; HdSettings.faithfulKnee). */
+  readonly faithfulKnee = uniform(0.8);
   /** 1 while the terrain draws the clear water look: shadows on open water are softened and lightened. */
   readonly clearWater = uniform(0);
   private readonly noHeights = emptyHeightGrid();
@@ -127,6 +129,7 @@ export class AtmosphereNodes extends SceneLightingUniforms {
     this.weatherGroundSize.value.copy(source.weatherGroundSize.value);
     this.moonNeutral.value.copy(source.moonNeutral.value);
     this.faithfulDisplay.value = source.faithfulDisplay.value;
+    this.faithfulKnee.value = source.faithfulKnee.value;
     this.clearWater.value = source.clearWater.value;
     this.groundHeightGrid.value = source.groundHeightGrid.value;
     this.groundFrontMax.value = source.groundFrontMax.value;

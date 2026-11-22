@@ -19,6 +19,8 @@ import type { ToneStyle } from './moistTone';
  * `map` derives those look and lush2 parameters from the map's theatre and [Lighting] RGB:
  * - Neutral and near-neutral non-snow maps (`mapTintSpan <= 0.16`, covering XMP27T8 0.00, Unrepent 0.05, RiverRam 0.10,
  *   Transylv 0.10, XMP01T4 0.11, MoonPatr 0.15) take zero weight and stay bit-for-bit identical to `legacy`.
+ * - Snow maps raise the faithful display knee to 0.92 (SNOW_FAITHFUL_KNEE below): the default 0.8 shoulder flattened
+ *   the near-white snow (live XMP32S8 pairs: p99 luma 245 -> 237, blue 253 -> 243).
  * - Snow maps keep their authored [Lighting] hue (`snowWhite: 0`, `snowLift: 1`, `whiteAdapt: 1`, `mapTintAdapt: 0`,
  *   neutral grade tints), overcast diffuse sky (no cloud blotches, no directional sun relight or stretched sun shadows)
  *   and temperate-matched vehicle brightness (`grassLight: 0.9`, `objectShare: 0.5`, calm contrast), while keeping
@@ -26,6 +28,15 @@ import type { ToneStyle } from './moistTone';
  * - Tinted non-snow maps smoothly relax `mapTintAdapt`, grade tints/saturation, and `lush2`'s unlit-grass hue rotation
  *   across `span` 0.16..0.35 so grass, dirt and cliffs all retain the map's [Lighting] mood.
  */
+
+/**
+ * Knee of the snow theatre (HdSettings.faithfulKnee; post.ts faithfulToneMap). Snow ground is nearly all above the
+ * default knee: the original's open snow has its blue channel at sRGB 250-255 and green at 230-245 (XMP32S8, live
+ * pairs), so the default shoulder scaled every snow pixel by about 0.94 and compressed the drifts (p99 luma 245 -> 237,
+ * mid-scale texture -8 %). 0.92 (sRGB ~244) keeps the snow's own values and texture up to there; the curve stays
+ * <= identity, so nothing becomes brighter than the art.
+ */
+export const SNOW_FAITHFUL_KNEE = 0.92;
 
 export const MAP_MOOD_MODES = ['map', 'legacy'] as const;
 export type MapMoodMode = (typeof MAP_MOOD_MODES)[number];
@@ -148,6 +159,8 @@ export function applyMapMoodLook(
     settings.gradeContrast = 0.06;
     settings.gradePivotLift = 0;
     settings.gradeSaturation = 1;
+    // Snow ground lies almost wholly above the default display knee; keep its own values and drift texture (post.ts).
+    settings.faithfulKnee = SNOW_FAITHFUL_KNEE;
     return;
   }
   const w = mapTintWeight(lighting);
@@ -176,6 +189,8 @@ export interface ApplyMapMoodOptions {
  */
 export function applyMapMood(settings: HdSettings, options: ApplyMapMoodOptions): AliveOptions | null {
   const mode = options.mode ?? 'map';
+  // A mood switch re-applies onto restored settings that may still carry the snow knee (Object.assign keeps keys).
+  delete settings.faithfulKnee;
   if (mode === 'legacy') return options.toneAlive ?? null;
   const toneStyle = options.toneStyle ?? 'off';
   // Legacy moist1..3 and lush styles carry their own per-theatre grade tables; mapMood adapts the default look + lush2/off.
