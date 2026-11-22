@@ -32,6 +32,7 @@ import {
 import { parseWeatherParams } from '../../../../packages/hd-renderer/src/weatherParams';
 import { QualityGovernor } from '../../../../packages/hd-renderer/src/qualityGovernor';
 import { FramePacer } from '../../../graphics/framePacer';
+import type { FrameShiftRegion } from '../../../graphics/frameShift';
 import { createWebGpuFrameCapture } from '../../../graphics/webGpuFrameCapture';
 import { t } from '../../shared/i18n/translate';
 import { MENU_UPLOAD_PIXELS, MENU_WARM_PACE, MenuInputClock } from './hdMenuWarm';
@@ -578,6 +579,38 @@ export type HdBridgeControl = (() => void) & {
  * than one object's marks; a neighbour's marks in it stay with the nearer object (frameShift.ts).
  */
 const MOBILE_MARK_BOX = { left: -36, top: -46, right: 36, bottom: 26 } as const;
+
+/** Whether two mark-shift region lists move the same pixels the same way (whole-pixel displacements). */
+function sameShiftRegions(a: readonly FrameShiftRegion[], b: readonly FrameShiftRegion[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const p = a[i]!,
+      q = b[i]!;
+    if (
+      p.anchorX !== q.anchorX ||
+      p.anchorY !== q.anchorY ||
+      Math.round(p.dx) !== Math.round(q.dx) ||
+      Math.round(p.dy) !== Math.round(q.dy) ||
+      p.left !== q.left ||
+      p.top !== q.top ||
+      p.right !== q.right ||
+      p.bottom !== q.bottom ||
+      (p.paintOrder?.[0] ?? null) !== (q.paintOrder?.[0] ?? null) ||
+      (p.paintOrder?.[1] ?? null) !== (q.paintOrder?.[1] ?? null) ||
+      (p.sites?.length ?? -1) !== (q.sites?.length ?? -1)
+    )
+      return false;
+    const sites = p.sites;
+    if (sites)
+      for (let k = 0; k < sites.length; k++) {
+        const s = sites[k]!,
+          t = q.sites![k]!;
+        if (s.x !== t.x || s.y !== t.y || (s.width ?? 1) !== (t.width ?? 1) || (s.height ?? 1) !== (t.height ?? 1))
+          return false;
+      }
+  }
+  return true;
+}
 /** A larger shift (engine pixels) is a teleport or a stale picture: those marks stay where the game drew them. */
 const MARK_SHIFT_LIMIT = 48;
 /** Received states kept for the marks' picture frames, and the longest gap (logic frames) interpolated across. */
@@ -1087,7 +1120,8 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
   let keyUntil = 0;
   /** Battle picture last handed to the page, and the key of the mark shift last set for it (see updateMarkShift). */
   let shiftPicture: VmFrame | null = null;
-  let shiftKey = '';
+  let shiftFrame: number | null = null;
+  let shiftRegions: readonly FrameShiftRegion[] = [];
   /**
    * Engine positions of mobile objects in the most recent received states, oldest first. A picture can show a frame the
    * view has not been handed yet (nativeDrawQueue), so this follows every received state.
@@ -1241,16 +1275,12 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
               dy: shift.dy,
             }))
         : [];
-    const key = regions.length
-      ? `${picture!.stateFrame}:${regions
-          .map(
-            (r) =>
-              `${r.anchorX},${r.anchorY},${Math.round(r.dx)},${Math.round(r.dy)}:${r.paintOrder?.join(',') ?? ''}:${r.sites?.map((s) => `${s.x},${s.y},${s.width ?? 1},${s.height ?? 1}`).join('/') ?? ''}`,
-          )
-          .join(';')}`
-      : '';
-    if (key === shiftKey) return;
-    shiftKey = key;
+    // Compared field by field with the regions last set (what a text key of them told apart), not through a text key:
+    // with a few hundred units on screen that string was rebuilt every frame (perf8 allocation profile).
+    const frame = regions.length ? picture!.stateFrame! : null;
+    if (frame === shiftFrame && sameShiftRegions(regions, shiftRegions)) return;
+    shiftFrame = frame;
+    shiftRegions = regions;
     host.frameRenderer.setRegionShift(regions.length ? { stateFrame: picture!.stateFrame!, regions } : null);
     if (redraw) host.redrawPicture?.();
   };
