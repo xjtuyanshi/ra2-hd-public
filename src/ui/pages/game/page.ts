@@ -1286,6 +1286,7 @@ export async function startVmPage(canvas: HTMLCanvasElement, resumedSource?: Gam
             battleActive: () => hdCleanup?.battleActive?.() ?? false,
             signal: menuAbort.signal,
             pictureGeneration: () => presenter.displayedFrame?.menuGeneration,
+            displayedFrame: () => presenter.displayedFrame,
             onFramePresented: (listener) => {
               menuFrameListeners.add(listener);
               return () => menuFrameListeners.delete(listener);

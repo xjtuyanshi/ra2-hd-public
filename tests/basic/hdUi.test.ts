@@ -2851,3 +2851,324 @@ describe('HD menu slider skin', () => {
     expect(at(1, 48)[3]).toBe(255);
   });
 });
+
+describe('HD setup map preview and faction flags (M_PREVIEW)', () => {
+  it('upscales RGB565/RGBA pixel regions cleanly at 4x with anti-ringing bounds and deterministic hashing', async () => {
+    const { extractFrameRgbRegion, hashFrameRegion, upscalePixelRegion4x } =
+      await import('../../src/graphics/pixelRegionUpscale');
+    const width = 8;
+    const height = 6;
+    const rgb565 = new Uint16Array(width * height);
+    // Diagonal split: dark navy top-left vs bright gold bottom-right.
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        rgb565[y * width + x] = x + y >= 6 ? 0xffe0 : 0x1084;
+      }
+    }
+    const frame = {
+      width,
+      height,
+      pixels: new Uint8Array(0),
+      palette: new Uint8Array(0),
+      rgb565,
+    };
+    const rect = { x: 1, y: 1, width: 6, height: 4 };
+    const h1 = hashFrameRegion(frame, rect);
+    const extracted = extractFrameRgbRegion(frame, rect);
+    expect(h1).not.toBeNull();
+    expect(extracted?.hash).toBe(h1);
+    const out = upscalePixelRegion4x(extracted!.rgb, rect.width, rect.height);
+    expect(out.length).toBe(rect.width * 4 * rect.height * 4 * 4);
+    // Every output texel is opaque and clamped strictly within source RGB bounds (zero ringing / overexposure).
+    for (let p = 0; p < out.length; p += 4) {
+      expect(out[p + 3]).toBe(255);
+      expect(out[p]!).toBeGreaterThanOrEqual(16);
+      expect(out[p]!).toBeLessThanOrEqual(255);
+    }
+    // Mutating a pixel inside rect changes the hash immediately.
+    rgb565[2 * width + 3] = 0xf800;
+    expect(hashFrameRegion(frame, rect)).not.toBe(h1);
+  });
+
+  it('draws 4x HD faction flags and map preview opaquely without clearRect apertures and caches unchanged frames', async () => {
+    const buttons = { normal: 'plate.png', hover: 'plate.png', pressed: 'plate.png', disabled: 'plate.png' };
+    const setupFlags = {
+      file: 'setup-flags@4x.png',
+      scale: 4,
+      size: [47, 23] as [number, number],
+      icons: {
+        rani: [0, 0] as [number, number],
+        usai: [188, 0] as [number, number],
+        rusi: [376, 0] as [number, number],
+      },
+    };
+    // Build synthetic 4x atlas data: rani = cyan [0,200,255], usai = blue [20,60,220], rusi = red [220,20,20].
+    const atlasW = 564;
+    const atlasH = 92;
+    const atlasPixels = new Uint8ClampedArray(atlasW * atlasH * 4);
+    const paintIcon = (ox: number, r: number, g: number, b: number) => {
+      for (let y = 0; y < 92; y++) {
+        for (let x = 0; x < 188; x++) {
+          const p = (y * atlasW + ox + x) * 4;
+          atlasPixels[p] = r;
+          atlasPixels[p + 1] = g;
+          atlasPixels[p + 2] = b;
+          atlasPixels[p + 3] = 255;
+        }
+      }
+    };
+    paintIcon(0, 0, 200, 255);
+    paintIcon(188, 20, 60, 220);
+    paintIcon(376, 220, 20, 20);
+
+    vi.stubGlobal('fetch', async (url: string) => ({
+      ok: true,
+      json: async () =>
+        url.endsWith('menus.json')
+          ? {
+              version: 1,
+              strings: 'strings.json',
+              fontMetrics: 'font.json',
+              controlSkin: 'vector-v1',
+              sliderSkin: 'vector-v1',
+              disabledButtonSkin: 'caption-v1',
+              main: { shell: 'shell.png', buttons },
+              setup: { background: 'setup.png', buttons },
+              setupFlags,
+              themes: {},
+            }
+          : url.endsWith('font.json')
+            ? { version: 1, lineHeight: 17, spacing: 1, glyphs: { 65: [7, 0, 4, 7, 9] } }
+            : {},
+      blob: async () => new Blob([url]),
+    }));
+
+    const flagAtlasBitmap = { width: atlasW, height: atlasH, close: vi.fn(), tag: 'flags' };
+    vi.stubGlobal('createImageBitmap', async (blob: Blob) => {
+      const text = typeof blob.text === 'function' ? await blob.text() : '';
+      if (text.endsWith('setup-flags@4x.png')) return flagAtlasBitmap;
+      return { width: 16, height: 16, close: vi.fn() };
+    });
+
+    let putImageDataCalls = 0;
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class {
+        constructor(
+          public width: number,
+          public height: number,
+        ) {}
+        getContext() {
+          return {
+            drawImage: () => {},
+            getImageData: (_x: number, _y: number, w: number, h: number) =>
+              w === atlasW && h === atlasH
+                ? { data: atlasPixels, width: w, height: h }
+                : { data: new Uint8ClampedArray(w * h * 4), width: w, height: h },
+            putImageData: (img: { width: number; height: number }) => {
+              if (img.width === 580 && img.height === 452) putImageDataCalls++;
+            },
+          };
+        }
+      },
+    );
+    vi.stubGlobal(
+      'ImageData',
+      class {
+        constructor(
+          public data: Uint8ClampedArray,
+          public width: number,
+          public height: number,
+        ) {}
+      },
+    );
+
+    const control = (id: number, className = 'Static'): MenuControlSnapshot => ({
+      hwnd: id + 100,
+      parent: 1,
+      id,
+      className,
+      style: 0,
+      text: 'A',
+      textComplete: true,
+      rect: { x: 20, y: 20, width: 150, height: 24 },
+      visible: true,
+      enabled: true,
+      focused: false,
+      pressed: false,
+    });
+    const list = (id: number, className: string): MenuControlSnapshot => ({
+      ...control(id, className),
+      items: ['A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A'],
+      itemsComplete: true,
+      selection: 1,
+      topIndex: 0,
+      itemHeight: 18,
+      visibleRows: 1,
+      ...(className === 'ComboBox'
+        ? { popup: { dropped: false, rect: { x: 20, y: 44, width: 150, height: 150 }, topIndex: 0 } }
+        : {}),
+      ...(id === 1698 ? { itemColors: Array.from({ length: 11 }, () => 0xff0000) } : {}),
+    });
+    const snapshot: MenuSnapshot = {
+      width: 800,
+      height: 600,
+      dialogHwnd: 1,
+      generation: 3,
+      complete: true,
+      moviePlaying: false,
+      pointer: { x: 0, y: 0 },
+      controls: [
+        { ...control(0, '#32770'), hwnd: 1, parent: 0, rect: { x: 0, y: 0, width: 800, height: 600 } },
+        {
+          ...list(1696, 'ListBox'),
+          edit: { caret: 0, firstVisible: 0, caretVisible: false, caretColor: 0xffff00 },
+        },
+        ...[1697, 1698, 1699, 1901].map((id) => list(id, 'ComboBox')),
+        { ...control(1754), rect: { x: 225, y: 59, width: 49, height: 21 } },
+        { ...control(1128), rect: { x: 644, y: 37, width: 145, height: 113 } },
+        ...[1559, 1450, 1472].map((id) => control(id, 'Button')),
+        ...[1686, 1683, 1358, 1690, 1693].map((id) => ({ ...control(id, 'Button'), checked: 0 })),
+        ...[1292, 1297, 1321].map((id, i) => ({
+          ...control(id, 'msctls_trackbar32'),
+          rect: { x: 404, y: 286 + i * 26, width: 129, height: 22 },
+          slider: {
+            min: 0,
+            max: 6,
+            value: 5,
+            valueText: 'A',
+            groove: { x: 404, y: 286 + i * 26, width: 79, height: 22 },
+            thumb: { x: 459, y: 286 + i * 26, width: 12, height: 22 },
+          },
+        })),
+      ],
+    };
+
+    const pack565 = (r: number, g: number, b: number) => ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3);
+    const rgb565 = new Uint16Array(800 * 600);
+    const fillRect565 = (rx: number, ry: number, rw: number, rh: number, c: number) => {
+      for (let y = ry; y < ry + rh; y++) {
+        for (let x = rx; x < rx + rw; x++) rgb565[y * 800 + x] = c;
+      }
+    };
+    // Paint native rusi [220,20,20] inside 1754 (226, 59, 47, 21) and map terrain inside 1128 (644, 37, 145, 113).
+    fillRect565(226, 59, 47, 21, pack565(220, 20, 20));
+    fillRect565(644, 37, 145, 113, pack565(60, 120, 70));
+    let displayedFrame = {
+      menuGeneration: 3,
+      width: 800,
+      height: 600,
+      pixels: new Uint8Array(0),
+      palette: new Uint8Array(0),
+      rgb565,
+    };
+
+    const { ctx, calls } = recording();
+    (ctx as unknown as { getTransform: () => object }).getTransform = () => ({
+      a: 2,
+      b: 0,
+      c: 0,
+      d: 2,
+      e: 0,
+      f: 0,
+    });
+    const canvas = {
+      style: {} as Record<string, string>,
+      dataset: {} as Record<string, string>,
+      width: 0,
+      height: 0,
+      setAttribute: vi.fn(),
+      getContext: () => ctx,
+      remove: vi.fn(),
+    };
+    const frames: FrameRequestCallback[] = [];
+    const polls: (() => void)[] = [];
+    vi.stubGlobal('document', { createElement: () => canvas, pointerLockElement: null });
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb));
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    vi.stubGlobal(
+      'window',
+      Object.assign(new EventTarget(), { devicePixelRatio: 2, setTimeout: (cb: () => void) => polls.push(cb) }),
+    );
+    const screen = Object.assign(new EventTarget(), {
+      offsetLeft: 0,
+      offsetTop: 0,
+      clientWidth: 800,
+      clientHeight: 600,
+      parentElement: { appendChild: vi.fn() },
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+    });
+
+    const menus = await startHdMenus({
+      screen: screen as unknown as HTMLCanvasElement,
+      vm: { getMenuSnapshot: async () => structuredClone(snapshot) } as unknown as Parameters<
+        typeof startHdMenus
+      >[0]['vm'],
+      side: () => 0,
+      pageCursorAvailable: () => true,
+      frameSize: () => ({ width: 800, height: 600 }),
+      pictureGeneration: () => displayedFrame.menuGeneration,
+      displayedFrame: () => displayedFrame,
+    });
+    try {
+      await settle();
+      putImageDataCalls = 0;
+      while (frames.length) frames.shift()!(0);
+      expect(canvas.style.display).toBe('block');
+      // Only the full-canvas clearRect(0, 0, ...) ran; zero aperture clearRects on 1128 or 1754!
+      const apertureClears = calls.filter(({ name, args }) => name === 'clearRect' && (args[0] !== 0 || args[1] !== 0));
+      expect(apertureClears).toEqual([]);
+      // 1754 matched rusi (sx=376) from setup-flags@4x.png at x=226, y=59!
+      expect(
+        calls.some(
+          ({ name, args }) =>
+            name === 'drawImage' && args[0] === flagAtlasBitmap && args[1] === 376 && args[5] === 226 && args[6] === 59,
+        ),
+      ).toBe(true);
+      // 1128 upscaled once (580x452) and drew at (644, 37, 145, 113).
+      expect(putImageDataCalls).toBe(1);
+      expect(
+        calls.some(
+          ({ name, args }) =>
+            name === 'drawImage' && args[1] === 644 && args[2] === 37 && args[3] === 145 && args[4] === 113,
+        ),
+      ).toBe(true);
+
+      // Re-rendering an unchanged frame hits both caches (0 new putImageData calls).
+      calls.length = 0;
+      putImageDataCalls = 0;
+      snapshot.generation = 4;
+      displayedFrame = { ...displayedFrame, menuGeneration: 4 };
+      polls.shift()!();
+      await settle();
+      while (frames.length) frames.shift()!(0);
+      expect(putImageDataCalls).toBe(0);
+
+      // Changing 1754 to rani [0,200,255] and mutating 1128 updates both immediately.
+      fillRect565(226, 59, 47, 21, pack565(0, 200, 255));
+      fillRect565(650, 50, 20, 20, pack565(200, 180, 40));
+      calls.length = 0;
+      snapshot.generation = 5;
+      displayedFrame = { ...displayedFrame, menuGeneration: 5 };
+      polls.shift()!();
+      await settle();
+      while (frames.length) frames.shift()!(0);
+      expect(putImageDataCalls).toBe(1);
+      expect(
+        calls.some(
+          ({ name, args }) =>
+            name === 'drawImage' && args[0] === flagAtlasBitmap && args[1] === 0 && args[5] === 226 && args[6] === 59,
+        ),
+      ).toBe(true);
+    } finally {
+      menus?.dispose();
+    }
+  });
+});
