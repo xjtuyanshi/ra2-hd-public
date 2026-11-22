@@ -854,6 +854,43 @@ describe('HD sidebar drawing', () => {
       ).toBe(0);
     },
   );
+  it('draws HD disabled and pressedActive tab frames without leaving native tab apertures', () => {
+    const fullTabBitmap = { width: 560, height: 400 } as ImageBitmap;
+    const fullTabArt: NonNullable<ChromeAssets['tabs']> = {
+      file: 'tabs.png',
+      scale: 4,
+      bitmap: fullTabBitmap,
+      frames: Array.from({ length: 4 }, (_, tab) =>
+        (['normal', 'active', 'pressed', 'disabled', 'pressedActive'] as const).map((state, column) => ({
+          tab,
+          state,
+          rect: { x: column * 112, y: tab * 100, width: 112, height: 100 },
+        })),
+      ).flat(),
+    };
+    const withFullTabs: UiAssets = { ...fallback, chrome: () => ({ ...chrome, tabs: fullTabArt }) };
+    const s = hdSidebar();
+    s.radarActive = false;
+    s.cameos = [];
+    s.tabFrames = [4, 2, 2, 0];
+    // Every native tab state 0..4 resolves in the 5-state HD atlas, so transparentRects punches zero holes in sidebar.
+    expect(transparentRects(s, withFullTabs)).toEqual([
+      { x: 632, y: 0, width: 168, height: 600 },
+      { x: 0, y: 568, width: 632, height: 32 },
+    ]);
+    const { ctx, calls } = recording();
+    drawSidebar(ctx, s, withFullTabs, { scale: 1, time: 0 });
+    expect(
+      calls
+        .filter((call) => call.name === 'drawImage' && call.args[0] === fullTabBitmap)
+        .map((call) => [call.args[1], call.args[2]]),
+    ).toEqual([
+      [448, 0], // tab 0: pressedActive (col 4)
+      [336, 100], // tab 1: disabled (col 3)
+      [336, 200], // tab 2: disabled (col 3)
+      [0, 300], // tab 3: normal (col 0)
+    ]);
+  });
   it('retains existing tab pulse/glow/disabled shading when chrome has no tab atlas', () => {
     const s = hdSidebar();
     s.cameos = [];

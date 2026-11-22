@@ -146,8 +146,8 @@ class ChromeTests(unittest.TestCase):
     def test_tabs_ecc_recovers_shift_restores_native_alpha_and_only_patches_tabs(self):
         paths = self.make_tabs()
         layout = chrome.tabs_sheet({"Test": paths}, self.job, scale=2)
-        self.assertEqual(layout["states"], ["normal", "active", "pressed"])
-        self.assertEqual(len(layout["cells"]), 12)
+        self.assertEqual(layout["states"], ["normal", "active", "disabled", "pressed", "pressedActive"])
+        self.assertEqual(len(layout["cells"]), 20)
         self.assertNotIn("{GRID}", (self.job / "prompt.txt").read_text())
         reference = cameos.load_image(self.job / "input.png")
         shift = np.float32([[1, 0, 3], [0, 1, 2]])
