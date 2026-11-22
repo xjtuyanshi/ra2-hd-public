@@ -121,6 +121,14 @@ export interface GameCommandGlyph {
   rows: number[];
 }
 
+export interface GameCommandTextLine {
+  text: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface GameCommandText {
   source: GameCommandStrokeSource;
   text: string;
@@ -130,6 +138,8 @@ export interface GameCommandText {
   owner?: number;
   anchor?: { x: number; y: number };
   glyphs: GameCommandGlyph[];
+  /** Per-line engine BitFont layout boxes (exact UTF-16 substring, origin, advance width and cell height). */
+  lines?: GameCommandTextLine[];
 }
 
 export interface GameCommandBuildingGhost {
@@ -157,6 +167,10 @@ export type GameCommandStrokeSource =
   | 'control-group'
   | 'primary-label'
   | 'mind-control-line'
+  | 'timer'
+  | 'message'
+  | 'tactical-text'
+  | 'beacon'
   | 'other';
 
 export type GameCommandStroke = {
@@ -166,7 +180,7 @@ export type GameCommandStroke = {
   owner?: number;
   anchor?: { x: number; y: number };
 } & (
-  | { kind: 'fill'; rect: GameCommandRect; clip?: GameCommandRect }
+  | { kind: 'fill'; rect: GameCommandRect; clip?: GameCommandRect; alpha?: number }
   | { kind: 'rect'; rect: GameCommandRect; clip?: GameCommandRect }
   | {
       kind: 'line';

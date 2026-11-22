@@ -71,6 +71,7 @@ type Category =
   | 'mindControlLines'
   | 'buildingGhost'
   | 'planningLines'
+  | 'tacticalText'
   | 'pipsScope'
   | 'always';
 
@@ -91,8 +92,14 @@ export const YR_JOURNAL_KIND = {
   dashedLine0: 10,
   /** DSurface +0x58 DrawRect 0x7BAD90 (RectangleStruct* rect, colour). */
   rect: 11,
-  /** BitFont::BlitString 0x434B90 (BitFont* font, DSurface* surface, wchar_t* text, x, y, w, h). */
+  /** BitFont::BlitString 0x434B90 (BitFont* font, DSurface* surface, wchar_t* text, x, y, maxChars, fadeLen). */
   text: 12,
+  /** Continuation chunk of UTF-16 codepoints (`+4..+127`, up to 62 codepoints) following `text` or `textWrapped`. */
+  textMore: 13,
+  /** DSurface +0x1C FillRectTrans 0x4BB830 (RectangleStruct* rect, ColorStruct* rgb, int opacityPercent). */
+  fillRectTrans: 14,
+  /** BitFont::BlitWrappedString 0x434CD0 (BitFont* font, Surface* surface, wchar_t* text, x, y, w, h, ...). */
+  textWrapped: 15,
 } as const;
 /** Journal scope ids (`GateAction` scope `id`): which caller issued a recorded primitive. 0 is a scope without id. */
 export const YR_JOURNAL_SCOPE = {
@@ -115,6 +122,10 @@ export const YR_JOURNAL_SCOPE = {
   planningNodes: 17,
   planningHover: 18,
   buildingGhost: 19,
+  timer: 20,
+  message: 21,
+  tacticalBanner: 22,
+  beaconText: 23,
 } as const;
 /** PLACE.SHP pointer global: CellClass 0x47EC90 and 0x6D5030 pass [0x8A03FC] to CC_Draw_Shape (0x47EF52, 0x47EF9D). */
 export const YR_PLACE_SHAPE_GLOBAL = 0x008a_03fc;
@@ -197,13 +208,28 @@ const FILL_RECT_EX_RECORD: GateRecordSpec = {
     { arg: 1, dwords: 4, slot: 1 },
   ],
 };
+const FILL_RECT_TRANS_RECORD: GateRecordSpec = {
+  id: YR_JOURNAL_KIND.fillRectTrans,
+  args: 3,
+  // FillRectTrans(RectangleStruct* rectangle, ColorStruct* rgb, int opacity) at DSurface vtable +0x1C (0x4BB830).
+  deref: [
+    { arg: 0, dwords: 4, slot: 0 },
+    { arg: 1, dwords: 1, slot: 1 },
+  ],
+};
 const TEXT_RECORD: GateRecordSpec = {
   id: YR_JOURNAL_KIND.text,
   args: 7,
-  // BitFont::BlitString 0x434B90 (BitFont* font, DSurface* surface, wchar_t* text, x, y, w, h).
-  // Copies up to 14 UTF-16 codepoints at +40..+67, font colour/spacing (+0x24..+0x2F) in slot 0,
-  // font clip bounds (+0x30..+0x3F) in slot 1, and font flags (+0x40..+0x43) in slot 2.
-  wideString: { arg: 2, maxChars: 14, offset: 40 },
+  // BitFont::BlitString 0x434B90 (BitFont* font, DSurface* surface, wchar_t* text, x, y, maxChars, fadeLen).
+  // Copies up to 14 UTF-16 codepoints at +40..+67 (plus up to 3 continuation records of 62 codepoints for long lines),
+  // font colour/spacing (+0x24..+0x2F) in slot 0, font clip bounds (+0x30..+0x3F) in slot 1, and flags (+0x40..+0x43) in slot 2.
+  wideString: {
+    arg: 2,
+    maxChars: 14,
+    offset: 40,
+    continuationId: YR_JOURNAL_KIND.textMore,
+    maxContinuations: 3,
+  },
   deref: [
     { arg: 0, offset: 0x24, dwords: 3, slot: 0 },
     { arg: 0, offset: 0x30, dwords: 4, slot: 1 },
@@ -213,6 +239,23 @@ const TEXT_RECORD: GateRecordSpec = {
     ...CONTROL_GROUP_SCOPE_SWITCH,
     { scope: YR_JOURNAL_SCOPE.waypointBefore, switch: 'overlay:waypoint-marks' },
     { scope: YR_JOURNAL_SCOPE.waypointAfter, switch: 'overlay:waypoint-marks' },
+  ],
+};
+const TEXT_WRAPPED_RECORD: GateRecordSpec = {
+  id: YR_JOURNAL_KIND.textWrapped,
+  args: 9,
+  // BitFont::BlitWrappedString 0x434CD0 (BitFont* font, Surface* surface, wchar_t* text, x, y, w, h, ?, alignFlags, ?).
+  wideString: {
+    arg: 2,
+    maxChars: 10,
+    offset: 48,
+    continuationId: YR_JOURNAL_KIND.textMore,
+    maxContinuations: 3,
+  },
+  deref: [
+    { arg: 0, offset: 0x24, dwords: 3, slot: 0 },
+    { arg: 0, offset: 0x30, dwords: 4, slot: 1 },
+    { arg: 0, offset: 0x40, dwords: 1, slot: 2 },
   ],
 };
 /**
@@ -498,6 +541,22 @@ export const YR_PASSTHROUGH_GATES: readonly YrGate[] = [
       elseUnscope: true,
     },
   },
+  // Tactical bitmap-font HUD text:
+  // - 0x6D4B50 DrawTimers (mission timer 0x6D49AA, superweapon timers 0x6D4A6B, blackout timers 0x6D4B08; updates 0s flash state)
+  // - 0x6D4E20 TacticalClass::DrawBanner (0x6D4B2B centered campaign/trigger text; SHP banners pass through unfiltered)
+  // - 0x5D49A0 MessageListClass::Draw (0x4F455D EVA subtitles, chat, system lines and active chat input/cursor; updates teleprinter)
+  // - 0x55F1E0 tactical FPS / network stats overlay (0x4F457E when [0xA8B8B4] != 0)
+  // - 0x430250 BeaconClass::Draw (0x430B64 inside BeaconManagerClass::Draw; PBEACON.SHP passes through unfiltered)
+  {
+    name: 'overlay:timer',
+    category: 'tacticalText',
+    site: { kind: 'entry', address: 0x006d_4b50, prologue: [0x81, 0xec, 0x34, 0x06, 0x00, 0x00] },
+    action: { kind: 'scope', id: YR_JOURNAL_SCOPE.timer },
+  },
+  scopeCall('overlay:banner', 'tacticalText', 0x006d_4b2b, 0x006d_4e20, YR_JOURNAL_SCOPE.tacticalBanner),
+  scopeCall('overlay:messages', 'tacticalText', 0x004f_455d, 0x005d_49a0, YR_JOURNAL_SCOPE.message),
+  scopeCall('overlay:net-stats', 'tacticalText', 0x004f_457e, 0x0055_f1e0, YR_JOURNAL_SCOPE.tacticalBanner),
+  scopeCall('overlay:beacon', 'tacticalText', 0x0043_0b64, 0x0043_0250, YR_JOURNAL_SCOPE.beaconText),
   // Blitters: return early only while called from inside a suppressed draw.
   {
     name: 'blit:shape',
@@ -509,9 +568,16 @@ export const YR_PASSTHROUGH_GATES: readonly YrGate[] = [
   {
     name: 'blit:bitfont',
     category: 'always',
-    // BitFont::BlitString 0x434B90 (BitFont* font, DSurface* surface, wchar_t* text, x, y, w, h; ret 0x1c).
+    // BitFont::BlitString 0x434B90 (BitFont* font, DSurface* surface, wchar_t* text, x, y, maxChars, fadeLen; ret 0x1c).
     site: { kind: 'entry', address: 0x0043_4b90, prologue: [0x56, 0x8b, 0x74, 0x24, 0x08, 0x57] },
     action: { kind: 'blit', returnBytes: 0x1c, record: TEXT_RECORD },
+  },
+  {
+    name: 'blit:bitfont-wrapped',
+    category: 'always',
+    // BitFont::BlitWrappedString 0x434CD0 (BitFont* font, Surface* surface, wchar_t* text, x, y, w, h, ...; ret 0x28).
+    site: { kind: 'entry', address: 0x0043_4cd0, prologue: [0x83, 0xec, 0x30, 0x53, 0x55, 0x56] },
+    action: { kind: 'blit', returnBytes: 0x28, record: TEXT_WRAPPED_RECORD },
   },
   {
     name: 'blit:voxel',
@@ -537,7 +603,7 @@ export const YR_PASSTHROUGH_GATES: readonly YrGate[] = [
       [0x10, 0x004b_b620, 0x0c, 'fill-rect-ex', FILL_RECT_EX_RECORD],
       [0x14, 0x004b_b5f0, 0x08, 'fill-rect', FILL_RECT_RECORD],
       [0x18, 0x007b_bab0, 0x04, 'fill'],
-      [0x1c, 0x004b_b830, 0x0c, 'fill-rect-trans'],
+      [0x1c, 0x004b_b830, 0x0c, 'fill-rect-trans', FILL_RECT_TRANS_RECORD],
       [0x20, 0x007b_b350, 0x24, 'ellipse'],
       [0x24, 0x007b_aeb0, 0x08, 'set-pixel'],
       [0x2c, 0x007b_a610, 0x10, 'line-ex'],
@@ -624,7 +690,7 @@ const YR_GATE_THREAD = { currentAddress: HYPERCALL_THREAD_CURRENT, owner: 0 } as
 
 const DATA_BYTES = GATE_DATA.size;
 const CODE_BYTES = 0x3000;
-const JOURNAL_CODE_BYTES = 0x6000;
+const JOURNAL_CODE_BYTES = 0x8000;
 
 const OVERLAY_CATEGORIES: ReadonlySet<Category> = new Set([
   'dragBand',
@@ -641,6 +707,7 @@ const OVERLAY_CATEGORIES: ReadonlySet<Category> = new Set([
   'mindControlLines',
   'buildingGhost',
   'planningLines',
+  'tacticalText',
   'pipsScope',
 ]);
 

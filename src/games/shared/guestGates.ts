@@ -90,8 +90,19 @@ export type GateAction =
 export interface GateRecordSpec {
   readonly id: number;
   readonly args: number;
-  readonly deref?: readonly { readonly arg: number; readonly offset?: number; readonly dwords: number; readonly slot: 0 | 1 | 2 }[];
-  readonly wideString?: { readonly arg: number; readonly maxChars: number; readonly offset: number };
+  readonly deref?: readonly {
+    readonly arg: number;
+    readonly offset?: number;
+    readonly dwords: number;
+    readonly slot: 0 | 1 | 2;
+  }[];
+  readonly wideString?: {
+    readonly arg: number;
+    readonly maxChars: number;
+    readonly offset: number;
+    readonly continuationId?: number;
+    readonly maxContinuations?: number;
+  };
   readonly shapeFilter?: { readonly arg: number; readonly address: number; readonly orScopes?: readonly number[] };
   readonly scopeSwitches?: readonly { readonly scope: number; readonly switch: string }[];
   /** Calls the shape filter rejects may still be kept as compact marks (needs `shapeFilter` and a mark area). */
@@ -498,6 +509,7 @@ export class GuestGateBuilder {
       throw new Error('bad record argument count');
     if (spec.wideString) {
       const ws = spec.wideString;
+      const maxCont = ws.maxContinuations ?? 3;
       if (
         !Number.isInteger(ws.arg) ||
         ws.arg < 0 ||
@@ -506,7 +518,14 @@ export class GuestGateBuilder {
         ws.maxChars < 1 ||
         !Number.isInteger(ws.offset) ||
         ws.offset < 12 + 4 * spec.args ||
-        ws.offset + 2 * ws.maxChars > GATE_JOURNAL.derefOffsets[0]!
+        ws.offset + 2 * ws.maxChars > GATE_JOURNAL.derefOffsets[0]! ||
+        (ws.continuationId !== undefined &&
+          (!Number.isInteger(ws.continuationId) ||
+            ws.continuationId < 1 ||
+            ws.continuationId > 255 ||
+            !Number.isInteger(maxCont) ||
+            maxCont < 1 ||
+            maxCont > 8))
       )
         throw new Error('bad record wideString');
     }
@@ -526,7 +545,10 @@ export class GuestGateBuilder {
     // Zero payload (+12 .. +115) so reused slots after a frame flip never carry bytes from an earlier frame.
     asm.raw(0x8d, 0x7b, 0x0c); // lea edi, [ebx + 12]
     asm.raw(0x31, 0xc0); // xor eax, eax
-    asm.raw(0xb9).u32((GATE_JOURNAL.scope - 12) / 4).raw(0xf3, 0xab); // mov ecx, 26; rep stosd
+    asm
+      .raw(0xb9)
+      .u32((GATE_JOURNAL.scope - 12) / 4)
+      .raw(0xf3, 0xab); // mov ecx, 26; rep stosd
     asm.raw(0x89, 0xd8); // mov eax, ebx
     if (spec.args) {
       asm.raw(0x8d, 0x74, 0x24, 0x10); // lea esi, [esp + 16]
@@ -548,6 +570,46 @@ export class GuestGateBuilder {
       asm.raw(0x83, 0xc6, 0x02); // add esi, 2
       asm.raw(0x83, 0xc7, 0x02); // add edi, 2
       asm.raw(0x49).jne(loopWs); // dec ecx; jne loopWs
+      if (ws.continuationId !== undefined) {
+        const contNext = `gate:${index}:ws:cont-next`,
+          contLoop = `gate:${index}:ws:cont-loop`,
+          contFull = `gate:${index}:ws:cont-full`,
+          contDone = `gate:${index}:ws:cont-done`;
+        const maxCont = ws.maxContinuations ?? 3;
+        const charsPerCont = (GATE_JOURNAL.recordSize - 4) / 2;
+        asm.raw(0x53); // push ebx (preserve main record base)
+        asm.raw(0xbb).u32(maxCont); // mov ebx, maxCont
+        asm.label(contNext);
+        asm.raw(0x66, 0x83, 0x3e, 0x00).je(contDone); // cmp word [esi], 0; je contDone
+        asm.movEaxMem(at(GATE_JOURNAL.writePointer));
+        asm.cmpEaxMem(at(GATE_JOURNAL.limit)).ja(contFull);
+        asm.raw(0x8d, 0x88).u32(GATE_JOURNAL.recordSize); // lea ecx, [eax + recordSize]
+        asm.movMemEcx(at(GATE_JOURNAL.writePointer));
+        asm.raw(0xc7, 0x00).u32(ws.continuationId); // mov dword [eax], continuationId
+        asm.raw(0x89, 0xc2); // mov edx, eax
+        asm.raw(0x8d, 0x7a, 0x04); // lea edi, [edx + 4]
+        asm.raw(0x31, 0xc0); // xor eax, eax
+        asm
+          .raw(0xb9)
+          .u32((GATE_JOURNAL.recordSize - 4) / 4)
+          .raw(0xf3, 0xab); // mov ecx, 31; rep stosd
+        asm.raw(0x8d, 0x7a, 0x04); // lea edi, [edx + 4]
+        asm.raw(0xb9).u32(charsPerCont); // mov ecx, 62
+        asm.label(contLoop);
+        asm.raw(0x66, 0x8b, 0x16); // mov dx, [esi]
+        asm.raw(0x66, 0x85, 0xd2).je(contDone); // test dx, dx; je contDone
+        asm.raw(0x66, 0x89, 0x17); // mov [edi], dx
+        asm.raw(0x83, 0xc6, 0x02); // add esi, 2
+        asm.raw(0x83, 0xc7, 0x02); // add edi, 2
+        asm.raw(0x49).jne(contLoop); // dec ecx; jne contLoop
+        asm.raw(0x4b).jne(contNext); // dec ebx; jne contNext
+        asm.jmp(contDone);
+        asm.label(contFull);
+        asm.incMem(at(GATE_JOURNAL.overflow));
+        asm.label(contDone);
+        asm.raw(0x5b); // pop ebx
+        asm.raw(0x89, 0xd8); // mov eax, ebx
+      }
       asm.label(skipWs);
     }
     (spec.deref ?? []).forEach((block, i) => {
@@ -612,8 +674,7 @@ export class GuestGateBuilder {
     if (!journal || !layout || layout.markCapacity < 1) throw new Error('mark gates need a journal mark area');
     const valid = (value: number | undefined, limit: number): value is number =>
       value !== undefined && Number.isInteger(value) && value >= 0 && value <= limit;
-    const scopes: readonly GateMarkScope[] =
-      spec.scopes ?? (spec.scope !== undefined ? [{ scope: spec.scope }] : []);
+    const scopes: readonly GateMarkScope[] = spec.scopes ?? (spec.scope !== undefined ? [{ scope: spec.scope }] : []);
     const seenScopes = new Set<number>();
     if (
       !valid(spec.id, 255) ||

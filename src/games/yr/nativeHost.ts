@@ -355,43 +355,68 @@ export function createYrNativeHouseTailDiscovery(
  * bitmap array once per font change.
  */
 export function createYrNativeBitFontDiscovery(accessor: () => GuestMemoryAccessor): () => readonly NativeHostRange[] {
+  const FONT_GLOBALS = [YR_BITFONT_GLOBAL, 0x00ac_4618] as const; // GAME.FNT and optional IME composition BitFont*.
   let key = '';
   let ranges: readonly NativeHostRange[] = [];
   return () => {
     const memory = accessor();
-    const fontPtr = memory.u32(YR_BITFONT_GLOBAL);
-    if (!fontPtr) {
+    const keyParts: string[] = [];
+    const specs: {
+      fontPtr: number;
+      setPtr: number;
+      indexTable: number;
+      dataBase: number;
+      glyphCount: number;
+      stride: number;
+      fallbackRec: number;
+      recLen: number;
+    }[] = [];
+    for (const globalAddr of FONT_GLOBALS) {
+      const fontPtr = memory.u32(globalAddr);
+      if (!fontPtr || fontPtr < L.minPointer || fontPtr % 4 || fontPtr + 0x44 > memory.size) continue;
+      if (memory.u32(fontPtr) !== YR_BITFONT_VTABLE) continue;
+      const setPtr = memory.u32(fontPtr + 0x04);
+      if (setPtr < L.minPointer || setPtr % 4 || setPtr + 0x24 > memory.size) continue;
+      const rowPitch = memory.i32(fontPtr + 0x18);
+      const height = memory.i32(setPtr + 0x08);
+      const glyphCount = memory.i32(setPtr + 0x10);
+      const stride = memory.i32(setPtr + 0x14);
+      const indexTable = memory.u32(setPtr + 0x18);
+      const dataBase = memory.u32(setPtr + 0x1c);
+      const fallbackRec = memory.u32(fontPtr + 0x08);
+      if (
+        rowPitch < 1 ||
+        rowPitch > 4 ||
+        height < 1 ||
+        height > 32 ||
+        glyphCount < 1 ||
+        glyphCount > 65536 ||
+        stride < 1 + rowPitch * height ||
+        stride > 256 ||
+        indexTable < L.minPointer ||
+        indexTable + 0x20000 > memory.size ||
+        dataBase < L.minPointer ||
+        dataBase + glyphCount * stride > memory.size
+      )
+        continue;
+      keyParts.push(`${fontPtr}:${setPtr}:${indexTable}:${dataBase}:${glyphCount}:${stride}:${fallbackRec}`);
+      specs.push({
+        fontPtr,
+        setPtr,
+        indexTable,
+        dataBase,
+        glyphCount,
+        stride,
+        fallbackRec,
+        recLen: 1 + rowPitch * height,
+      });
+    }
+    if (!specs.length) {
       key = '';
       ranges = [];
       return ranges;
     }
-    if (fontPtr < L.minPointer || fontPtr % 4 || fontPtr + 0x44 > memory.size) return [];
-    if (memory.u32(fontPtr) !== YR_BITFONT_VTABLE) return [];
-    const setPtr = memory.u32(fontPtr + 0x04);
-    if (setPtr < L.minPointer || setPtr % 4 || setPtr + 0x24 > memory.size) return [];
-    const rowPitch = memory.i32(fontPtr + 0x18);
-    const height = memory.i32(setPtr + 0x08);
-    const glyphCount = memory.i32(setPtr + 0x10);
-    const stride = memory.i32(setPtr + 0x14);
-    const indexTable = memory.u32(setPtr + 0x18);
-    const dataBase = memory.u32(setPtr + 0x1c);
-    const fallbackRec = memory.u32(fontPtr + 0x08);
-    if (
-      rowPitch < 1 ||
-      rowPitch > 4 ||
-      height < 1 ||
-      height > 32 ||
-      glyphCount < 1 ||
-      glyphCount > 65536 ||
-      stride < 1 + rowPitch * height ||
-      stride > 256 ||
-      indexTable < L.minPointer ||
-      indexTable + 0x20000 > memory.size ||
-      dataBase < L.minPointer ||
-      dataBase + glyphCount * stride > memory.size
-    )
-      return [];
-    const nextKey = `${fontPtr}:${setPtr}:${indexTable}:${dataBase}:${glyphCount}:${stride}:${fallbackRec}`;
+    const nextKey = keyParts.join('|');
     if (key === nextKey) return ranges;
     const pages = new Set<number>();
     const add = (address: number, length: number) => {
@@ -399,11 +424,13 @@ export function createYrNativeBitFontDiscovery(accessor: () => GuestMemoryAccess
       for (let page = Math.floor(address / PAGE_BYTES) * PAGE_BYTES; page < address + length; page += PAGE_BYTES)
         pages.add(page);
     };
-    add(fontPtr, 0x44);
-    add(setPtr, 0x24);
-    add(indexTable, 0x20000);
-    add(dataBase, glyphCount * stride);
-    if (fallbackRec >= L.minPointer) add(fallbackRec, 1 + rowPitch * height);
+    for (const s of specs) {
+      add(s.fontPtr, 0x44);
+      add(s.setPtr, 0x24);
+      add(s.indexTable, 0x20000);
+      add(s.dataBase, s.glyphCount * s.stride);
+      if (s.fallbackRec >= L.minPointer) add(s.fallbackRec, s.recLen);
+    }
     ranges = pageRanges(pages);
     key = nextKey;
     return ranges;

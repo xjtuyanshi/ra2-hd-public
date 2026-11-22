@@ -350,10 +350,36 @@ describe('命令叠加层 HD 绘制', () => {
     drawCommandStrokes(
       mc.ctx,
       [
-        { source: 'mind-control-line', owner: 0x10, kind: 'fill', colour: 0xf81f, rect: { x: 99, y: 99, width: 3, height: 3 } },
-        { source: 'mind-control-line', owner: 0x10, kind: 'fill', colour: 0xf81f, rect: { x: 199, y: 99, width: 3, height: 3 } },
-        { source: 'mind-control-line', owner: 0x10, kind: 'line', colour: 0xf81f, from: { x: 100, y: 100 }, to: { x: 150, y: 90 } },
-        { source: 'mind-control-line', owner: 0x10, kind: 'line', colour: 0xf81f, from: { x: 150, y: 90 }, to: { x: 200, y: 100 } },
+        {
+          source: 'mind-control-line',
+          owner: 0x10,
+          kind: 'fill',
+          colour: 0xf81f,
+          rect: { x: 99, y: 99, width: 3, height: 3 },
+        },
+        {
+          source: 'mind-control-line',
+          owner: 0x10,
+          kind: 'fill',
+          colour: 0xf81f,
+          rect: { x: 199, y: 99, width: 3, height: 3 },
+        },
+        {
+          source: 'mind-control-line',
+          owner: 0x10,
+          kind: 'line',
+          colour: 0xf81f,
+          from: { x: 100, y: 100 },
+          to: { x: 150, y: 90 },
+        },
+        {
+          source: 'mind-control-line',
+          owner: 0x10,
+          kind: 'line',
+          colour: 0xf81f,
+          from: { x: 150, y: 90 },
+          to: { x: 200, y: 100 },
+        },
       ],
       1,
       false,
@@ -384,8 +410,26 @@ describe('命令叠加层 HD 绘制', () => {
     drawCommandBuildingGhost(
       gh.ctx,
       [
-        { type: 'GAPOWR', house: 0, colorIndex: 0, frame: 0, x: 300, y: 220, flags: 0x604, clip: { x: 0, y: 0, width: 800, height: 165 } },
-        { type: 'GAPOWR', house: 0, colorIndex: 0, frame: 0, x: 300, y: 55, flags: 0x604, clip: { x: 0, y: 165, width: 800, height: 110 } },
+        {
+          type: 'GAPOWR',
+          house: 0,
+          colorIndex: 0,
+          frame: 0,
+          x: 300,
+          y: 220,
+          flags: 0x604,
+          clip: { x: 0, y: 0, width: 800, height: 165 },
+        },
+        {
+          type: 'GAPOWR',
+          house: 0,
+          colorIndex: 0,
+          frame: 0,
+          x: 300,
+          y: 55,
+          flags: 0x604,
+          clip: { x: 0, y: 165, width: 800, height: 110 },
+        },
       ],
       2,
       () => ({ canvas: {}, offsetX: -43, offsetY: -41, canvasWidth: 142, canvasHeight: 110, width: 84, height: 92 }),
@@ -396,5 +440,65 @@ describe('命令叠加层 HD 绘制', () => {
       [514, 358, 168, 184],
       [514, 358, 168, 184],
     ]);
+  });
+
+  it('S_TIMER 与 S_MSG 等战场 HUD 文字按矢量字体重绘（保留原词句、颜色、右对齐与半透明底框）', () => {
+    const { ctx, calls } = recording();
+    drawCommandStrokes(
+      ctx,
+      [
+        {
+          source: 'message',
+          kind: 'fill',
+          colour: 0x0000,
+          alpha: 0.6,
+          rect: { x: 8, y: 8, width: 120, height: 14 },
+        },
+      ],
+      2.5,
+    );
+    const transFill = calls.find((c) => c.name === 'fillRect')!;
+    expect(transFill.style.globalAlpha).toBeCloseTo(0.6);
+
+    const txt = recording();
+    drawCommandTexts(
+      txt.ctx,
+      [
+        {
+          source: 'timer',
+          text: '闪电风暴： ',
+          colour: 0xf800,
+          glyphs: [],
+          lines: [{ text: '闪电风暴： ', x: 820, y: 580, width: 64, height: 12 }],
+        },
+        {
+          source: 'timer',
+          text: '04:59',
+          colour: 0xffe0,
+          glyphs: [],
+          lines: [{ text: '04:59', x: 884, y: 580, width: 32, height: 12 }],
+        },
+        {
+          source: 'message',
+          text: '警告：检测到核弹发射井！',
+          colour: 0x07e0,
+          glyphs: [],
+          lines: [{ text: '警告：检测到核弹发射井！', x: 8, y: 10, width: 144, height: 12 }],
+        },
+      ],
+      2.5,
+    );
+    const textCalls = txt.calls.filter((c) => c.name === 'fillText');
+    expect(textCalls).toHaveLength(3);
+    expect(textCalls[0]!.args[0]).toBe('闪电风暴： ');
+    expect(textCalls[0]!.style.textAlign).toBe('right');
+    expect(textCalls[0]!.style.fillStyle).toBe('rgb(255,0,0)');
+    expect(textCalls[0]!.args[1]).toBe(Math.round((820 + 64) * 2.5));
+    expect(textCalls[1]!.args[0]).toBe('04:59');
+    expect(textCalls[1]!.style.textAlign).toBe('right');
+    expect(String(textCalls[1]!.style.font)).toContain('DIN Alternate');
+    expect(textCalls[2]!.args[0]).toBe('警告：检测到核弹发射井！');
+    expect(textCalls[2]!.style.textAlign).toBe('left');
+    expect(textCalls[2]!.args[1]).toBe(Math.round(8 * 2.5));
   });
 });

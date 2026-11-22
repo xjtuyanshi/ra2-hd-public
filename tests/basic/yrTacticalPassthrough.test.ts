@@ -133,12 +133,21 @@ describe('YR 1.001 原生叠加层直通补丁', () => {
     expect(control.set(memory, RENDER_PASSTHROUGH.controlGroups)).toBe(true);
     const groups = readGateSwitches(memory, gates, 'pending');
     expect(groups).toEqual(
-      expect.arrayContaining(['overlay:pips', 'overlay:control-groups', 'overlay:record', 'blit:bitfont', 'blit:surface-rect', 'blit:surface-fill-rect-ex']),
+      expect.arrayContaining([
+        'overlay:pips',
+        'overlay:control-groups',
+        'overlay:record',
+        'blit:bitfont',
+        'blit:surface-rect',
+        'blit:surface-fill-rect-ex',
+      ]),
     );
     expect(groups).not.toContain('overlay:unit-pips:marks');
     expect(control.set(memory, RENDER_PASSTHROUGH.unitPips)).toBe(true);
     const pips = readGateSwitches(memory, gates, 'pending');
-    expect(pips).toEqual(expect.arrayContaining(['overlay:pips', 'overlay:unit-pips:marks', 'overlay:record', 'blit:shape']));
+    expect(pips).toEqual(
+      expect.arrayContaining(['overlay:pips', 'overlay:unit-pips:marks', 'overlay:record', 'blit:shape']),
+    );
     expect(pips).not.toContain('overlay:control-groups');
     expect(
       control.set(
@@ -147,7 +156,8 @@ describe('YR 1.001 原生叠加层直通补丁', () => {
           RENDER_PASSTHROUGH.veterancy |
           RENDER_PASSTHROUGH.mindControlLines |
           RENDER_PASSTHROUGH.buildingGhost |
-          RENDER_PASSTHROUGH.planningLines,
+          RENDER_PASSTHROUGH.planningLines |
+          RENDER_PASSTHROUGH.tacticalText,
       ),
     ).toBe(true);
     expect(readGateSwitches(memory, gates, 'pending')).toEqual(
@@ -160,9 +170,16 @@ describe('YR 1.001 原生叠加层直通补丁', () => {
         'overlay:planning:1',
         'overlay:planning:hover',
         'overlay:waypoint-marks',
+        'overlay:timer',
+        'overlay:banner',
+        'overlay:messages',
+        'overlay:net-stats',
+        'overlay:beacon',
+        'blit:bitfont-wrapped',
+        'blit:surface-fill-rect-trans',
       ]),
     );
-    expect(control.set(memory, 1 << 17)).toBe(false);
+    expect(control.set(memory, 1 << 18)).toBe(false);
   });
   it('任一站点不符时整体不安装、不写任何字节', () => {
     const { memory, reserve } = imageWithOriginals();

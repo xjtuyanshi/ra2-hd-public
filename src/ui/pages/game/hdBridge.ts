@@ -679,7 +679,11 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
     const menuPace = live.outOfSight && nativeDialogSurface && !nativeBattleSurface;
     const loadingPace = live.outOfSight && !nativeBattleSurface && !menuPace && (!viewHadState || emptyState);
     live.newArtPerFrame = loadingPace ? Infinity : HIDDEN_NEW_ART_PER_FRAME;
-    live.hiddenUploadPixels = loadingPace ? LOADING_UPLOAD_PIXELS : menuPace ? MENU_UPLOAD_PIXELS : HIDDEN_UPLOAD_PIXELS;
+    live.hiddenUploadPixels = loadingPace
+      ? LOADING_UPLOAD_PIXELS
+      : menuPace
+        ? MENU_UPLOAD_PIXELS
+        : HIDDEN_UPLOAD_PIXELS;
     live.hiddenGpuBacklogMs = HIDDEN_GPU_BACKLOG_MS;
     live.hiddenWarmPace = loadingPace ? LOADING_WARM_PACE : menuPace ? MENU_WARM_PACE : HIDDEN_WARM_PACE;
   };
@@ -1068,7 +1072,8 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
       (hudMarksEnabled && caps.unitPips ? RENDER_PASSTHROUGH.unitPips : 0) |
       (hudMarksEnabled && caps.mindControlLines ? RENDER_PASSTHROUGH.mindControlLines : 0) |
       (hudMarksEnabled && caps.buildingGhost ? RENDER_PASSTHROUGH.buildingGhost : 0) |
-      (hudMarksEnabled && caps.planningLines ? RENDER_PASSTHROUGH.planningLines : 0)
+      (hudMarksEnabled && caps.planningLines ? RENDER_PASSTHROUGH.planningLines : 0) |
+      (hudMarksEnabled && caps.tacticalText ? RENDER_PASSTHROUGH.tacticalText : 0)
     );
   };
   /** Only the terrain category fills the tactical view with the key colour; without it no pixel could be keyed. */

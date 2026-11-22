@@ -8,6 +8,7 @@ import {
   type MarkCanvas,
   type MarkSpriteCache,
 } from './markView';
+import { NUM_FONT, UI_FONT } from './sidebarView';
 
 /**
  * Native-resolution drawing of the command overlays the game journals at its leaf draw calls (drag band, placement
@@ -36,7 +37,7 @@ export type CommandStroke = {
   owner?: number;
   anchor?: CommandPoint;
 } & (
-  | { kind: 'fill'; rect: CommandRect; clip?: CommandRect }
+  | { kind: 'fill'; rect: CommandRect; clip?: CommandRect; alpha?: number }
   | { kind: 'rect'; rect: CommandRect; clip?: CommandRect }
   | {
       kind: 'line';
@@ -55,6 +56,14 @@ export interface CommandGlyph {
   rows: readonly number[];
 }
 
+export interface CommandTextLine {
+  text: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface CommandText {
   source?: string;
   owner?: number;
@@ -63,6 +72,7 @@ export interface CommandText {
   colour: number;
   clip?: CommandRect;
   glyphs: readonly CommandGlyph[];
+  lines?: readonly CommandTextLine[];
 }
 
 export interface CommandBuildingGhost {
@@ -281,7 +291,7 @@ function shiftStrokesForPresentation(
   if (!extras?.presented && !extras?.objectShift && !extras?.pointShift) return strokes;
   const out = strokes.slice();
   const ZERO = { dx: 0, dy: 0 };
-  for (let i = 0; i < out.length; ) {
+  for (let i = 0; i < out.length;) {
     const first = out[i]!;
     if (first.anchor && first.owner && extras.presented) {
       const at = extras.presented(first.owner, first.anchor);
@@ -305,9 +315,7 @@ function shiftStrokesForPresentation(
     if (first.source === 'action-line' && first.owner) {
       let end = i + 1;
       while (end < out.length && out[end]!.source === 'action-line' && out[end]!.owner === first.owner) end++;
-      const firstLine = out
-        .slice(i, end)
-        .find((s): s is Extract<CommandStroke, { kind: 'line' }> => s.kind === 'line');
+      const firstLine = out.slice(i, end).find((s): s is Extract<CommandStroke, { kind: 'line' }> => s.kind === 'line');
       if (firstLine) {
         const dSrc = extras.objectShift?.(first.owner) ?? ZERO;
         const dDst = extras.pointShift?.(firstLine.to.x, firstLine.to.y) ?? ZERO;
@@ -410,14 +418,16 @@ export function drawCommandStrokes(
       continue;
     }
     if (stroke.kind === 'fill') {
-      const { rect, clip } = stroke;
+      const { rect, clip, alpha } = stroke;
       if (rect.width < 1 || rect.height < 1) continue;
+      const saved = !!clip || (alpha !== undefined && alpha < 1);
+      if (saved) ctx.save();
       if (clip) {
-        ctx.save();
         ctx.beginPath();
         ctx.rect(px(clip.x), px(clip.y), px(clip.x + clip.width) - px(clip.x), px(clip.y + clip.height) - px(clip.y));
         ctx.clip();
       }
+      if (alpha !== undefined && alpha < 1) ctx.globalAlpha = Math.max(0, alpha);
       const w = Math.max(1, px(rect.width)),
         h = Math.max(1, px(rect.height));
       ctx.fillStyle = colour;
@@ -427,7 +437,7 @@ export function drawCommandStrokes(
         w,
         h,
       );
-      if (clip) ctx.restore();
+      if (saved) ctx.restore();
       continue;
     }
     const { from, to, clip, dash } = stroke;
@@ -653,10 +663,91 @@ function rgb565ToRgba32(value: number): number {
   return ((255 << 24) | (b << 16) | (g << 8) | r) >>> 0;
 }
 
+/** Tactical HUD text sources rendered as device-resolution vector text consistent with the HD sidebar. */
+export const VECTOR_TEXT_SOURCES: ReadonlySet<string> = new Set(['timer', 'message', 'tactical-text', 'beacon']);
+
+function resolveTextLines(entry: CommandText): readonly CommandTextLine[] {
+  if (entry.lines?.length) return entry.lines;
+  if (!entry.glyphs.length || !entry.text.length) return [];
+  const rawLines = entry.text.split(/\r\n|\r|\n/).filter((s) => s.length > 0);
+  const groups: CommandGlyph[][] = [];
+  for (const glyph of entry.glyphs) {
+    const prev = groups.at(-1);
+    if (prev && prev[0]!.y === glyph.y) prev.push(glyph);
+    else groups.push([glyph]);
+  }
+  return groups.map((group, idx) => {
+    const first = group[0]!,
+      last = group[group.length - 1]!;
+    return {
+      text: rawLines[idx] ?? (idx === 0 ? entry.text : ''),
+      x: first.x,
+      y: first.y,
+      width: Math.max(1, last.x + last.width - first.x),
+      height: first.height,
+    };
+  });
+}
+
+function drawVectorCommandText(
+  ctx: CanvasRenderingContext2D,
+  entry: CommandText,
+  moveX: number,
+  moveY: number,
+  scale: number,
+): void {
+  const lines = resolveTextLines(entry);
+  if (!lines.length) return;
+  const px = (v: number) => Math.round(v * scale);
+  const fillCss = rgb565ToCss(entry.colour);
+  ctx.save();
+  if (entry.clip) {
+    ctx.beginPath();
+    ctx.rect(
+      px(entry.clip.x),
+      px(entry.clip.y),
+      px(entry.clip.x + entry.clip.width) - px(entry.clip.x),
+      px(entry.clip.y + entry.clip.height) - px(entry.clip.y),
+    );
+    ctx.clip();
+  }
+  ctx.fillStyle = fillCss;
+  ctx.textBaseline = 'middle';
+  ctx.shadowColor = 'rgba(0,0,0,0.85)';
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetX = Math.max(1, Math.round(scale * 0.35));
+  ctx.shadowOffsetY = Math.max(1, Math.round(scale * 0.35));
+
+  for (const line of lines) {
+    if (!line.text || line.text.trim().length === 0 || line.height < 1) continue;
+    const numeric = /^[0-9:.\-+% /]+$/.test(line.text);
+    const fontPx = Math.max(9, Math.round(Math.max(1, line.height - 1) * scale));
+    ctx.font = `${numeric ? 700 : 600} ${fontPx}px ${numeric ? NUM_FONT : UI_FONT}`;
+    const left = line.x + moveX;
+    const width = Math.max(1, line.width);
+    const cy = Math.round((line.y + moveY + line.height * 0.52) * scale);
+    const extraPad = entry.source === 'message' ? Math.round(3 * scale) : Math.round(scale);
+    const maxWidth = Math.max(1, Math.round(width * scale) + extraPad);
+    if (entry.source === 'timer') {
+      ctx.textAlign = 'right';
+      ctx.fillText(line.text, Math.round((left + width) * scale), cy, maxWidth);
+    } else if (entry.source === 'tactical-text' && left > 40) {
+      ctx.textAlign = 'center';
+      ctx.fillText(line.text, Math.round((left + width * 0.5) * scale), cy, maxWidth);
+    } else {
+      ctx.textAlign = 'left';
+      ctx.fillText(line.text, Math.round(left * scale), cy, maxWidth);
+    }
+  }
+  ctx.restore();
+}
+
 /**
- * Draws journalled BitFont strings (control-group digits, primary-factory `主要` / `Primary` labels, waypoint numbers)
- * using the game's own 1-bit glyph bitmaps enlarged with Scale2x and resampled to whole device pixels — never a
- * browser/system font.
+ * Draws journalled BitFont strings:
+ * - Tactical HUD text (`timer`, `message`, `tactical-text`, `beacon`) renders as device-resolution vector text using
+ *   `UI_FONT` / `NUM_FONT` with the engine's own localized strings, colours, positions and timing.
+ * - Battlefield object marks (`control-group` digits, `primary-label` `主要` / `Primary`, `waypoint-line` numbers)
+ *   use the game's 1-bit glyph bitmaps enlarged with Scale2x and resampled to whole device pixels.
  */
 export function drawCommandTexts(
   ctx: CanvasRenderingContext2D,
@@ -669,10 +760,14 @@ export function drawCommandTexts(
   const createCanvas = extras?.createCanvas;
   const cache = extras?.glyphCache;
   for (const entry of texts) {
-    if (!entry.glyphs.length) continue;
     const at = entry.anchor && entry.owner && extras?.presented ? extras.presented(entry.owner, entry.anchor) : null;
     const moveX = at && entry.anchor ? at.x - entry.anchor.x : 0,
       moveY = at && entry.anchor ? at.y - entry.anchor.y : 0;
+    if (entry.source && VECTOR_TEXT_SOURCES.has(entry.source)) {
+      drawVectorCommandText(ctx, entry, moveX, moveY, scale);
+      continue;
+    }
+    if (!entry.glyphs.length) continue;
     if (entry.clip) {
       ctx.save();
       ctx.beginPath();
@@ -700,8 +795,7 @@ export function drawCommandTexts(
           let pixels = new Uint32Array(glyph.width * glyph.height);
           for (let ry = 0; ry < glyph.height; ry++) {
             const mask = glyph.rows[ry] ?? 0;
-            for (let rx = 0; rx < glyph.width; rx++)
-              if (mask & (1 << rx)) pixels[ry * glyph.width + rx] = rgba;
+            for (let rx = 0; rx < glyph.width; rx++) if (mask & (1 << rx)) pixels[ry * glyph.width + rx] = rgba;
           }
           let w = glyph.width,
             h = glyph.height;

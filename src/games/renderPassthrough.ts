@@ -55,6 +55,8 @@ export const RENDER_PASSTHROUGH = {
   buildingGhost: 32768,
   /** Hold-Z planning paths, persistent guard/attack-move lines, and waypoint badges/numbers. */
   planningLines: 65536,
+  /** Countdown timers (`S_TIMER`), EVA/chat/system message lines (`S_MSG`), and tactical banner/beacon bitmap text. */
+  tacticalText: 131072,
 } as const;
 
 export const RENDER_PASSTHROUGH_ALL =
@@ -73,7 +75,8 @@ export const RENDER_PASSTHROUGH_OVERLAYS =
   RENDER_PASSTHROUGH.unitPips |
   RENDER_PASSTHROUGH.mindControlLines |
   RENDER_PASSTHROUGH.buildingGhost |
-  RENDER_PASSTHROUGH.planningLines;
+  RENDER_PASSTHROUGH.planningLines |
+  RENDER_PASSTHROUGH.tacticalText;
 export const RENDER_PASSTHROUGH_SUPPORTED = RENDER_PASSTHROUGH_ALL | RENDER_PASSTHROUGH_OVERLAYS;
 
 /**

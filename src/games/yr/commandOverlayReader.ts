@@ -6,6 +6,7 @@ import type {
   GameCommandRect,
   GameCommandStroke,
   GameCommandStrokeSource,
+  GameCommandTextLine,
 } from '../renderState';
 import { GATE_JOURNAL, GATE_JOURNAL_MAGIC, GATE_NO_ANCHOR } from '../shared/guestGates';
 import type { GuestMemoryAccessor } from '../shared/memoryAccessor';
@@ -43,6 +44,10 @@ const SCOPE_SOURCE: Readonly<Record<number, { source: GameCommandStrokeSource; r
   [S.unitPips]: { source: 'control-group', rear: false },
   [S.primaryLabel]: { source: 'primary-label', rear: false },
   [S.mindControlLine]: { source: 'mind-control-line', rear: false },
+  [S.timer]: { source: 'timer', rear: false },
+  [S.message]: { source: 'message', rear: false },
+  [S.tacticalBanner]: { source: 'tactical-text', rear: false },
+  [S.beaconText]: { source: 'beacon', rear: false },
   // The only id-less scope is TacticalClass's world line outside DrawBehind: the front half of the selection box.
   0: { source: 'selection-box', rear: false },
 };
@@ -78,7 +83,7 @@ export interface YrJournalRange {
 export type YrCommandOverlayRead = { overlay: GameCommandOverlay; status: 'ok' } | { overlay: null; status: string };
 
 function unpackAnchor(packed: number): { x: number; y: number } | undefined {
-  if ((packed >>> 0) === GATE_NO_ANCHOR) return undefined;
+  if (packed >>> 0 === GATE_NO_ANCHOR) return undefined;
   const x = (packed << 16) >> 16;
   const y = packed >> 16;
   return Math.abs(x) < COORDINATE_LIMIT && Math.abs(y) < COORDINATE_LIMIT ? { x, y } : undefined;
@@ -104,7 +109,15 @@ function decodeBitFontText(
   charSpacing: number,
   useClip: boolean,
   clipBounds: { minX: number; minY: number; maxX: number; maxY: number },
-): { text: string; colour: number; clip?: GameCommandRect; glyphs: GameCommandGlyph[] } | null {
+  wrapWidth = 0,
+  alignFlags = 0,
+): {
+  text: string;
+  colour: number;
+  clip?: GameCommandRect;
+  glyphs: GameCommandGlyph[];
+  lines: GameCommandTextLine[];
+} | null {
   if (!isPlausiblePointer(memory, fontPtr, 0x44)) return null;
   if (memory.isRangeAvailable?.(fontPtr, 0x44) === false) return null;
   if (memory.u32(fontPtr) !== YR_BITFONT_VTABLE) return null;
@@ -145,20 +158,18 @@ function decodeBitFontText(
     : undefined;
   if (clip && (clip.width < 0 || clip.height < 0)) return null;
 
-  const glyphs: GameCommandGlyph[] = [];
-  let cursorX = startX;
-  const originX = startX;
-  let text = '';
   const recLen = 1 + rowPitch * height;
+  interface ParsedChar {
+    cp: number;
+    width: number;
+    rows: number[] | null;
+  }
+  const parsed: ParsedChar[] = [];
+  let text = '';
   for (const cp of codepoints) {
     text += String.fromCharCode(cp);
-    if (cp === 0x0d || cp === 0x0a) continue;
-    if (cp === 0x09) {
-      if (tabWidth > 0) {
-        const next = cursorX + tabWidth;
-        const rem = (next - originX) % tabWidth;
-        cursorX = next - (rem < 0 ? rem + tabWidth : rem);
-      }
+    if (cp === 0x0d || cp === 0x0a || cp === 0x09) {
+      parsed.push({ cp, width: 0, rows: null });
       continue;
     }
     const indexBytes = memory.bytes(indexTable + cp * 2, 2);
@@ -171,6 +182,7 @@ function decodeBitFontText(
     } else if (fallbackRec && inByteBounds(memory, fallbackRec, recLen)) {
       recPtr = fallbackRec;
     } else {
+      parsed.push({ cp, width: 0, rows: null });
       continue;
     }
     if (memory.isRangeAvailable?.(recPtr, recLen) === false) return null;
@@ -178,8 +190,9 @@ function decodeBitFontText(
     if (rec.length !== recLen) return null;
     const width = rec[0]!;
     if (width > rowPitch * 8) return null;
+    let rows: number[] | null = null;
     if (width > 0) {
-      const rows: number[] = [];
+      rows = [];
       for (let ry = 0; ry < height; ry++) {
         let mask = 0;
         const rowStart = 1 + ry * rowPitch;
@@ -189,11 +202,80 @@ function decodeBitFontText(
         }
         rows.push(mask >>> 0);
       }
-      glyphs.push({ x: cursorX, y: startY, width, height, rows });
     }
-    cursorX += width + charSpacing;
+    parsed.push({ cp, width, rows });
   }
-  return { text, colour: foreColor & 0xffff, ...(clip ? { clip } : {}), glyphs };
+
+  const glyphs: GameCommandGlyph[] = [];
+  const lines: GameCommandTextLine[] = [];
+  const emitLine = (slice: readonly ParsedChar[], lineY: number) => {
+    let relX = 0;
+    let lineText = '';
+    const placed: { x: number; width: number; rows: number[] }[] = [];
+    for (const item of slice) {
+      lineText += String.fromCharCode(item.cp);
+      if (item.cp === 0x09) {
+        if (tabWidth > 0) {
+          const next = relX + tabWidth;
+          const rem = next % tabWidth;
+          relX = next - (rem < 0 ? rem + tabWidth : rem);
+        }
+        continue;
+      }
+      if (item.rows && item.width > 0) placed.push({ x: relX, width: item.width, rows: item.rows });
+      relX += item.width + charSpacing;
+    }
+    const lineWidth = Math.max(0, slice.length ? relX - charSpacing : 0);
+    let lineX = startX;
+    if (wrapWidth > 0) {
+      if (alignFlags & 1) lineX = startX + ((wrapWidth - lineWidth) >> 1);
+      else if (alignFlags & 2) lineX = startX + (wrapWidth - lineWidth);
+    }
+    for (const g of placed) {
+      glyphs.push({ x: lineX + g.x, y: lineY, width: g.width, height, rows: g.rows });
+    }
+    if (lineText.length > 0) {
+      lines.push({ text: lineText, x: lineX, y: lineY, width: lineWidth, height });
+    }
+  };
+
+  if (wrapWidth <= 0) {
+    // 0x434500 ignores CR/LF without advancing Y; emit as a single horizontal run.
+    emitLine(
+      parsed.filter((p) => p.cp !== 0x0d && p.cp !== 0x0a),
+      startY,
+    );
+  } else {
+    let lineY = startY;
+    let idx = 0;
+    while (idx < parsed.length) {
+      if (parsed[idx]!.cp === 0x0d || parsed[idx]!.cp === 0x0a) {
+        if (parsed[idx]!.cp === 0x0d && parsed[idx + 1]?.cp === 0x0a) idx += 2;
+        else idx++;
+        lineY += height + 1;
+        continue;
+      }
+      let end = idx;
+      let widthSoFar = 0;
+      let lastSpace = -1;
+      while (end < parsed.length && parsed[end]!.cp !== 0x0d && parsed[end]!.cp !== 0x0a) {
+        const ch = parsed[end]!;
+        const adv = ch.cp === 0x09 ? Math.max(0, tabWidth) : ch.width + charSpacing;
+        if (end > idx && widthSoFar + ch.width > wrapWidth) {
+          if (lastSpace >= idx) end = lastSpace;
+          break;
+        }
+        if (ch.cp === 0x20) lastSpace = end;
+        widthSoFar += adv;
+        end++;
+      }
+      emitLine(parsed.slice(idx, end), lineY);
+      lineY += height + 1;
+      idx = end;
+      if (idx < parsed.length && parsed[idx]!.cp === 0x20) idx++;
+    }
+  }
+  return { text, colour: foreColor & 0xffff, ...(clip ? { clip } : {}), glyphs, lines };
 }
 
 function readAsciiId(memory: GuestMemoryAccessor, address: number, maxLength: number): string | null {
@@ -342,6 +424,29 @@ export function readYrCommandOverlayStatus(memory: GuestMemoryAccessor, range: Y
         )
           return fail('fill-ex');
         result.strokes.push({ ...origin, ...contextMeta, kind: 'fill', colour: arg(2) & 0xffff, rect: shape, clip });
+      } else if (kind === YR_JOURNAL_KIND.fillRectTrans) {
+        const shape = rect(at + DEREF[0]!);
+        if (
+          !arg(0) ||
+          !arg(1) ||
+          shape.width < 0 ||
+          shape.height < 0 ||
+          !sane(shape.x, shape.y, shape.width, shape.height)
+        )
+          return fail('fill-trans');
+        const r = view.getUint8(at + DEREF[1]!),
+          g = view.getUint8(at + DEREF[1]! + 1),
+          b = view.getUint8(at + DEREF[1]! + 2);
+        const colour = (((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)) & 0xffff;
+        const opacity = Math.max(0, Math.min(100, i32(at + 12 + 2 * 4))) / 100;
+        result.strokes.push({
+          ...origin,
+          ...contextMeta,
+          kind: 'fill',
+          colour,
+          rect: shape,
+          ...(opacity < 1 ? { alpha: opacity } : {}),
+        });
       } else if (kind === YR_JOURNAL_KIND.rect) {
         const shape = rect(at + DEREF[0]!);
         if (!arg(0) || shape.width < 0 || shape.height < 0 || !sane(shape.x, shape.y, shape.width, shape.height))
@@ -383,18 +488,18 @@ export function readYrCommandOverlayStatus(memory: GuestMemoryAccessor, range: Y
             ...(origin.source === 'placement' ? { pass: origin.rear ? (0 as const) : (1 as const) } : {}),
           });
         }
-      } else if (kind === YR_JOURNAL_KIND.text) {
+      } else if (kind === YR_JOURNAL_KIND.text || kind === YR_JOURNAL_KIND.textWrapped) {
+        const isWrapped = kind === YR_JOURNAL_KIND.textWrapped;
         const fontPtr = arg(0),
           wcharPtr = arg(2),
           x = i32(at + 12 + 3 * 4),
           y = i32(at + 12 + 4 * 4);
         if (!fontPtr || !wcharPtr || !sane(x, y)) return fail('text');
-        const codepoints: number[] = [];
-        for (let c = 0; c < 14; c++) {
-          const cp = view.getUint16(at + 40 + c * 2, true);
-          if (!cp) break;
-          codepoints.push(cp);
-        }
+        const inlineOffset = isWrapped ? 48 : 40;
+        const inlineMax = isWrapped ? 10 : 14;
+        const maxCharsArg = isWrapped ? 0 : i32(at + 12 + 5 * 4);
+        const wrapWidth = isWrapped ? Math.max(1, i32(at + 12 + 5 * 4)) : 0;
+        const alignFlags = isWrapped ? view.getUint8(at + 12 + 8 * 4) : 0;
         const foreColor = view.getUint16(at + DEREF[0]!, true);
         const tabWidth = i32(at + DEREF[0]! + 4);
         const charSpacing = i32(at + DEREF[0]! + 8);
@@ -405,6 +510,36 @@ export function readYrCommandOverlayStatus(memory: GuestMemoryAccessor, range: Y
           maxY: i32(at + DEREF[1]! + 12),
         };
         const useClip = view.getUint8(at + DEREF[2]! + 1) !== 0;
+
+        const codepoints: number[] = [];
+        let terminated = false;
+        for (let c = 0; c < inlineMax; c++) {
+          const cp = view.getUint16(at + inlineOffset + c * 2, true);
+          if (!cp) {
+            terminated = true;
+            break;
+          }
+          codepoints.push(cp);
+        }
+        while (
+          !terminated &&
+          at + GATE_JOURNAL.recordSize < GATE_JOURNAL.records + used &&
+          view.getUint32(at + GATE_JOURNAL.recordSize, true) === YR_JOURNAL_KIND.textMore
+        ) {
+          at += GATE_JOURNAL.recordSize;
+          const charsPerCont = (GATE_JOURNAL.recordSize - 4) / 2;
+          for (let c = 0; c < charsPerCont; c++) {
+            const cp = view.getUint16(at + 4 + c * 2, true);
+            if (!cp) {
+              terminated = true;
+              break;
+            }
+            codepoints.push(cp);
+          }
+        }
+        if (!isWrapped && maxCharsArg > 0 && codepoints.length > maxCharsArg) {
+          codepoints.length = maxCharsArg;
+        }
         const decoded = decodeBitFontText(
           memory,
           fontPtr,
@@ -416,6 +551,8 @@ export function readYrCommandOverlayStatus(memory: GuestMemoryAccessor, range: Y
           charSpacing,
           useClip,
           clipBounds,
+          wrapWidth,
+          alignFlags,
         );
         if (!decoded) return fail('font');
         (result.texts ??= []).push({
@@ -423,13 +560,16 @@ export function readYrCommandOverlayStatus(memory: GuestMemoryAccessor, range: Y
           ...contextMeta,
           ...decoded,
         });
+      } else if (kind === YR_JOURNAL_KIND.textMore) {
+        return fail('text-more');
       } else return fail('kind');
     }
     let markPointer = 0;
     if (version === 2) {
       markPointer = view.getUint32(GATE_JOURNAL.markPointer, true);
       const usedMarks = markPointer - address - markBase;
-      if (usedMarks < 0 || usedMarks % GATE_JOURNAL.markSize || markBase + usedMarks > size) return fail('mark-pointer');
+      if (usedMarks < 0 || usedMarks % GATE_JOURNAL.markSize || markBase + usedMarks > size)
+        return fail('mark-pointer');
       result.marks = [];
       result.marksFallback = view.getUint32(GATE_JOURNAL.markFallback, true);
       for (let at = markBase; at < markBase + usedMarks; at += GATE_JOURNAL.markSize) {

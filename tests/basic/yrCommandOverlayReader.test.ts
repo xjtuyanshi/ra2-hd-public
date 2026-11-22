@@ -309,7 +309,10 @@ describe('YR 命令叠加层参数日志读取', () => {
       [header(0, true), 16, 620, 179, 0x600, 0x17c4_d1c0, 635, 204],
       [header(0, false), 2, -12, 40, 0x600, 0x17e6_2ee0, 0x7fff_ffff, 5],
     ];
-    const read = readYrCommandOverlayStatus(journal([rectRecord([1, 2, 3, 4], 0xffff)], { v2: { marks, fallback: 4 } }), range);
+    const read = readYrCommandOverlayStatus(
+      journal([rectRecord([1, 2, 3, 4], 0xffff)], { v2: { marks, fallback: 4 } }),
+      range,
+    );
     expect(read.status).toBe('ok');
     expect(read.overlay!.rectangles).toHaveLength(1);
     expect(read.overlay!.marksFallback).toBe(4);
@@ -439,8 +442,7 @@ describe('YR 命令叠加层参数日志读取', () => {
         120: BLDG,
       });
     const records = [textRec, rectOutline, mcSquare, ghostSlice(), ghostSlice()];
-    const markHeader = (scope: number, slot: number) =>
-      YR_JOURNAL_KIND.mark | (scope << 8) | (slot << 16) | (1 << 24);
+    const markHeader = (scope: number, slot: number) => YR_JOURNAL_KIND.mark | (scope << 8) | (slot << 16) | (1 << 24);
     const marks = [
       [markHeader(YR_JOURNAL_SCOPE.unitPips, 2), 1, 405, 210, 0x600, 0x17c4_d1c0, 410, 204],
       [markHeader(YR_JOURNAL_SCOPE.veterancy, 0), 15, 420, 212, 0xe00, 0x17c4_d1c0, 410, 204],
@@ -520,5 +522,162 @@ describe('YR 命令叠加层参数日志读取', () => {
       ['veterancy', 0, 15],
       ['waypoint', 3, 76],
     ]);
+  });
+
+  it('解码倒计时与消息的长字符串续块、打字机字符数截断、半透明底框及信标自动换行', () => {
+    const extra = 0x10_0000;
+    const bytes = new Uint8Array(BASE + YR_JOURNAL_BYTES + extra);
+    const view = new DataView(bytes.buffer);
+    const FONT = BASE + YR_JOURNAL_BYTES + 0x1000;
+    const SET = FONT + 0x100;
+    const INDEX = FONT + 0x1000;
+    const DATA = INDEX + 0x20000;
+    view.setUint32(FONT + 0x00, YR_BITFONT_VTABLE, true);
+    view.setUint32(FONT + 0x04, SET, true);
+    view.setInt32(FONT + 0x18, 2, true);
+    view.setInt32(SET + 0x04, 2, true);
+    view.setInt32(SET + 0x08, 12, true);
+    view.setInt32(SET + 0x10, 4, true);
+    view.setInt32(SET + 0x14, 25, true);
+    view.setUint32(SET + 0x18, INDEX, true);
+    view.setUint32(SET + 0x1c, DATA, true);
+    // Space (width 4, empty), ASCII letter (width 6, solid), ':' (width 4, solid), CJK (width 12, solid).
+    bytes[DATA] = 4;
+    bytes[DATA + 25] = 6;
+    bytes[DATA + 26] = 0xfc;
+    bytes[DATA + 50] = 4;
+    bytes[DATA + 51] = 0xf0;
+    bytes[DATA + 75] = 12;
+    bytes[DATA + 76] = 0xff;
+    bytes[DATA + 77] = 0xf0;
+    view.setUint16(INDEX + 0x20 * 2, 1, true);
+    for (let ch = 0x30; ch <= 0x7a; ch++) view.setUint16(INDEX + ch * 2, ch === 0x3a ? 3 : 2, true);
+    for (const cp of [0x95ea, 0x7535, 0x98ce, 0x66b4, 0xff1a]) view.setUint16(INDEX + cp * 2, 4, true);
+
+    const longMsg = 'Lightning Storm Ready: 05:00'; // 28 chars (> 14 inline limit)
+    const msgRec = dwords({
+      0: YR_JOURNAL_KIND.text,
+      12: FONT,
+      16: 0x887314,
+      20: 0x120000,
+      24: 8,
+      28: 10,
+      32: 21, // maxCharsArg = 21 -> slices to "Lightning Storm Ready" (teleprinter reveal)
+      36: 0,
+      68: 0x07e0,
+      72: 0,
+      76: 1,
+      116: YR_JOURNAL_SCOPE.message,
+    });
+    const msgRecBytes = new Uint8Array(GATE_JOURNAL.recordSize);
+    const msgView = new DataView(msgRecBytes.buffer);
+    msgRec.forEach((v, idx) => msgView.setInt32(idx * 4, v, true));
+    for (let i = 0; i < 14; i++) msgView.setUint16(40 + i * 2, longMsg.charCodeAt(i), true);
+
+    const contBytes = new Uint8Array(GATE_JOURNAL.recordSize);
+    const contView = new DataView(contBytes.buffer);
+    contView.setUint32(0, YR_JOURNAL_KIND.textMore, true);
+    for (let i = 14; i < longMsg.length; i++) contView.setUint16(4 + (i - 14) * 2, longMsg.charCodeAt(i), true);
+
+    const transFill = dwords({
+      0: YR_JOURNAL_KIND.fillRectTrans,
+      12: 0x120000,
+      16: 0x120010,
+      20: 60,
+      68: 7,
+      72: 9,
+      76: 150,
+      80: 14,
+      84: 0x0000_0000,
+      116: YR_JOURNAL_SCOPE.message,
+    });
+    const timerRec = dwords({
+      0: YR_JOURNAL_KIND.text,
+      12: FONT,
+      16: 0x88731c,
+      20: 0x120020,
+      24: 900,
+      28: 580,
+      32: 0,
+      36: 0,
+      40: 0x95ea | (0x7535 << 16),
+      44: 0x98ce | (0x66b4 << 16),
+      48: 0xff1a | (0x0020 << 16),
+      68: 0xffe0,
+      72: 0,
+      76: 1,
+      116: YR_JOURNAL_SCOPE.timer,
+    });
+    const wrappedBeacon = dwords({
+      0: YR_JOURNAL_KIND.textWrapped,
+      12: FONT,
+      16: 0x88731c,
+      20: 0x120040,
+      24: 300,
+      28: 220,
+      32: 44, // wrapWidth = 44 px -> wraps "Attack Here" (6*6 + 5*1 = 41 px for "Attack") onto two lines
+      36: 40,
+      40: 0,
+      44: 0,
+      68: 0xffff,
+      72: 0,
+      76: 1,
+      116: YR_JOURNAL_SCOPE.beaconText,
+    });
+    const wrapBytes = new Uint8Array(GATE_JOURNAL.recordSize);
+    const wrapView = new DataView(wrapBytes.buffer);
+    wrappedBeacon.forEach((v, idx) => wrapView.setInt32(idx * 4, v, true));
+    const beaconStr = 'Attack Here';
+    for (let i = 0; i < 10; i++) wrapView.setUint16(48 + i * 2, beaconStr.charCodeAt(i), true);
+    const wrapCont = new Uint8Array(GATE_JOURNAL.recordSize);
+    const wrapContView = new DataView(wrapCont.buffer);
+    wrapContView.setUint32(0, YR_JOURNAL_KIND.textMore, true);
+    wrapContView.setUint16(4, beaconStr.charCodeAt(10), true);
+
+    const rawRecords = [
+      new Uint8Array(new Int32Array(transFill).buffer),
+      msgRecBytes,
+      contBytes,
+      new Uint8Array(new Int32Array(timerRec).buffer),
+      wrapBytes,
+      wrapCont,
+    ];
+    const capacity = Math.floor((MARK_BASE - GATE_JOURNAL.records) / GATE_JOURNAL.recordSize);
+    view.setUint32(BASE + GATE_JOURNAL.magic, GATE_JOURNAL_MAGIC, true);
+    view.setUint32(BASE + GATE_JOURNAL.version, 2, true);
+    view.setUint32(BASE + GATE_JOURNAL.markBase, BASE + MARK_BASE, true);
+    view.setUint32(BASE + GATE_JOURNAL.markPointer, BASE + MARK_BASE, true);
+    view.setUint32(BASE + GATE_JOURNAL.recordBytes, GATE_JOURNAL.recordSize, true);
+    view.setUint32(BASE + GATE_JOURNAL.capacity, capacity, true);
+    view.setUint32(BASE + GATE_JOURNAL.stamp, 19, true);
+    view.setUint32(
+      BASE + GATE_JOURNAL.writePointer,
+      BASE + GATE_JOURNAL.records + rawRecords.length * GATE_JOURNAL.recordSize,
+      true,
+    );
+    rawRecords.forEach((rec, i) => bytes.set(rec, BASE + GATE_JOURNAL.records + i * GATE_JOURNAL.recordSize));
+
+    const read = readYrCommandOverlayStatus(createByteViewAccessor(bytes), range);
+    expect(read.status).toBe('ok');
+    expect(read.overlay!.strokes).toEqual([
+      {
+        source: 'message',
+        rear: false,
+        kind: 'fill',
+        colour: 0,
+        rect: { x: 7, y: 9, width: 150, height: 14 },
+        alpha: 0.6,
+      },
+    ]);
+    expect(read.overlay!.texts?.map((t) => [t.source, t.text, t.lines?.map((l) => l.text)])).toEqual([
+      ['message', 'Lightning Storm Ready', ['Lightning Storm Ready']],
+      ['timer', '闪电风暴： ', ['闪电风暴： ']],
+      ['beacon', 'Attack Here', ['Attack', 'Here']],
+    ]);
+
+    // A stray continuation record without a preceding text record is rejected.
+    expect(readYrCommandOverlayStatus(journal([dwords({ 0: YR_JOURNAL_KIND.textMore })]), range).status).toBe(
+      'text-more',
+    );
   });
 });
