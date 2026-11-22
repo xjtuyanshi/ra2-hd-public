@@ -620,11 +620,15 @@ the shown view draws it:
 
 - It holds the view to a frame rate in whole display frames, by the time since the last drawn frame (within 10 %):
   at 60 a 120 Hz display draws every second frame and a 165 Hz display every third (55 a second); a 60 Hz display
-  draws every frame. Before gameplay the page measures 64 visible animation-frame intervals, at least three quarters
-  of them one display period apart (`src/graphics/refreshEstimate.ts`), and retains that period as the
-  display-cadence reference; it keeps trying until a window qualifies. A page without focus is measured as well
-  (a page started in the background had no reference before and its pacer drew 55 a second on a 165 Hz display);
-  that reference is provisional and the first focus measures again and replaces it. Below 55 Hz it gives one nonblocking Chinese notice with
+  draws every frame. The page measures the display it is on from windows of 64 visible animation-frame intervals
+  (`src/graphics/displayRefresh.ts`, `src/graphics/refreshEstimate.ts`): a window qualifies when three quarters of
+  them are one period apart, or, in a running match that drops callbacks after drawn frames, when two windows in a
+  row show the same period at a lower share; the period is the mean of the shortest clear cluster (never the
+  shortest interval) snapped to a standard rate within 1 %. A page without focus is measured as well (provisional:
+  the first focus measures again). The reference is measured again when the window is resized, goes full screen,
+  changes screen or device pixel ratio, and when callbacks come clearly faster than it allows; missed refreshes never
+  lower it. (The owner's session of 2026-11-22 kept 120.48 Hz measured before full screen on the 165 Hz display and
+  drew 55 a second for 40 minutes.) Below 55 Hz it gives one nonblocking Chinese notice with
   the measured rate and the macOS display-settings path. This is a browser cadence estimate, not a physical
   scan-out measurement; later workload stalls do not lower the reference. At 47.95 Hz the first pacing level draws
   every refresh and reports 47.95 frames/s. The quality governor uses that same reference, so an on-time refresh

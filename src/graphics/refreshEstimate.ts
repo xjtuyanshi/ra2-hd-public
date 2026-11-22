@@ -38,3 +38,18 @@ export function estimateRefreshMs(intervals: readonly number[], options: Refresh
   }
   return null;
 }
+
+/** Display rates in use (Hz), including the NTSC-style 1000/1001 variants and ProMotion's 47.95. */
+const STANDARD_RATES = [
+  23.976, 24, 25, 29.97, 30, 47.952, 48, 50, 59.94, 60, 72, 75, 85, 90, 100, 119.88, 120, 144, 165, 170, 175, 180, 200,
+  240, 280, 300, 360,
+];
+
+/** The period of the standard rate within 1 % of `periodMs`, else `periodMs` itself (an unusual display mode). */
+export function snapRefreshMs(periodMs: number): number {
+  const hz = 1000 / periodMs;
+  let best: number | null = null;
+  for (const rate of STANDARD_RATES)
+    if (Math.abs(rate - hz) <= hz * 0.01 && (best === null || Math.abs(rate - hz) < Math.abs(best - hz))) best = rate;
+  return best === null ? periodMs : 1000 / best;
+}

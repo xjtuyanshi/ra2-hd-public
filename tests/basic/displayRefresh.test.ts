@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startDisplayRefresh, type DisplayRefreshSnapshot } from '../../src/graphics/displayRefresh';
-import { estimateRefreshMs } from '../../src/graphics/refreshEstimate';
+import { estimateRefreshMs, snapRefreshMs } from '../../src/graphics/refreshEstimate';
 
 const HZ165 = 1000 / 165;
 
@@ -51,6 +51,9 @@ function fakePage(focused: boolean) {
     frames(count: number, interval: (i: number) => number) {
       for (let i = 0; i < count; i++) callback?.((at += interval(i)));
     },
+    fire(type: string) {
+      listeners.get(type)?.();
+    },
     focus(value: boolean) {
       state.focused = value;
       listeners.get(value ? 'focus' : 'blur')?.();
@@ -73,12 +76,12 @@ describe('startup display reference', () => {
     expect(seen).toHaveLength(1);
     expect(seen[0]!.refreshHz).toBeCloseTo(165, 0);
     expect(seen[0]!.measuredFocused).toBe(false);
-    // Focus: a second, focused measurement replaces the provisional one.
+    // Focus (the window is now on a 144 Hz display): a focused measurement replaces the provisional one.
     page.focus(true);
-    page.frames(80, () => 1000 / 164);
+    page.frames(80, () => 1000 / 144);
     expect(seen).toHaveLength(2);
     expect(seen[1]!.measuredFocused).toBe(true);
-    expect(refresh.snapshot().refreshHz).toBeCloseTo(164, 1);
+    expect(refresh.snapshot().refreshHz).toBeCloseTo(144, 6);
     // A focused reference is kept: later busy frames do not change it.
     page.frames(200, () => 2 * HZ165);
     expect(seen).toHaveLength(2);
@@ -95,5 +98,44 @@ describe('startup display reference', () => {
     page.frames(70, () => HZ165);
     expect(refresh.snapshot().refreshHz).toBeCloseTo(165, 0);
     refresh.dispose();
+  });
+
+  it('follows the window to another display during a busy match: full screen on 165 Hz after measuring 120 Hz', () => {
+    const page = fakePage(true);
+    const seen: DisplayRefreshSnapshot[] = [];
+    const refresh = startDisplayRefresh((sample) => seen.push(sample));
+    page.frames(70, () => 1000 / 120.48);
+    expect(refresh.snapshot().refreshHz).toBeCloseTo(120, 6);
+    // Moved and sent full screen: a busy match drops every other callback after a drawn frame.
+    page.fire('fullscreenchange');
+    const busy = (i: number) => (i % 3 === 2 ? 2 * HZ165 : HZ165 + (i % 2 ? 0.1 : -0.1));
+    page.frames(200, busy);
+    expect(refresh.snapshot().refreshHz).toBeCloseTo(165, 6);
+    expect(seen.at(-1)!.refreshHz).toBeCloseTo(165, 6);
+    refresh.dispose();
+  });
+
+  it('notices a faster display without any event, but never takes missed refreshes for a slower one', () => {
+    const page = fakePage(true);
+    const refresh = startDisplayRefresh();
+    page.frames(70, () => 1000 / 120);
+    expect(refresh.snapshot().refreshHz).toBeCloseTo(120, 6);
+    // Every other refresh missed on the same display: kept.
+    page.frames(300, () => 2000 / 120);
+    expect(refresh.snapshot().refreshHz).toBeCloseTo(120, 6);
+    // Callbacks a 165 Hz period apart cannot come from a 120 Hz display.
+    page.frames(300, (i) => (i % 3 === 2 ? 2 * HZ165 : HZ165));
+    expect(refresh.snapshot().refreshHz).toBeCloseTo(165, 6);
+    expect(refresh.snapshot().measurements).toBe(2);
+    refresh.dispose();
+  });
+});
+
+describe('standard display rates', () => {
+  it('snaps a measured period to a standard rate within 1 % and keeps an unusual one', () => {
+    expect(1000 / snapRefreshMs(1000 / 165.29)).toBeCloseTo(165, 6);
+    expect(1000 / snapRefreshMs(1000 / 120.48)).toBeCloseTo(120, 6);
+    expect(1000 / snapRefreshMs(1000 / 47.95)).toBeCloseTo(47.952, 6);
+    expect(snapRefreshMs(1000 / 133)).toBeCloseTo(1000 / 133, 9);
   });
 });

@@ -1,12 +1,20 @@
-import { estimateRefreshMs } from './refreshEstimate';
+import { estimateRefreshMs, snapRefreshMs } from './refreshEstimate';
 
 /** Callback intervals one measurement looks at. */
 const MEASURE_WINDOW = 64;
-/** Share of them that must sit one display period apart: loading and lost callbacks must not set the reference. */
+/** Share of a clean window that must sit one display period apart: loading and lost callbacks never set it. */
 const MEASURE_SHARE = 0.75;
+/**
+ * A busy page (a running match) drops callbacks after its drawn frames, so fewer of them are one period apart. Such
+ * windows count only in agreeing pairs: two in a row at this share whose periods differ by at most AGREE.
+ */
+const BUSY_SHARE = 0.3;
+const AGREE = 0.02;
+/** A window whose period is this much shorter than the reference shows a faster display: measure again. */
+const FASTER = 0.9;
 
 export interface DisplayRefreshSnapshot {
-  /** Startup rAF cadence, not a physical display-mode or scan-out measurement. */
+  /** rAF cadence of the display the page is on, not a physical display-mode or scan-out measurement. */
   refreshHz: number | null;
   refreshMs: number | null;
   measuredAtMs: number | null;
@@ -16,23 +24,36 @@ export interface DisplayRefreshSnapshot {
   focusedMs: number;
   /** Whether the reference was measured while the page had focus (null before one). */
   measuredFocused: boolean | null;
+  /** References taken so far (a new display, window or focus measures again). */
+  measurements: number;
 }
 
 /**
- * Measure before gameplay can slow the page, then retain that reference: a later missed refresh must not be
- * mistaken for a slower display. The page owns this observer and disposes it with its animation-frame lifecycle.
+ * The display cadence reference of the page, kept up to date for the display the window is actually on. The page
+ * owns this observer and disposes it with its animation-frame lifecycle.
  *
- * A visible page is measured whether or not it has focus: a page that starts in the background (opened behind
- * another window, a launcher that does not raise it) kept no reference at all before, and its pacer then judged the
- * display from jitter (2026-11-21: 55 frames a second on a 165 Hz display). A reference taken without focus is
- * provisional: the first focus measures again and the focused value replaces it (`measured` is called once more).
- * Each window of intervals must show one clear period (`estimateRefreshMs`), never the shortest interval seen.
+ * A later missed refresh must not be mistaken for a slower display, so a reference is replaced only by a new
+ * measurement, which starts when something can have changed the display: focus arriving after a reference taken
+ * without it, the window resized, sent full screen or moved to another screen (`resize`, `fullscreenchange`, the
+ * screen's own `change` and a device-pixel-ratio change), or a window of callbacks clearly faster than the reference
+ * (which no missed refresh can produce). The owner's session of 2026-11-22 kept a 120.48 Hz reference taken before
+ * the window went full screen on the 165 Hz display and drew 55 frames a second for 40 minutes.
+ *
+ * A visible page is measured whether or not it has focus. A window qualifies when three quarters of its 64 intervals
+ * are one period apart, or (a running match drops callbacks after drawn frames) when two windows in a row show the
+ * same period at a lower share. The period is the mean of the shortest clear cluster (`estimateRefreshMs`), never the
+ * shortest interval, and is snapped to a standard display rate within 1 % (`snapRefreshMs`).
  */
 export function startDisplayRefresh(measured?: (sample: DisplayRefreshSnapshot) => void) {
   const intervals: number[] = [];
   let refreshMs: number | null = null;
   let measuredAtMs: number | null = null;
   let measuredFocused: boolean | null = null;
+  let measurements = 0;
+  /** A new measurement is wanted although a reference exists. */
+  let stale = false;
+  /** The period of the last busy window, for the agreeing pair. */
+  let lastBusy: number | null = null;
   let callbacks = 0;
   let visibleMs = 0;
   let focusedMs = 0;
@@ -60,45 +81,88 @@ export function startDisplayRefresh(measured?: (sample: DisplayRefreshSnapshot) 
       visibleMs,
       focusedMs,
       measuredFocused,
+      measurements,
     };
+  };
+  const restart = () => {
+    lastFrame = null;
+    intervals.length = 0;
+    lastBusy = null;
   };
   const stateChanged = () => {
     account();
     visible = !document.hidden;
+    const gainedFocus = !focused && document.hasFocus();
     focused = document.hasFocus();
-    lastFrame = null;
-    // A window must not mix states; a provisional reference is measured again once focus arrives.
-    intervals.length = 0;
+    // A reference taken without focus is measured again once focus arrives.
+    if (gainedFocus && measuredFocused === false) stale = true;
+    restart();
   };
-  const measuring = () => visible && (refreshMs === null || (measuredFocused === false && focused));
+  const displayChanged = () => {
+    if (refreshMs !== null) stale = true;
+    restart();
+  };
+  const accept = (period: number) => {
+    const snapped = snapRefreshMs(period);
+    const changed = refreshMs === null || Math.abs(snapped - refreshMs) > refreshMs * 0.005;
+    refreshMs = snapped;
+    measuredAtMs = performance.now();
+    measuredFocused = focused;
+    stale = false;
+    measurements++;
+    if (changed || measurements === 1) measured?.(snapshot());
+  };
+  const judge = () => {
+    const clean = estimateRefreshMs(intervals, { minSamples: MEASURE_WINDOW, minShare: MEASURE_SHARE });
+    const busy = clean ?? estimateRefreshMs(intervals, { minSamples: MEASURE_WINDOW, minShare: BUSY_SHARE });
+    intervals.length = 0;
+    const previousBusy = lastBusy;
+    lastBusy = clean === null ? busy : null;
+    if (refreshMs !== null && !stale) {
+      // Kept unless the callbacks come clearly faster than the reference allows: a faster display.
+      if (busy !== null && busy < refreshMs * FASTER) stale = true;
+      else return;
+    }
+    if (clean !== null) return accept(clean);
+    if (busy !== null && previousBusy !== null && Math.abs(busy - previousBusy) <= previousBusy * AGREE)
+      accept((busy + previousBusy) / 2);
+  };
   const frame = (at: number) => {
     if (disposed) return;
     account();
     if (visible) callbacks++;
-    const active = measuring();
-    if (active) {
+    if (visible) {
       const interval = lastFrame === null ? 0 : at - lastFrame;
       if (interval > 1 && interval < 100) {
         intervals.push(interval);
-        if (intervals.length > MEASURE_WINDOW) intervals.shift();
-        if (intervals.length === MEASURE_WINDOW) {
-          const period = estimateRefreshMs(intervals, { minSamples: MEASURE_WINDOW, minShare: MEASURE_SHARE });
-          if (period !== null) {
-            refreshMs = period;
-            measuredAtMs = performance.now();
-            measuredFocused = focused;
-            intervals.length = 0;
-            measured?.(snapshot());
-          }
-        }
+        if (intervals.length === MEASURE_WINDOW) judge();
       }
     }
-    lastFrame = active ? at : null;
+    lastFrame = visible ? at : null;
     if (!disposed) raf = requestAnimationFrame(frame);
   };
+  const screenTarget = (globalThis as unknown as { screen?: Partial<EventTarget> }).screen;
+  const canListenScreen = typeof screenTarget?.addEventListener === 'function';
+  let ratio: MediaQueryList | null = null;
+  const watchRatio = () => {
+    ratio?.removeEventListener?.('change', ratioChanged);
+    ratio =
+      typeof window.matchMedia === 'function'
+        ? window.matchMedia(`(resolution: ${window.devicePixelRatio ?? 1}dppx)`)
+        : null;
+    ratio?.addEventListener?.('change', ratioChanged);
+  };
+  const ratioChanged = () => {
+    displayChanged();
+    watchRatio();
+  };
   document.addEventListener('visibilitychange', stateChanged);
+  document.addEventListener('fullscreenchange', displayChanged);
   window.addEventListener('focus', stateChanged);
   window.addEventListener('blur', stateChanged);
+  window.addEventListener('resize', displayChanged);
+  if (canListenScreen) screenTarget!.addEventListener!('change', displayChanged);
+  watchRatio();
   raf = requestAnimationFrame(frame);
   return {
     snapshot,
@@ -108,8 +172,13 @@ export function startDisplayRefresh(measured?: (sample: DisplayRefreshSnapshot) 
       disposed = true;
       cancelAnimationFrame(raf);
       document.removeEventListener('visibilitychange', stateChanged);
+      document.removeEventListener('fullscreenchange', displayChanged);
       window.removeEventListener('focus', stateChanged);
       window.removeEventListener('blur', stateChanged);
+      window.removeEventListener('resize', displayChanged);
+      if (canListenScreen) screenTarget!.removeEventListener!('change', displayChanged);
+      ratio?.removeEventListener?.('change', ratioChanged);
+      ratio = null;
     },
   };
 }
