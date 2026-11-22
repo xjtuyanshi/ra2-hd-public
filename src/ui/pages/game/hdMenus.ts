@@ -477,6 +477,8 @@ export async function startHdMenus(
     side(): number | null;
     pageCursorAvailable(): boolean;
     battleActive?(): boolean;
+    /** True once a house of the running battle is defeated: its score page may follow (prefetch its art). */
+    matchEnding?(): boolean;
     signal?: AbortSignal;
     pointerPosition?(): Readonly<{ x: number; y: number }> | null;
     frameSize(): { width: number; height: number } | null;
@@ -647,7 +649,8 @@ export async function startHdMenus(
       request = null;
       if (disposed || !enabled || host.battleActive?.()) {
         hold.clear();
-        if (!disposed) scoreRenderer?.release();
+        // An ending match keeps the prefetched score art of the player's side for the page that follows.
+        if (!disposed && !(host.battleActive?.() && host.matchEnding?.())) scoreRenderer?.release();
         hide('inactive');
         return;
       }
@@ -1106,6 +1109,10 @@ export async function startHdMenus(
       ]);
     const poll = async () => {
       const revision = inputRevision;
+      if (enabled && host.battleActive?.() && host.matchEnding?.()) {
+        const side = host.side();
+        if (side !== null && side >= 0) scoreRenderer?.prefetch(String(side));
+      }
       try {
         const next = enabled && !host.battleActive?.() ? await host.vm.getMenuSnapshot!() : null;
         if (!disposed && revision === inputRevision) {

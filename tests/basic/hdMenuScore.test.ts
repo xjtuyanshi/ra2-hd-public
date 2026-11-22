@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { identifyYrHdMenu, YR_SCORE_PLAYER_ROWS, YR_SCORE_ROW_FRAMES } from '../../src/games/yr/hdMenus';
 import {
+  createHdMenuScoreRenderer,
   readScoreDigits,
   readScorePlan,
   scoreTextAlign,
@@ -262,5 +263,66 @@ describe('score counters read from the game font', () => {
     expect(readScoreDigits(broken, 30, 5, digits)).toBeNull();
     expect(validScoreDigits(digits)).toBe(true);
     expect(validScoreDigits({ ...digits, glyphs: { ...digits.glyphs, '7': undefined } })).toBe(false);
+  });
+});
+
+describe('score art prefetch (polish5)', () => {
+  it("decodes the 1x art and only the named side's device art before the score page", async () => {
+    const g = globalThis as { OffscreenCanvas?: unknown };
+    const saved = g.OffscreenCanvas;
+    g.OffscreenCanvas = class {
+      constructor(
+        readonly width: number,
+        readonly height: number,
+      ) {}
+      getContext() {
+        return {
+          drawImage() {},
+          getImageData: (_x: number, _y: number, w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+        };
+      }
+    };
+    try {
+      const spec = {
+        scale: 4,
+        size: [632, 568] as [number, number],
+        row: [96, 117, 440, 36] as [number, number, number, number],
+        sides: Object.fromEntries(
+          ['0', '1', '2'].map((k) => [
+            k,
+            { plain: `p${k}@4x.png`, bars: `b${k}@4x.png`, plain1x: `p${k}.png`, bars1x: `b${k}.png` },
+          ]),
+        ),
+      };
+      const loaded: string[] = [];
+      let notified = 0;
+      const renderer = createHdMenuScoreRenderer(
+        spec,
+        async (file) => {
+          loaded.push(file);
+          const big = file.includes('@4x');
+          return { width: big ? 632 * 4 : 632, height: big ? 568 * 4 : 568, close() {} } as unknown as ImageBitmap;
+        },
+        () => notified++,
+      );
+      renderer.prefetch('9');
+      expect(loaded).toEqual([]);
+      renderer.prefetch('1');
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(loaded.filter((f) => !f.includes('@4x')).sort()).toEqual([
+        'b0.png',
+        'b1.png',
+        'b2.png',
+        'p0.png',
+        'p1.png',
+        'p2.png',
+      ]);
+      expect(loaded.filter((f) => f.includes('@4x')).sort()).toEqual(['b1@4x.png', 'p1@4x.png']);
+      expect(notified).toBe(2);
+      renderer.dispose();
+    } finally {
+      g.OffscreenCanvas = saved;
+    }
   });
 });

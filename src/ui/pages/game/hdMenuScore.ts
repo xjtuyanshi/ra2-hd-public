@@ -182,6 +182,11 @@ export interface HdMenuScoreRenderer {
   plan(view: MenuSnapshot, frame: VmFrame | null | undefined, verified: boolean): ScorePlan | null | undefined;
   /** Why the last read was not certain (diagnostics only). */
   readonly reason: string | undefined;
+  /**
+   * Fetch and decode the 1x art and the device art of one side ahead of its score page (polish5: the first 0.2-0.55 s
+   * of the page showed the original picture while both were decoded after the dialog was identified).
+   */
+  prefetch(side: string): void;
   /** Paint backdrop and drawn row bars in game coordinates; false until the side's device art is loaded. */
   drawBackground(ctx: CanvasRenderingContext2D, plan: ScorePlan): boolean;
   /** Another page is on screen: free the device-resolution art (the small 1x art stays for the next score page). */
@@ -391,7 +396,8 @@ export function createHdMenuScoreRenderer(
       bitmap.close();
     }
   };
-  // Nothing is fetched before a score dialog is identified; the device art only for the side on screen.
+  // Nothing is fetched before a score dialog is identified or prefetched (the match is ending); device art only for
+  // the side on screen or the prefetched side.
   const loadSmall = () =>
     (small ??= Promise.all([
       loadDigits(),
@@ -459,6 +465,18 @@ export function createHdMenuScoreRenderer(
       held = plan;
       if (plan) loadLarge(sides.get(plan.side)!);
       return plan;
+    },
+    prefetch(key) {
+      if (failed || disposed || !spec.sides[key]) return;
+      if (sides.size === 0) {
+        void loadSmall().then(() => {
+          const side = sides.get(key);
+          if (side && !disposed) loadLarge(side);
+        });
+        return;
+      }
+      const side = sides.get(key);
+      if (side) loadLarge(side);
     },
     drawBackground(ctx, plan) {
       const side = sides.get(plan.side);

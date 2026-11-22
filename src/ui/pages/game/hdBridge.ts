@@ -568,6 +568,8 @@ export type HdBridgeControl = (() => void) & {
   scene(): HdBridgeScene | null;
   /** Last observed faction art family; retained while a modal hides battlefield state. */
   menuSide?(): number | null;
+  /** A house of the running battle is defeated (playable country): the score page may follow soon. */
+  matchEnding?(): boolean;
   /**
    * Serial of the native battle surface on screen (see `battleSerial`): changes when a battle starts, stays through
    * the original picture and the capacity fallback; null while no battle surface is shown or without the native host.
@@ -689,6 +691,7 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
   let stopped = false;
   let enabled = true;
   let menuSide: number | null = null;
+  let matchEnding = false;
   let ui: HdUi | null = null;
   let commandLayer: HdCommandOverlay | null = null;
   let stallMonitor: HdStallMonitor | null = null;
@@ -2025,6 +2028,8 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
       commandLayer.update(state?.commandOverlay ?? null);
     }
     if (state?.sidebar && state.sidebar.side >= 0) menuSide = state.sidebar.side;
+    // Only a battle's own houses decide; outside a battle (score page) the last value stands until the next battle.
+    if (state?.map && state.houses) matchEnding = state.houses.some((house) => house.defeated === true);
     const mapName = state?.map?.fileName?.replace(/\.[^.]+$/, '') ?? null;
     const mapId = mapName?.toLowerCase() ?? null;
     // A new match on a map (coming from another map or from outside a battle, or the logic frame starting over) may
@@ -2770,6 +2775,7 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
     scene,
     frame: onGameFrame,
     menuSide: () => menuSide,
+    matchEnding: () => matchEnding,
     // A failed mirror does not turn a real battlefield into a menu or release its input confinement.
     battleActive: () => (inBattle || (native && nativeBattleSurface)) && !nativeDialogSurface,
     battle: () => (native && nativeBattleSurface && !stopped ? battleSerial : null),

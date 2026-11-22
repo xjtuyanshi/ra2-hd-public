@@ -295,6 +295,8 @@ export interface GameRenderHouse {
   index: number;
   /** The game's colour scheme index for this house. */
   colorIndex: number;
+  /** HouseClass::Defeated of a playable house (not Neutral/Special); absent where the reader does not know it. */
+  defeated?: boolean;
 }
 
 export type GameRenderObjectKind = 'building' | 'vehicle' | 'infantry' | 'aircraft';

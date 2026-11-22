@@ -182,7 +182,13 @@ describe('snow display knee (polish5)', () => {
     expect(buildSetup('temperate', { red: 1, green: 1, blue: 1 }, 'map').settings.faithfulKnee).toBeUndefined();
     // A mood switch re-applies onto settings that still carry the knee.
     const reused: HdSettings = { ...snow };
-    applyMapMood(reused, { theater: 'snow', lighting: snowLight, mode: 'legacy', enhancedLook: true, toneStyle: 'lush2' });
+    applyMapMood(reused, {
+      theater: 'snow',
+      lighting: snowLight,
+      mode: 'legacy',
+      enhancedLook: true,
+      toneStyle: 'lush2',
+    });
     expect(reused.faithfulKnee).toBeUndefined();
   });
   it('keeps the original open-snow colour up to the knee and never brightens', () => {

@@ -341,7 +341,11 @@ export function createYrRenderStateReaderFrom(sources: YrRenderStateSources): Ga
       frame: state.frame,
       view: state.view,
       map: state.map && { fileName: state.map.fileName },
-      houses: state.houses.map(({ index, colorIndex }) => ({ index, colorIndex })),
+      houses: state.houses.map(({ index, colorIndex, defeated, country }) => ({
+        index,
+        colorIndex,
+        ...(defeated && country && !/^(neutral|special)$/i.test(country) ? { defeated: true } : {}),
+      })),
       localHouse: state.localHouse,
       objects: state.objects.map((object) => projectObject(object, memory, nativeDetail)),
       ...(state.map &&

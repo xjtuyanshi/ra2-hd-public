@@ -1302,6 +1302,7 @@ export async function startVmPage(canvas: HTMLCanvasElement, resumedSource?: Gam
             side: () => hdCleanup?.menuSide?.() ?? null,
             pageCursorAvailable: () => nativeCursor !== null,
             battleActive: () => hdCleanup?.battleActive?.() ?? false,
+            matchEnding: () => hdCleanup?.matchEnding?.() ?? false,
             signal: menuAbort.signal,
             pictureGeneration: () => presenter.displayedFrame?.menuGeneration,
             displayedFrame: () => {
