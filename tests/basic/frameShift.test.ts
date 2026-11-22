@@ -254,3 +254,34 @@ describe('shiftFrameRegions', () => {
     }
   });
 });
+
+describe('FrameShifter with its box grid', () => {
+  it('moves exactly the pixels the plain search over every box moves (random battles of overlapping regions)', async () => {
+    const { FrameShifter: Reference } = await import('./fixtures/frameShiftReference');
+    let seed = 7;
+    const rand = () => ((seed = (seed * 1103515245 + 12345) >>> 0) / 2 ** 32);
+    for (let round = 0; round < 20; round++) {
+      const width = 220,
+        height = 160;
+      const pixels = new Uint16Array(width * height);
+      for (let i = 0; i < pixels.length; i++) pixels[i] = rand() < 0.6 ? KEY : 1 + Math.floor(rand() * 500);
+      const regions: FrameShiftRegion[] = Array.from({ length: 5 + Math.floor(rand() * 120) }, () => ({
+        anchorX: rand() * width,
+        anchorY: rand() * height,
+        left: -10 - rand() * 20,
+        top: -20 - rand() * 20,
+        right: 10 + rand() * 20,
+        bottom: 5 + rand() * 10,
+        dx: (rand() - 0.5) * 8,
+        dy: (rand() - 0.5) * 8,
+        ...(rand() < 0.5 ? { sites: [{ x: rand() * 6 - 3, y: -rand() * 20, width: rand() * 12, height: 2 }] } : {}),
+        ...(rand() < 0.5 ? { paintOrder: [Math.floor(rand() * 3), Math.floor(rand() * 50)] as const } : {}),
+      }));
+      const clip = { x: 3, y: 2, width: width - 10, height: height - 6 };
+      const ours = new FrameShifter().apply(pixels, pixels, width, height, clip, regions, KEY);
+      const theirs = new Reference().apply(pixels, pixels, width, height, clip, regions, KEY);
+      expect(ours?.dirty).toEqual(theirs?.dirty);
+      expect(ours && Array.from(ours.pixels)).toEqual(theirs && Array.from(theirs.pixels));
+    }
+  });
+});

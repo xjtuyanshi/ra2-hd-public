@@ -174,6 +174,89 @@ export function unionRect(a: FrameMarkRect | null, b: FrameMarkRect | null): Fra
   };
 }
 
+/** Side of the square cells of `BoxGrid`, in picture pixels. */
+const GRID_CELL = 16;
+
+/**
+ * The boxes overlapping each square cell, in ascending box order: `ownerAt` over a cell's boxes alone is `ownerAt`
+ * over the whole list (a box that does not overlap the cell cannot contain the point, and the order of the rest is
+ * kept). In a 600-unit battle a few hundred moving regions made every owned pixel test every box (perf8 profile:
+ * FrameShifter.apply was 5 % of the page's main thread).
+ */
+class BoxGrid {
+  private x0 = 0;
+  private y0 = 0;
+  private columns = 0;
+  private starts = new Int32Array(1);
+  private items = new Int32Array(0);
+
+  build(list: readonly Box[]): void {
+    let x0 = Infinity,
+      y0 = Infinity,
+      x1 = -Infinity,
+      y1 = -Infinity;
+    for (const box of list) {
+      if (box.x1 <= box.x0 || box.y1 <= box.y0) continue;
+      x0 = Math.min(x0, box.x0);
+      y0 = Math.min(y0, box.y0);
+      x1 = Math.max(x1, box.x1);
+      y1 = Math.max(y1, box.y1);
+    }
+    if (!(x1 > x0 && y1 > y0)) {
+      this.columns = 0;
+      return;
+    }
+    this.x0 = x0;
+    this.y0 = y0;
+    const columns = (this.columns = Math.ceil((x1 - x0) / GRID_CELL));
+    const rows = Math.ceil((y1 - y0) / GRID_CELL);
+    const cells = columns * rows;
+    if (this.starts.length < cells + 1) this.starts = new Int32Array(cells + 1);
+    const starts = this.starts;
+    starts.fill(0, 0, cells + 1);
+    const each = (box: Box, visit: (cell: number) => void) => {
+      if (box.x1 <= box.x0 || box.y1 <= box.y0) return;
+      const c0 = Math.floor((box.x0 - x0) / GRID_CELL),
+        c1 = Math.floor((box.x1 - 1 - x0) / GRID_CELL);
+      const r0 = Math.floor((box.y0 - y0) / GRID_CELL),
+        r1 = Math.floor((box.y1 - 1 - y0) / GRID_CELL);
+      for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) visit(r * columns + c);
+    };
+    for (const box of list) each(box, (cell) => starts[cell + 1]!++);
+    for (let cell = 0; cell < cells; cell++) starts[cell + 1]! += starts[cell]!;
+    if (this.items.length < starts[cells]!) this.items = new Int32Array(starts[cells]! * 2);
+    const fill = starts.slice(0, cells);
+    list.forEach((box, index) => each(box, (cell) => (this.items[fill[cell]!++] = index)));
+  }
+
+  /** `ownerAt(list, x, y)` for a point inside the grid's boxes' bounds. */
+  ownerAt(list: readonly Box[], x: number, y: number): number {
+    if (!this.columns) return -1;
+    const cell = Math.floor((y - this.y0) / GRID_CELL) * this.columns + Math.floor((x - this.x0) / GRID_CELL);
+    let best = -1,
+      distance = Infinity;
+    for (let at = this.starts[cell]!, end = this.starts[cell + 1]!; at < end; at++) {
+      const index = this.items[at]!;
+      const box = list[index]!;
+      if (x < box.x0 || x >= box.x1 || y < box.y0 || y >= box.y1) continue;
+      let d = Infinity;
+      for (const site of box.sites) {
+        const dx = Math.max(site.x - x, 0, x - site.x - Math.max(0, (site.width ?? 1) - 1));
+        const dy = Math.max(site.y - y, 0, y - site.y - Math.max(0, (site.height ?? 1) - 1));
+        d = Math.min(d, dx * dx + dy * dy);
+      }
+      const previous = list[best]?.paintOrder,
+        order = box.paintOrder;
+      const later = previous && order && (order[0] > previous[0] || (order[0] === previous[0] && order[1] > previous[1]));
+      if (d < distance || (d === distance && later)) {
+        distance = d;
+        best = index;
+      }
+    }
+    return best;
+  }
+}
+
 /**
  * shiftFrameRegions for a picture shown over several draws with changing shifts: the copy of the picture is made
  * once per `source` (an identity of the picture, not of its pixel buffer, which callers may reuse), and each later
@@ -184,6 +267,9 @@ export class FrameShifter {
   private source: object | null = null;
   private buffer: Uint16Array | null = null;
   private dirty: FrameMarkRect | null = null;
+  private readonly grid = new BoxGrid();
+  /** Owned pixels of every region, in paint order (reused between calls). */
+  private owned = new Int32Array(0);
 
   apply(
     source: object,
@@ -203,7 +289,9 @@ export class FrameShifter {
     const buffer = this.buffer;
     // Moves read the picture and write the copy, which equals the picture everywhere outside `dirty` now.
     const list = boxes(regions, width, height, clip);
-    const owned: number[][] = list.map(() => []);
+    this.grid.build(list);
+    const runs = new Int32Array(list.length + 1);
+    let count = 0;
     const paintIndices = list
       .map((_, index) => index)
       .sort((a, b) => {
@@ -211,23 +299,32 @@ export class FrameShifter {
           pb = list[b]!.paintOrder ?? [0, b];
         return pa[0]! - pb[0]! || pa[1]! - pb[1]! || a - b;
       });
-    for (const index of paintIndices) {
+    paintIndices.forEach((index, order) => {
       const box = list[index]!;
+      runs[order] = count;
       for (let y = box.y0; y < box.y1; y++)
         for (let x = box.x0; x < box.x1; x++) {
           const at = y * width + x;
-          if (pixels[at] === key || ownerAt(list, x, y) !== index) continue;
-          owned[index]!.push(at);
+          if (pixels[at] === key || this.grid.ownerAt(list, x, y) !== index) continue;
+          if (count === this.owned.length) {
+            const grown = new Int32Array(Math.max(4096, count * 2));
+            grown.set(this.owned);
+            this.owned = grown;
+          }
+          this.owned[count++] = at;
           buffer[at] = key;
         }
-    }
+    });
+    runs[paintIndices.length] = count;
+    const owned = this.owned;
     const cx0 = Math.max(0, Math.trunc(clip.x)),
       cy0 = Math.max(0, Math.trunc(clip.y));
     const cx1 = Math.min(width, Math.trunc(clip.x + clip.width)),
       cy1 = Math.min(height, Math.trunc(clip.y + clip.height));
-    for (const index of paintIndices) {
-      const box = list[index]!;
-      for (const at of owned[index]!) {
+    for (let order = 0; order < paintIndices.length; order++) {
+      const box = list[paintIndices[order]!]!;
+      for (let i = runs[order]!; i < runs[order + 1]!; i++) {
+        const at = owned[i]!;
         const x = (at % width) + box.dx,
           y = Math.floor(at / width) + box.dy;
         if (x < cx0 || x >= cx1 || y < cy0 || y >= cy1) continue;
