@@ -11,8 +11,12 @@
 export const MENU_WARM_PACE = { budgetMs: 4, maxGroups: 2, maxNew: 1 } as const;
 /** Atlas-page pixels a menu frame may upload out of sight (a quarter of the in-match hidden pace). */
 export const MENU_UPLOAD_PIXELS = 2 << 20;
-/** No out-of-sight preparation frame for this long after a pointer, wheel or key event in a menu. */
-export const MENU_INPUT_QUIET_MS = 250;
+/**
+ * No out-of-sight preparation frame for this long after a pointer, wheel or key event in a menu. A frame that meets
+ * new kinds builds their shaders and pipelines in one task (150–180 ms on this Mac, menus2 run A, whatever the art
+ * budget), so the pause is long enough that moving the mouse never meets one; preparation runs while the menu rests.
+ */
+export const MENU_INPUT_QUIET_MS = 1000;
 /** A view's construction (one long task) starts in a menu only after this long without a click or key. */
 export const MENU_LOAD_QUIET_MS = 1500;
 
@@ -29,13 +33,18 @@ export class MenuInputClock {
     this.last = this.lastPress = performance.now();
   };
 
-  constructor(private readonly target: ListenerTarget = window) {
+  private readonly target: ListenerTarget | null;
+
+  /** A target without listeners (a bare test window) leaves the clock quiet: preparation never waits. */
+  constructor(target: ListenerTarget | null = typeof window === 'undefined' ? null : window) {
+    this.target = typeof target?.addEventListener === 'function' ? target : null;
+    if (!this.target) return;
     const options = { capture: true, passive: true } as const;
-    target.addEventListener('pointermove', this.onMove, options);
-    target.addEventListener('wheel', this.onMove, options);
-    target.addEventListener('pointerdown', this.onPress, options);
-    target.addEventListener('pointerup', this.onPress, options);
-    target.addEventListener('keydown', this.onPress, options);
+    this.target.addEventListener('pointermove', this.onMove, options);
+    this.target.addEventListener('wheel', this.onMove, options);
+    this.target.addEventListener('pointerdown', this.onPress, options);
+    this.target.addEventListener('pointerup', this.onPress, options);
+    this.target.addEventListener('keydown', this.onPress, options);
   }
 
   /** Whether any input (moves included) happened within `quietMs` before `now`. */
@@ -49,6 +58,7 @@ export class MenuInputClock {
   }
 
   dispose(): void {
+    if (!this.target) return;
     const options = { capture: true } as const;
     this.target.removeEventListener('pointermove', this.onMove, options);
     this.target.removeEventListener('wheel', this.onMove, options);

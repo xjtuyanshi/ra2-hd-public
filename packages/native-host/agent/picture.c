@@ -31,6 +31,11 @@ static volatile LONG menu_captures, menu_prepare_us, menu_paint_us, menu_complet
 static uint32_t elapsed_us(LARGE_INTEGER start);
 #define MENU_CHEAP_US 6000u
 #define MENU_REFRESH_US 250000u
+/* After a press every capture is full for this long: YR advances a dialog swap through those genuine paints
+ * (menus2 run B: setup Back took 1.26 s with gated captures, 0.96-1.03 s without). */
+#define MENU_PRESS_FULL_US 1500000u
+static LARGE_INTEGER menu_pressed_at;
+static int menu_pressed_valid;
 static HWND menu_last_root;
 static LARGE_INTEGER menu_last_end;
 static uint32_t menu_last_cost_us, menu_last_generation;
@@ -52,6 +57,8 @@ int nh_menu_capture_gate(uint32_t *held_generation)
     uint32_t since = elapsed_us(menu_last_end);
     if (since >= MENU_REFRESH_US) return 1;
     int pressed = InterlockedCompareExchange(&menu_press_dirty, 0, 0) != 0;
+    if (pressed) { QueryPerformanceCounter(&menu_pressed_at); menu_pressed_valid = 1; }
+    if (menu_pressed_valid && elapsed_us(menu_pressed_at) < MENU_PRESS_FULL_US) return 1;
     int moved = InterlockedCompareExchange(&menu_input_dirty, 0, 0) != 0;
     /* A press is shown at once (its dialog swap changes the root anyway); moves wait one capture cost. */
     if (pressed || (moved && since >= menu_last_cost_us)) return 1;
