@@ -761,10 +761,11 @@ function projectEffects(effects: YrEffects): GameRenderEffects {
     // EBolt::Draw 0x4C2797..0x4C279C skips lifetime zero even before DrawAll removes the object.
     electricBolts: effects.electricBolts
       .filter((bolt) => bolt.lifetime > 0)
-      .map(({ source, target, alternateColor }) => ({
+      .map(({ source, target, alternateColor, firer }) => ({
         source: point(source),
         target: point(target),
         alternateColor,
+        ...(firer ? { firer: { ...firer } } : {}),
       })),
     particleSystems: effects.particleSystems.map(({ id, uid, behavesLike, x, y, z, particles }) => {
       const shaped = particles?.flatMap((particle) =>

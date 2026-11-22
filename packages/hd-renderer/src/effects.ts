@@ -2471,7 +2471,9 @@ export class BeamLayer {
       const e = ENHANCED.bolts;
       const hotCore = smoothstep(e.core, 0, r).mul(e.coreGain);
       const inner = smoothstep(e.inner, 0, r).mul(e.innerGain);
-      const outer = mix(tint, vec3(...e.violet), e.violetMix)
+      // Keep the blue-violet fringe on blue/violet bolts while preserving warm yellow-gold AlternateColor fringes.
+      const violetMix = step(tint.y, tint.z).mul(e.violetMix);
+      const outer = mix(tint, vec3(...e.violet), violetMix)
         .mul(glow.mul(glow))
         .mul(e.outerGain);
       const position = mix(a, b, clamp(uv().x, 0, 1));

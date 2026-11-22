@@ -507,6 +507,10 @@ const COMMAND_LINE_FLAGS =
   RENDER_PASSTHROUGH.waypointLines |
   RENDER_PASSTHROUGH.brackets;
 
+/** YR EBolt::DrawAll (0x4C28FD..0x4C290B): PALETTE.PAL[10] electric blue vs PALETTE.PAL[5] electric yellow-gold. */
+export const YR_BOLT_COLOR_DEFAULT: readonly [number, number, number] = [82, 80, 255];
+export const YR_BOLT_COLOR_ALTERNATE: readonly [number, number, number] = [255, 255, 85];
+
 export function parsePassthroughFlags(value: string | null): number {
   if (value === null || value === '') return RENDER_PASSTHROUGH_ALL;
   if (/^\d+$/.test(value)) return Number(value) & RENDER_PASSTHROUGH_ALL;
@@ -2657,12 +2661,15 @@ function toSnapshot(state: GameRenderState): LiveSnapshot {
           ...(outerColor ? { outerColor } : {}),
           ...(thickness !== undefined ? { thickness } : {}),
         })),
-        // YR draws psychic/magnetron bolts in its alternate (purple) colours, Tesla bolts in blue-white.
-        ...state.effects.electricBolts.map(({ source, target, alternateColor }) => ({
+        // YR EBolt::DrawAll (0x4C28FD..0x4C290B) selects PALETTE.PAL[5] ([255, 255, 85], electric yellow-gold) when
+        // AlternateColor (+0x2C) is set (CoilBolt, OPCoilBolt, AssaultBolt, ElectricBoltE) and PALETTE.PAL[10]
+        // ([82, 80, 255], electric blue) when clear (SHK ElectricBolt, TTNK TankBolt), plus one white strand.
+        ...state.effects.electricBolts.map(({ source, target, alternateColor, firer }) => ({
           source,
           target,
           kind: 'bolt' as const,
-          colour: (alternateColor ? [190, 90, 255] : [150, 200, 255]) as [number, number, number],
+          colour: (alternateColor ? YR_BOLT_COLOR_ALTERNATE : YR_BOLT_COLOR_DEFAULT) as [number, number, number],
+          ...(firer ? { firer: { ...firer } } : {}),
         })),
       ],
       radBeams: state.effects.radBeams,

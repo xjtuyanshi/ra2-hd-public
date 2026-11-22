@@ -425,6 +425,8 @@ export interface GameRenderElectricBolt {
   target: GameRenderPoint;
   /** Drawn in the game's alternate bolt colours. */
   alternateColor: boolean;
+  /** Firing techno (EBolt::Owner +0x20), used to follow interpolated firer motion between logic snapshots. */
+  firer?: { id: number; uid: number; kind: string } | null;
 }
 
 export type GameRenderParticleBehaviour = 'smoke' | 'gas' | 'fire' | 'spark' | 'railgun';

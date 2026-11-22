@@ -1230,6 +1230,7 @@ export class LiveView {
       const w = this.effectArt?.anim(type)?.art.visW;
       return w ? w / (60 / Math.SQRT2) : undefined;
     };
+    this.effectDriver.boltSource = (beam, out) => this.resolveBoltSource(beam, out);
     // Smoke, dust and soot are lit like the original art: share the sprite layer's light level.
     if (world.sprites) hd.effects.sceneLight.value = world.sprites.light.value;
     this.sprites = new SpriteLayer(
@@ -1992,6 +1993,7 @@ export class LiveView {
     if (this.overlayPagesDirty) this.flushOverlayPages();
     if (this.smudgePagesDirty) this.flushSmudgePages();
     if (this.painterDirty) this.applyPainterOrder();
+    this.effectDriver.syncBeamSources(this.hd.seconds());
     this.updateBuildingLights(current?.snapshot);
     this.effectDriver.frame(this.hd.seconds(), this.wind);
     if (!current) this.hd.setSceneLighting(null);
@@ -3019,6 +3021,38 @@ export class LiveView {
       Math.abs(effect.anchor.y - prevY) > 1e-5 ||
       Math.abs(effect.anchor.z - prevZ) > 1e-5
     );
+  }
+
+  /** Follow the presented pose of an EBolt's firing techno while motion interpolation is in flight (EBolt::DrawAll). */
+  private resolveBoltSource(
+    beam: { source: { x: number; y: number; z: number }; firer?: { uid: number } | null },
+    out: Vector3,
+  ): boolean {
+    const firer = beam.firer;
+    if (!firer) return false;
+    const owner = this.current?.byUid.get(firer.uid);
+    const motion = this.visuals.get(firer.uid)?.motion;
+    if (!owner || !motion?.hasShown) return false;
+    const { shown } = motion;
+    const snapYaw = owner.turretFacingRaw ?? owner.facingRaw;
+    const shownYaw = owner.turretFacingRaw !== undefined ? shown.turret : shown.facing;
+    const yawDelta = lerpRaw16(snapYaw, shownYaw, 1) - snapYaw;
+    let dx = beam.source.x - owner.x;
+    let dy = beam.source.y - owner.y;
+    if ((owner.kind === 'vehicle' || owner.kind === 'aircraft') && Math.abs(yawDelta) > 1e-3) {
+      const angle = (yawDelta / 65536) * Math.PI * 2;
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
+      const rx = dx * cos - dy * sin;
+      const ry = dx * sin + dy * cos;
+      dx = rx;
+      dy = ry;
+    }
+    const x = shown.x + dx;
+    const y = shown.y + dy;
+    const z = shown.z + (beam.source.z - owner.z);
+    out.set(x / LEPTONS_PER_CELL, (z / LEPTONS_PER_LEVEL) * LEVEL_HEIGHT, y / LEPTONS_PER_CELL);
+    return true;
   }
 
   /**

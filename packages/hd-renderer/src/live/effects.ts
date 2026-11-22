@@ -160,6 +160,8 @@ export interface LiveBeam {
   kind: 'laser' | 'bolt';
   /** sRGB colour 0..255 (lasers: inner colour; bolts: the host's pick). */
   colour: [number, number, number];
+  /** Optional firing techno (EBolt::Owner), used to follow presented firer pose during motion interpolation. */
+  firer?: { id: number; uid: number; kind: string } | null;
   outerColor?: [number, number, number];
   thickness?: number;
   duration?: number;
@@ -226,11 +228,11 @@ export function isEngulfingAirCard(effect: EffectInstance): boolean {
   }
 }
 /**
- * Bolt colours, sRGB: the Tesla bolt's blue line as the engine draws it (live frozen framebuffers: (82, 80, 255) next to
- * a white line), and the alternate (psychic/magnetron, violet) bolt, not measured.
+ * Default blue bolt colour (PALETTE.PAL[10] = (82, 80, 255) in RGB565 next to a white strand), substituted only for
+ * the legacy uncalibrated [150, 200, 255] bridge placeholder; explicit host bolt colours (such as YR PALETTE.PAL[5]
+ * [255, 255, 85] for AlternateColor Tesla/overcharge bolts) are preserved.
  */
 const TESLA: [number, number, number] = [82, 80, 255];
-const ALTERNATE: [number, number, number] = [190, 90, 255];
 
 /**
  * Merging of clustered explosions (enhanced style with HD flipbooks). A building's death spawns its whole Explosion=
@@ -403,6 +405,7 @@ export class LiveEffectsDriver {
   private readonly beamTail: LiveBeam[] = [];
   private beamFrame = NaN;
   private beamState = '';
+  private beamPoseKey = '';
   private readonly bulletAt = new Vector3();
   private generation = 0;
   private lastPush: { frame: number; seconds: number } | null = null;
@@ -554,7 +557,9 @@ export class LiveEffectsDriver {
       for (let i = 0; i < tailCount; i++)
         this.beams.push(this.beamTail[(tailCursor - tailCount + i + BEAM_LIGHTS) % BEAM_LIGHTS]!);
       this.effects.enhancedBeams = this.garnishEnabled && this.style === 'enhanced';
-      this.effects.setBeams(now, this.beamSpecs(), this.style !== 'native');
+      const specs = this.beamSpecs();
+      this.beamPoseKey = this.currentBoltPoseKey();
+      this.effects.setBeams(now, specs, this.style !== 'native');
     }
   }
 
@@ -573,8 +578,9 @@ export class LiveEffectsDriver {
     const native: BeamSpec[] = [];
     for (const beam of this.beams) {
       const bolt = beam.kind === 'bolt';
-      const srgb = bolt ? (isViolet(beam.colour) ? ALTERNATE : TESLA) : beam.colour;
-      const from = world(beam.source, new Vector3());
+      const srgb = bolt ? boltSrgb(beam.colour) : beam.colour;
+      const from = new Vector3();
+      if (!(bolt && this.boltSource?.(beam, from))) world(beam.source, from);
       const to = world(beam.target, new Vector3());
       const seed = (Math.floor(this.logicFrame / 2) * 7919 + Math.round(beam.target.x + beam.target.y * 3)) >>> 0;
       native.push({
@@ -616,6 +622,27 @@ export class LiveEffectsDriver {
     this.decorativeState = state;
     this.decorativeBeams = beams;
     this.effects.setBeams(now, this.beamSpecs(), false);
+  }
+
+  /** Re-anchor active EBolt origins to their firers' interpolated poses without retriggering beam flash pulses. */
+  syncBeamSources(now: number): void {
+    if (!this.boltSource || !this.beams.length) return;
+    const key = this.currentBoltPoseKey();
+    if (key === this.beamPoseKey) return;
+    this.beamPoseKey = key;
+    this.effects.setBeams(now, this.beamSpecs(), false);
+  }
+
+  private currentBoltPoseKey(): string {
+    if (!this.boltSource || !this.beams.length) return '';
+    const probe = new Vector3();
+    let out = '';
+    for (const beam of this.beams) {
+      if (beam.kind !== 'bolt' || !beam.firer) continue;
+      if (!this.boltSource(beam, probe)) continue;
+      out += `${beam.firer.uid}:${Math.round(probe.x * 1024)},${Math.round(probe.y * 1024)},${Math.round(probe.z * 1024)};`;
+    }
+    return out;
   }
 
   /**
@@ -1030,6 +1057,9 @@ export class LiveEffectsDriver {
   /** Set by the live view per snapshot: whether a smoke system at a lepton position is a vehicle's (smokeOnVehicle). */
   vehicleAt: ((x: number, y: number, z: number) => boolean) | null = null;
 
+  /** Set by the live view: world-space bolt origin following the firing techno's presented pose (EBolt::DrawAll). */
+  boltSource: ((beam: LiveBeam, out: Vector3) => boolean) | null = null;
+
   private garnish(tracked: TrackedAnim, now: number, wind: Vector3): void {
     const { row, at } = tracked;
     if (!this.garnishEnabled || this.style === 'native') return;
@@ -1195,9 +1225,9 @@ export function advanceSmoke(
   tracked.smoke.length = count;
 }
 
-/** Violet (alternate) bolt colour as the host reports it. */
-function isViolet([r, g, b]: [number, number, number]): boolean {
-  return r > g * 1.4 && b > g * 1.4;
+/** Preserve explicit bolt colours; replace only the legacy uncalibrated [150, 200, 255] blue placeholder. */
+function boltSrgb(colour: [number, number, number]): [number, number, number] {
+  return colour[0] === 150 && colour[1] === 200 && colour[2] === 255 ? TESLA : colour;
 }
 
 function world(p: { x: number; y: number; z: number }, out: Vector3): Vector3 {

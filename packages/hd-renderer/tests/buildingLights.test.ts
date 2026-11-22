@@ -81,7 +81,9 @@ describe('building light policy', () => {
       );
       expect(overlay.discs).toHaveLength(count);
       expect(overlay.strokes.length > 0).toBe(count > 0);
-      for (const type of Object.keys(BUILDING_LIGHTS).filter((type) => type !== 'NAPOWR')) {
+      expect(selectMode('TESLA')).toHaveLength(count);
+      expect(BUILDING_LIGHTS.TESLA!.every((spec) => spec.activeAnim === true)).toBe(true);
+      for (const type of Object.keys(BUILDING_LIGHTS).filter((type) => type !== 'NAPOWR' && type !== 'TESLA')) {
         expect(selectMode(type)).toEqual(select([{ ...reactor, type }]));
         expect(BUILDING_LIGHTS[type]!.every((spec) => spec.activeAnim === undefined)).toBe(true);
       }
