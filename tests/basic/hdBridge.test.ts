@@ -2241,8 +2241,8 @@ describe('HD bridge match start', () => {
     // Once a real running match state (`frame >= 1` with objects) arrives while awaiting reveal, active battle-prep pace applies.
     harness.setState(battle(1, 'SOV07TMD.MAP'));
     await advance(17, 2);
-    expect([view.newArtPerFrame, view.hiddenUploadPixels]).toEqual([4, 2 * (8 << 20)]);
-    expect(view.hiddenWarmPace).toEqual({ budgetMs: 24, maxGroups: 16, maxNew: 3 });
+    expect([view.newArtPerFrame, view.hiddenUploadPixels]).toEqual([6, 2 * (8 << 20)]);
+    expect(view.hiddenWarmPace).toEqual({ budgetMs: 48, maxGroups: 24, maxNew: 2 });
     harness.stop();
   });
 

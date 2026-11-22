@@ -1956,7 +1956,8 @@ export class LiveView {
     queue.onSubmittedWorkDone().then(done, done);
   }
 
-  render(now = performance.now()): void {
+  render(at?: number): void {
+    const now = at ?? performance.now();
     if (this.outOfSight && this.gpuBacklogMs(now) > this.hiddenGpuBacklogMs) {
       this.gpuWaits++;
       return;
@@ -2090,7 +2091,7 @@ export class LiveView {
     // A view shown while it still warms draws the rest in full warm frames: a slice frame has only some objects in it.
     if (!this.hiddenFromSight && this.hd.warming) this.hd.finishWarm();
     this.hd.frame(dt);
-    this.fenceGpu(now);
+    this.fenceGpu(at ?? performance.now());
     // Loads settle between frames, never inside one: what is still on its way now was missing from this frame. A
     // warm frame (HdRenderer.warm) is not a frame of the match either: it draws what is hidden and builds shaders.
     // Nor is one whose objects still wait for their pipelines (compiled off the frame: see asyncPipelines.ts).

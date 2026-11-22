@@ -306,8 +306,8 @@ const HIDDEN_WARM_PACE = { budgetMs: 12, maxGroups: 8, maxNew: 1 };
  * pipelines and stand-in graphs keep frame tasks short while admitting opening art and upload strips faster than the
  * idle/menu pace, still bounded by `HIDDEN_GPU_BACKLOG_MS` so the live original picture never stalls.
  */
-const BATTLE_PREP_NEW_ART_PER_FRAME = 4;
-const BATTLE_PREP_WARM_PACE = { budgetMs: 24, maxGroups: 16, maxNew: 3 };
+const BATTLE_PREP_NEW_ART_PER_FRAME = 6;
+const BATTLE_PREP_WARM_PACE = { budgetMs: 48, maxGroups: 24, maxNew: 2 };
 const LOADING_WARM_PACE = { budgetMs: 100, maxGroups: 64, maxNew: 8 };
 /**
  * Out of sight the view waits while the GPU is this far behind (LiveView.hiddenGpuBacklogMs), so its uploads and

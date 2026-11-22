@@ -3167,6 +3167,25 @@ describe('HD setup map preview and faction flags (M_PREVIEW)', () => {
             name === 'drawImage' && args[0] === flagAtlasBitmap && args[1] === 0 && args[5] === 226 && args[6] === 59,
         ),
       ).toBe(true);
+
+      // A recycled/detached rgb565 buffer (length 0) retains the cached preview instead of clearing an aperture.
+      calls.length = 0;
+      snapshot.generation = 6;
+      displayedFrame = {
+        ...displayedFrame,
+        menuGeneration: 6,
+        rgb565: new Uint16Array(0),
+      };
+      polls.shift()!();
+      await settle();
+      while (frames.length) frames.shift()!(0);
+      expect(calls.filter(({ name, args }) => name === 'clearRect' && (args[0] !== 0 || args[1] !== 0))).toEqual([]);
+      expect(
+        calls.some(
+          ({ name, args }) =>
+            name === 'drawImage' && args[1] === 644 && args[2] === 37 && args[3] === 145 && args[4] === 113,
+        ),
+      ).toBe(true);
     } finally {
       menus?.dispose();
     }

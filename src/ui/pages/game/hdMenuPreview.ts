@@ -215,7 +215,13 @@ export function createHdMenuPreviewRenderer(
         return false;
       }
       const hash = hashFrameRegion(frame, r);
-      if (hash === null) return false;
+      if (hash === null) {
+        if (existing && existing.width === r.width && existing.height === r.height) {
+          drawSurfaceHighQuality(ctx, existing.surface, r);
+          return true;
+        }
+        return false;
+      }
       if (existing && existing.hash === hash && existing.width === r.width && existing.height === r.height) {
         drawSurfaceHighQuality(ctx, existing.surface, r);
         return true;
