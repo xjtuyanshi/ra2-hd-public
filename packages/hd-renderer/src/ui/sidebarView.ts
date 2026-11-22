@@ -1,4 +1,5 @@
 import { powerBarFrames } from './powerBar';
+import { drawRadar, isHdRadarReady, type RadarState } from './radarView';
 import type { UiAssets } from './uiAssets';
 
 export interface Rect {
@@ -43,6 +44,7 @@ export interface Sidebar {
   labels: { ready: string | null; hold: string | null };
   pointer?: { x: number; y: number; frame: number; hotspot: { x: number; y: number } } | null;
   tooltip?: { rect: Rect; text: string } | null;
+  radar?: RadarState | null;
 }
 export interface Cameo {
   x: number;
@@ -246,7 +248,7 @@ export function transparentRects(sidebar: Sidebar, assets: UiAssets): Rect[] {
     let covered = [...slices.sidebar, ...slices.commandBar].map((slice) => slice.target).filter(valid);
     if (liveCommandBar(sidebar, chrome).length) covered.push(l.commandBar!);
     const preserve: Rect[] = [];
-    if (sidebar.radarActive) preserve.push(inflate(l.radar, 1));
+    if (sidebar.radarActive && !isHdRadarReady(sidebar.radar, chrome)) preserve.push(inflate(l.radar, 1));
     // New snapshots expose exact button state; never hide an unsupported/missing state with static chrome.
     if (sidebar.controls) {
       for (const button of sidebar.controls) if (!controlArt(chrome, button)) preserve.push(button.rect);
@@ -516,7 +518,9 @@ export function drawSidebar(
     });
   }
 
-  if (chrome?.radar) {
+  if (sidebar.radar && isHdRadarReady(sidebar.radar, chrome)) {
+    drawRadar(ctx, sidebar.radar, { sidebar: l.sidebar, radar: l.radar }, chrome, opts.scale);
+  } else if (chrome?.radar) {
     const state = sidebar.radarActive ? 'frame' : 'logo';
     const source = chrome.radar.frames.find((frame) => frame.state === state)?.rect;
     if (source) {

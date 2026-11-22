@@ -17,6 +17,8 @@ export interface ChromeManifest {
   controls?: { file: string; frames: { id: string; frame: number; rect: Rect }[] };
   /** Frame art has a transparent aperture; logo art covers only the native radar aperture. */
   radar?: { file: string; frames: { state: 'frame' | 'logo'; rect: Rect }[] };
+  /** Full-plate 3x radar shutter frames `1..31` for opening, closing and mode-switch animations. */
+  radarAnim?: { file: string; frames: { frame: number; rect: Rect }[] };
   /** Atlas rectangles are image pixels; the live layout supplies each button's frame-pixel destination. */
   tabs?: {
     file: string;
@@ -62,6 +64,7 @@ export interface ChromeAssets {
   tabs?: NonNullable<ChromeManifest['tabs']> & { bitmap: ImageBitmap };
   controls?: NonNullable<ChromeManifest['controls']> & { bitmap: ImageBitmap };
   radar?: NonNullable<ChromeManifest['radar']> & { bitmap: ImageBitmap };
+  radarAnim?: NonNullable<ChromeManifest['radarAnim']> & { bitmap: ImageBitmap };
   controlImages?: (Omit<NonNullable<ChromeManifest['controlImages']>[number], 'file'> & { bitmap: ImageBitmap })[];
   overlays?: (Omit<NonNullable<ChromeManifest['overlays']>[number], 'file'> & { bitmap: ImageBitmap })[];
   commandBar?: {
@@ -437,6 +440,11 @@ export function createUiAssets(base = '/hd-cache/_ui'): UiAssets & { dispose(): 
                 ['frame', 'logo'].includes(frame.state) ? frame.state : null,
               ).then((atlas) => {
                 if (!disposed && atlas) assets.radar = atlas;
+              });
+              void loadAtlas(dir, manifest.radarAnim, (frame) =>
+                Number.isInteger(frame.frame) && frame.frame >= 1 && frame.frame <= 31 ? String(frame.frame) : null,
+              ).then((atlas) => {
+                if (!disposed && atlas) assets.radarAnim = atlas;
               });
               loadExtras(dir, manifest, assets);
               // Publish complete chrome first. Optional tab failures must never hide the other pieces.

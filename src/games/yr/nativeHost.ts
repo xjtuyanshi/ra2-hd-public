@@ -22,6 +22,7 @@ import { readYrNativeMenuTexts } from './menuText';
 import { readYrNativeRenderPreparation } from './renderPreparation';
 import { YR_BATTLEFIELD_OVERLAY, YR_BATTLEFIELD_OVERLAY_SIGNATURES } from './battlefieldOverlayReader';
 import { YR_BITFONT_GLOBAL, YR_BITFONT_VTABLE } from './commandOverlayReader';
+import { YR_RADAR } from './radarReader';
 
 const PAGE_BYTES = 4096;
 const MAX_CELL_SLOTS = 512 * 512;
@@ -132,7 +133,8 @@ export const YR_NATIVE_FOLLOW_RULES: readonly NativeHostFollowRule[] = Object.fr
   vector(G.aircraft, 0x6d8, L.objectsPerKind),
   pointerList(YR_BATTLEFIELD_OVERLAY.selected, L.objectsPerKind * 4),
   vector(G.houses, YR_NATIVE_HOUSE_SPANS.prefixBytes, L.houses),
-  memberPointer(G.houses, O.houseType, 0x130, L.houses), // Country ID and unit-speed multiplier at +0x12C.
+  memberPointer(G.houses, O.houseType, 0x1b4, L.houses), // HouseTypeClass GetSizeMax 0x512587: 0x1B4 bytes (+0x1A5/+0x1A6).
+  vector(YR_RADAR.radarEvents, YR_RADAR.radarEventBytes, YR_RADAR.radarEventLimit), // RadarEventClass 0x65FB28: 0x40 bytes.
   nestedVector(G.houses, 0x68, 0x720, L.objectsPerKind), // The sidebar's current owned-building list can reallocate.
   nestedVector(G.houses, 0x254, 0x80, 4096), // Live SuperClass instances used by superweapon cameos.
   // Rule kinds 4/6 share their bound between parent and member counts. The root can contain all four techno kinds;
@@ -160,7 +162,7 @@ export const YR_NATIVE_FOLLOW_RULES: readonly NativeHostFollowRule[] = Object.fr
   vector(0xa8e330, 0xe8, 4096), // SuperWeaponTypeClass::Array resolved by the sidebar.
   ...Object.values(YR_NATIVE_EFFECT_TYPE_ARRAYS).map((source) => pointerList(source, 4096)),
   memberPointer(YR_EFFECTS_GLOBALS.anims, YR_EFFECTS_OFFSETS.animType, 0x36c, 8192),
-  memberPointer(YR_EFFECTS_GLOBALS.bullets, YR_EFFECTS_OFFSETS.bulletType, 0x2ac, 4096),
+  memberPointer(YR_EFFECTS_GLOBALS.bullets, YR_EFFECTS_OFFSETS.bulletType, 0x2fc, 4096),
   memberPointer(YR_EFFECTS_GLOBALS.bullets, YR_EFFECTS_OFFSETS.bulletWeapon, 0x40, 4096),
   memberPointer(YR_EFFECTS_GLOBALS.bullets, YR_EFFECTS_OFFSETS.bulletWarhead, 0x40, 4096),
   memberPointer(YR_EFFECTS_GLOBALS.particleSystems, YR_EFFECTS_OFFSETS.particleSystemType, 0x2b8, 2048),
@@ -353,43 +355,68 @@ export function createYrNativeHouseTailDiscovery(
  * bitmap array once per font change.
  */
 export function createYrNativeBitFontDiscovery(accessor: () => GuestMemoryAccessor): () => readonly NativeHostRange[] {
+  const FONT_GLOBALS = [YR_BITFONT_GLOBAL, 0x00ac_4618] as const; // GAME.FNT and optional IME composition BitFont*.
   let key = '';
   let ranges: readonly NativeHostRange[] = [];
   return () => {
     const memory = accessor();
-    const fontPtr = memory.u32(YR_BITFONT_GLOBAL);
-    if (!fontPtr) {
+    const keyParts: string[] = [];
+    const specs: {
+      fontPtr: number;
+      setPtr: number;
+      indexTable: number;
+      dataBase: number;
+      glyphCount: number;
+      stride: number;
+      fallbackRec: number;
+      recLen: number;
+    }[] = [];
+    for (const globalAddr of FONT_GLOBALS) {
+      const fontPtr = memory.u32(globalAddr);
+      if (!fontPtr || fontPtr < L.minPointer || fontPtr % 4 || fontPtr + 0x44 > memory.size) continue;
+      if (memory.u32(fontPtr) !== YR_BITFONT_VTABLE) continue;
+      const setPtr = memory.u32(fontPtr + 0x04);
+      if (setPtr < L.minPointer || setPtr % 4 || setPtr + 0x24 > memory.size) continue;
+      const rowPitch = memory.i32(fontPtr + 0x18);
+      const height = memory.i32(setPtr + 0x08);
+      const glyphCount = memory.i32(setPtr + 0x10);
+      const stride = memory.i32(setPtr + 0x14);
+      const indexTable = memory.u32(setPtr + 0x18);
+      const dataBase = memory.u32(setPtr + 0x1c);
+      const fallbackRec = memory.u32(fontPtr + 0x08);
+      if (
+        rowPitch < 1 ||
+        rowPitch > 4 ||
+        height < 1 ||
+        height > 32 ||
+        glyphCount < 1 ||
+        glyphCount > 65536 ||
+        stride < 1 + rowPitch * height ||
+        stride > 256 ||
+        indexTable < L.minPointer ||
+        indexTable + 0x20000 > memory.size ||
+        dataBase < L.minPointer ||
+        dataBase + glyphCount * stride > memory.size
+      )
+        continue;
+      keyParts.push(`${fontPtr}:${setPtr}:${indexTable}:${dataBase}:${glyphCount}:${stride}:${fallbackRec}`);
+      specs.push({
+        fontPtr,
+        setPtr,
+        indexTable,
+        dataBase,
+        glyphCount,
+        stride,
+        fallbackRec,
+        recLen: 1 + rowPitch * height,
+      });
+    }
+    if (!specs.length) {
       key = '';
       ranges = [];
       return ranges;
     }
-    if (fontPtr < L.minPointer || fontPtr % 4 || fontPtr + 0x44 > memory.size) return [];
-    if (memory.u32(fontPtr) !== YR_BITFONT_VTABLE) return [];
-    const setPtr = memory.u32(fontPtr + 0x04);
-    if (setPtr < L.minPointer || setPtr % 4 || setPtr + 0x24 > memory.size) return [];
-    const rowPitch = memory.i32(fontPtr + 0x18);
-    const height = memory.i32(setPtr + 0x08);
-    const glyphCount = memory.i32(setPtr + 0x10);
-    const stride = memory.i32(setPtr + 0x14);
-    const indexTable = memory.u32(setPtr + 0x18);
-    const dataBase = memory.u32(setPtr + 0x1c);
-    const fallbackRec = memory.u32(fontPtr + 0x08);
-    if (
-      rowPitch < 1 ||
-      rowPitch > 4 ||
-      height < 1 ||
-      height > 32 ||
-      glyphCount < 1 ||
-      glyphCount > 65536 ||
-      stride < 1 + rowPitch * height ||
-      stride > 256 ||
-      indexTable < L.minPointer ||
-      indexTable + 0x20000 > memory.size ||
-      dataBase < L.minPointer ||
-      dataBase + glyphCount * stride > memory.size
-    )
-      return [];
-    const nextKey = `${fontPtr}:${setPtr}:${indexTable}:${dataBase}:${glyphCount}:${stride}:${fallbackRec}`;
+    const nextKey = keyParts.join('|');
     if (key === nextKey) return ranges;
     const pages = new Set<number>();
     const add = (address: number, length: number) => {
@@ -397,11 +424,57 @@ export function createYrNativeBitFontDiscovery(accessor: () => GuestMemoryAccess
       for (let page = Math.floor(address / PAGE_BYTES) * PAGE_BYTES; page < address + length; page += PAGE_BYTES)
         pages.add(page);
     };
-    add(fontPtr, 0x44);
-    add(setPtr, 0x24);
-    add(indexTable, 0x20000);
-    add(dataBase, glyphCount * stride);
-    if (fallbackRec >= L.minPointer) add(fallbackRec, 1 + rowPitch * height);
+    for (const s of specs) {
+      add(s.fontPtr, 0x44);
+      add(s.setPtr, 0x24);
+      add(s.indexTable, 0x20000);
+      add(s.dataBase, s.glyphCount * s.stride);
+      if (s.fallbackRec >= L.minPointer) add(s.fallbackRec, s.recLen);
+    }
+    ranges = pageRanges(pages);
+    key = nextKey;
+    return ranges;
+  };
+}
+
+/**
+ * Discover the heap pages of `RadarClass`'s 24-bit RGB terrain cache (`[0x87F7E8 + 0x123C]`, `width * height * 3`
+ * bytes) from the root pointer and dimensions already mirrored in `0x870000..0x8B0000`.
+ */
+export function createYrNativeRadarDiscovery(accessor: () => GuestMemoryAccessor): () => readonly NativeHostRange[] {
+  let key = '';
+  let ranges: readonly NativeHostRange[] = [];
+  return () => {
+    const memory = accessor();
+    if (!memory.u32(G.scenario)) {
+      key = '';
+      ranges = [];
+      return ranges;
+    }
+    const base = YR_RADAR.singleton;
+    const buffer = memory.u32(base + YR_RADAR.terrainBuffer);
+    const width = memory.i32(base + YR_RADAR.terrainWidth);
+    const height = memory.i32(base + YR_RADAR.terrainHeight);
+    const byteLength = width * height * 3;
+    if (
+      !buffer ||
+      buffer < L.minPointer ||
+      width <= 0 ||
+      width > YR_RADAR.maxTerrainDim ||
+      height <= 0 ||
+      height > YR_RADAR.maxTerrainDim ||
+      buffer + byteLength > memory.size
+    ) {
+      key = '';
+      ranges = [];
+      return ranges;
+    }
+    const nextKey = `${buffer}:${width}:${height}`;
+    if (key === nextKey) return ranges;
+    const pages = new Set<number>();
+    for (let page = Math.floor(buffer / PAGE_BYTES) * PAGE_BYTES; page < buffer + byteLength; page += PAGE_BYTES) {
+      pages.add(page);
+    }
     ranges = pageRanges(pages);
     key = nextKey;
     return ranges;
@@ -439,7 +512,8 @@ export function createYrNativeHostPolicy(
   if (hash !== YR_STARTUP_PAGE_HASH) throw new Error('Native YR policy requires the pinned executable identity');
   const cells = createYrNativeCellDiscovery(accessor),
     houses = createYrNativeHouseTailDiscovery(accessor),
-    bitFont = createYrNativeBitFontDiscovery(accessor);
+    bitFont = createYrNativeBitFontDiscovery(accessor),
+    radar = createYrNativeRadarDiscovery(accessor);
   /** The draw-argument journal block of the installed passthrough, mirrored once it exists. */
   let journalRange: { address: number; size: number } | null = null;
   return {
@@ -458,6 +532,7 @@ export function createYrNativeHostPolicy(
       ...cells(),
       ...houses(),
       ...bitFont(),
+      ...radar(),
       ...(journalRange ? [{ address: journalRange.address, length: journalRange.size }] : []),
     ],
     createRenderReader: () =>

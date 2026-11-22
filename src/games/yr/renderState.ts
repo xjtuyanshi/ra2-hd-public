@@ -5,6 +5,7 @@ import type {
   GameRenderLighting,
   GameRenderObject,
   GameRenderOverlays,
+  GameRenderRadar,
   GameRenderShroud,
   GameRenderSmudges,
   GameRenderState,
@@ -33,6 +34,7 @@ import {
   type YrParticleBehaviour,
 } from './effectsReader';
 import { createYrOverlayReader, type ReadYrOverlayOptions, type YrOverlays } from './overlayReader';
+import { createYrRadarReader, type ReadYrRadarOptions } from './radarReader';
 import { createYrSidebarReader } from './sidebarReader';
 import { readYrSceneLighting } from './sceneLighting';
 import { createYrBattlefieldOverlayReader } from './battlefieldOverlayReader';
@@ -62,7 +64,7 @@ import {
 /**
  * YR 1.001 implementation of the game-neutral render-state contract (src/games/renderState.ts) for the HD bridge. It
  * combines the state, shroud, overlay, smudge and effects readers and projects their output onto the fields the external renderer
- * consumes; everything else the readers report (reader statistics, house names, weapon and warhead ids, voxel debris,
+ * consumes; everything else the readers report (reader statistics, house names, weapon and warhead ids,
  * fire events) stays here. HD bridge only: src/games/yr/runtimeHooks.ts loads this module on demand in development
  * builds.
  *
@@ -83,6 +85,8 @@ export interface YrRenderStateSources {
   createSmudgeReader: () => ((options?: ReadYrSmudgeOptions) => YrSmudges | null) | null;
   /** Native interface polling is independent of the battlefield change key. */
   createSidebarReader?: () => (() => GameRenderSidebar | null) | null;
+  /** Optional radar observer attached to published sidebar states without serializing terrain buffers into sidebarKey. */
+  createRadarReader?: () => ((options?: ReadYrRadarOptions) => GameRenderRadar | null) | null;
   /** Read-only selection observations; no native drawing is suppressed by this reader. */
   createBattlefieldOverlayReader?: () => (() => GameBattlefieldOverlayState | null) | null;
   /** Draw-argument journal of the command overlays (native hosts that installed it). */
@@ -132,6 +136,7 @@ export function createYrRenderStateReader(
     createOverlayReader: () => createYrOverlayReader(accessor, hash),
     createSmudgeReader: () => createYrSmudgeReader(accessor, hash),
     createSidebarReader: () => createYrSidebarReader(accessor, hash),
+    createRadarReader: () => createYrRadarReader(accessor, hash),
     ...(options.battlefieldOverlays && {
       createBattlefieldOverlayReader: () => createYrBattlefieldOverlayReader(accessor, hash),
     }),
@@ -147,19 +152,56 @@ export function createYrRenderStateReaderFrom(sources: YrRenderStateSources): Ga
   let readOverlays: ReturnType<YrRenderStateSources['createOverlayReader']> = null;
   let readSmudges: ReturnType<YrRenderStateSources['createSmudgeReader']> = null;
   const readSidebar = sources.createSidebarReader?.() ?? null;
+  const readRadar = sources.createRadarReader?.() ?? null;
   const readBattlefieldOverlay = sources.createBattlefieldOverlayReader?.() ?? null;
   const readCommandOverlay = sources.createCommandOverlayReader?.() ?? null;
   let battlefieldOverlay: GameBattlefieldOverlayState | null = null;
   let commandOverlay: YrCommandOverlayRead = { overlay: null, status: 'unread' };
+  let baseSidebar: GameRenderSidebar | null = null;
   let sidebar: GameRenderSidebar | null = null;
   let sidebarKey = 'null';
-  const pollSidebar = () => {
-    const next = readSidebar?.() ?? null;
+  let radar: GameRenderRadar | null = null;
+  let radarKey = 'null';
+  let lastRadarTerrainPoll = -Infinity;
+  const pollSidebar = (at: number, currentShroud: GameRenderShroud | null) => {
+    const nextBase = readSidebar?.() ?? null;
     // Bounded plain data (at most 60 visible slots); exact comparison avoids hash collisions and preserves identity.
-    const key = JSON.stringify(next);
+    const key = JSON.stringify(nextBase);
+    let changed = false;
     if (key !== sidebarKey) {
-      sidebar = next;
+      baseSidebar = nextBase;
       sidebarKey = key;
+      changed = true;
+    }
+    if (readRadar && baseSidebar) {
+      const refreshTerrain = at - lastRadarTerrainPoll >= YR_SHROUD_POLL_MS;
+      const nextRadar = readRadar({ shroud: currentShroud, refreshTerrain });
+      if (refreshTerrain && nextRadar?.terrain) lastRadarTerrainPoll = at;
+      const nextRadarKey = nextRadar
+        ? JSON.stringify({
+            mode: nextRadar.mode,
+            animFrame: nextRadar.animFrame,
+            mapRect: nextRadar.mapRect,
+            viewRect: nextRadar.viewRect,
+            outlineColor: nextRadar.outlineColor,
+            terrainRev: nextRadar.terrain?.revision ?? 0,
+            blips: nextRadar.blips,
+            events: nextRadar.events,
+            scoreboard: nextRadar.scoreboard ?? null,
+          })
+        : 'null';
+      if (nextRadarKey !== radarKey) {
+        radar = nextRadar;
+        radarKey = nextRadarKey;
+        changed = true;
+      }
+    } else if (radar !== null) {
+      radar = null;
+      radarKey = 'null';
+      changed = true;
+    }
+    if (changed) {
+      sidebar = baseSidebar ? (readRadar ? { ...baseSidebar, radar } : baseSidebar) : null;
     }
   };
   const publishSidebar = (snapshot: GameRenderState): GameRenderState => {
@@ -198,7 +240,7 @@ export function createYrRenderStateReaderFrom(sources: YrRenderStateSources): Ga
   let lastLook = -Infinity;
   const now = sources.now ?? (() => performance.now());
   return () => {
-    pollSidebar();
+    const at = now();
     // The observer deliberately bypasses the world-state cache: selection may change while logic is paused.
     battlefieldOverlay = readBattlefieldOverlay?.() ?? null;
     commandOverlay = readCommandOverlay?.() ?? { overlay: null, status: 'unread' };
@@ -209,27 +251,37 @@ export function createYrRenderStateReaderFrom(sources: YrRenderStateSources): Ga
       last = lastKey = null;
       overlayScratch = overlays = null;
       smudgeScratch = smudges = null;
-      lastCellPoll = lastShroudPoll = -Infinity;
+      lastCellPoll = lastShroudPoll = lastRadarTerrainPoll = -Infinity;
       return null;
     }
-    const at = now();
     // A due cell-layer poll is never held back: in a running game it falls on a new logic frame anyway.
     const cellPollDue = !!last?.map && at - lastCellPoll >= YR_OVERLAY_POLL_MS;
-    if (last && lastKey && !cellPollDue && at - lastLook < YR_SAME_FRAME_REREAD_MS && sameFrameAndView(memory, lastKey))
+    if (
+      last &&
+      lastKey &&
+      !cellPollDue &&
+      at - lastLook < YR_SAME_FRAME_REREAD_MS &&
+      sameFrameAndView(memory, lastKey)
+    ) {
+      pollSidebar(at, shroud);
       return (last = publishSidebar(last));
+    }
     lastLook = at;
     const nativeDetail = readYrNativeDetail(memory);
     const lighting = readYrSceneLighting(memory, nativeDetail?.level);
     const key = readChangeKey(memory, nativeDetail, lighting);
     const cellsDue = at - lastCellPoll >= YR_OVERLAY_POLL_MS;
     const unchangedKey = key && lastKey && sameKey(key, lastKey);
-    if (last && unchangedKey && (!last.map || !cellsDue)) return (last = publishSidebar(last));
+    if (last && unchangedKey && (!last.map || !cellsDue)) {
+      pollSidebar(at, shroud);
+      return (last = publishSidebar(last));
+    }
     const state = sources.readState();
     if (!state) {
       last = lastKey = null;
       overlayScratch = overlays = null;
       smudgeScratch = smudges = null;
-      lastCellPoll = lastShroudPoll = -Infinity;
+      lastCellPoll = lastShroudPoll = lastRadarTerrainPoll = -Infinity;
       return null;
     }
     let effects: GameRenderEffects | null = null;
@@ -261,8 +313,10 @@ export function createYrRenderStateReaderFrom(sources: YrRenderStateSources): Ga
         lastCellPoll = at;
       }
       // A due cell poll need not republish the rest of a paused/unchanged battlefield.
-      if (last && !newBattle && unchangedKey && overlays === last.overlays && smudges === last.smudges)
+      if (last && !newBattle && unchangedKey && overlays === last.overlays && smudges === last.smudges) {
+        pollSidebar(at, shroud);
         return (last = publishSidebar(last));
+      }
       readShroud ??= sources.createShroudReader();
       readEffects ??= sources.createEffectsReader();
       // An unavailable shroud is asked for again at every snapshot; an available one on its own cadence.
@@ -278,8 +332,10 @@ export function createYrRenderStateReaderFrom(sources: YrRenderStateSources): Ga
     } else {
       overlayScratch = overlays = null;
       smudgeScratch = smudges = null;
-      lastCellPoll = lastShroudPoll = -Infinity;
+      shroud = scratch = null;
+      lastCellPoll = lastShroudPoll = lastRadarTerrainPoll = -Infinity;
     }
+    pollSidebar(at, state.map ? shroud : null);
     last = {
       frame: state.frame,
       view: state.view,
@@ -460,6 +516,7 @@ function readChangeKey(
     // type pointers, stages, visibility flags and attachment pointers. These spans match effectsReader's fields.
     for (const [kind, size] of [
       ['anims', 0x1a0],
+      ['voxelAnims', 0x144],
       ['bullets', 0x14c],
       ['particleSystems', 0x100],
       ['lasers', 0x58],
@@ -714,8 +771,19 @@ function projectEffects(effects: YrEffects): GameRenderEffects {
         ...(zAdjust ? { zAdjust } : {}),
       }),
     ),
+    voxelAnims: effects.voxelAnims.map(({ id, uid, type, x, y, z, rotation, owner, invisible }) => ({
+      id,
+      uid,
+      type,
+      x,
+      y,
+      z,
+      rotation: [...rotation] as [number, number, number, number],
+      owner,
+      invisible,
+    })),
     bullets: effects.bullets.map(
-      ({ id, uid, x, y, z, inviso, type, frame, velocity, owner, firersPalette, animPalette }) => ({
+      ({ id, uid, x, y, z, inviso, type, frame, velocity, owner, firersPalette, animPalette, colorScheme }) => ({
         id,
         uid,
         x,
@@ -728,6 +796,7 @@ function projectEffects(effects: YrEffects): GameRenderEffects {
         velocity: point(velocity),
         owner,
         ...(firersPalette ? { ownerPalette: true } : {}),
+        ...(colorScheme !== undefined ? { colorScheme } : {}),
       }),
     ),
     lineTrails: effects.lineTrails,

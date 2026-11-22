@@ -173,6 +173,8 @@ export const YR_EFFECTS_OFFSETS = Object.freeze({
   /** BulletClass::SourceCoords / TargetCoords (CoordStruct). */
   bulletSource: 0x134,
   bulletTargetCoords: 0x140,
+  /** Bullet DrawIt 0x468104 tests ObjectTypeClass::Voxel (bool) before branching between Draw_Voxel and SHP DrawIt. */
+  bulletTypeVoxel: 0x236,
   /** BulletTypeClass::Arcing / Inviso (bools). */
   bulletTypeArcing: 0x29b,
   bulletTypeInviso: 0x29e,
@@ -183,6 +185,8 @@ export const YR_EFFECTS_OFFSETS = Object.freeze({
   bulletTypeFirersPalette: 0x2a9,
   /** Bullet DrawIt 0x468385..0x468395 selects ANIM.PAL only for this flag; otherwise PALETTE.PAL. */
   bulletTypeAnimPalette: 0x2a8,
+  /** BulletClass::Draw_Voxel 0x46B1EC selects ColorScheme::Array[BulletTypeClass + 0x2D4] (default 0 = Gold). */
+  bulletTypeColorScheme: 0x2d4,
 
   /** ParticleSystemClass::Type (ParticleSystemTypeClass*). */
   particleSystemType: 0xac,
@@ -428,6 +432,8 @@ export interface YrBulletEffect {
   /** BulletTypeClass::FirersPalette: drawn in the firing house's unit palette. */
   firersPalette: boolean;
   animPalette?: boolean;
+  /** BulletTypeClass::ColorSchemeIndex (+0x2D4) used by BulletClass::Draw_Voxel (0x46B1EC). */
+  colorScheme?: number;
   /** BulletClass::AnimFrame (image frame of animated or rotating projectiles). */
   frame: number;
 }
@@ -844,7 +850,7 @@ export function readYrEffects(memory: GuestMemoryAccessor, options: ReadYrEffect
       continue;
     }
     const typePointer = memory.u32(pointer + o.bulletType);
-    const type = readType(typePointer, V.bulletType, o.bulletTypeFirersPalette + 1);
+    const type = readType(typePointer, V.bulletType, o.bulletTypeColorScheme + 4);
     const at = readPoint(memory, pointer + o.location);
     const source = readPoint(memory, pointer + o.bulletSource);
     const target = readPoint(memory, pointer + o.bulletTargetCoords);
@@ -877,6 +883,11 @@ export function readYrEffects(memory: GuestMemoryAccessor, options: ReadYrEffect
       arcing: memory.u8(typePointer + o.bulletTypeArcing) !== 0,
       firersPalette: memory.u8(typePointer + o.bulletTypeFirersPalette) === 1,
       animPalette: memory.u8(typePointer + o.bulletTypeAnimPalette) !== 0,
+      ...(memory.u8(typePointer + o.bulletTypeVoxel) !== 0 &&
+      memory.i32(typePointer + o.bulletTypeColorScheme) >= 0 &&
+      memory.i32(typePointer + o.bulletTypeColorScheme) < 256
+        ? { colorScheme: memory.i32(typePointer + o.bulletTypeColorScheme) }
+        : {}),
       frame: memory.u8(pointer + o.bulletFrame),
     });
   }
@@ -1077,8 +1088,7 @@ export function yrHouseLaserColors(
   outerColor?: [number, number, number];
   thickness?: number;
 } {
-  const ratio =
-    laser.duration > 0 ? Math.max(0, Math.min(1, (laser.duration - laser.progress) / laser.duration)) : 1;
+  const ratio = laser.duration > 0 ? Math.max(0, Math.min(1, (laser.duration - laser.progress) / laser.duration)) : 1;
   const factor = Math.round(255 * ratio);
   const [r, g, b] = laser.innerColor;
   const base: [number, number, number] = laser.supported

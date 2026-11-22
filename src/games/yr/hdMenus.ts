@@ -141,13 +141,64 @@ function pairedPopupControls(snapshot: MenuSnapshot, controls: MenuControlSnapsh
   return paired;
 }
 
-/** These complete game-drawn images remain inside apertures in the HD shell. */
+/** Canonical YR setup country/random/observer PCX icon keys (`0x844AE8` in `gamemd.exe`). */
+export const YR_SETUP_FLAG_ICONS = [
+  'rani',
+  'obsi',
+  'usai',
+  'japi',
+  'frai',
+  'geri',
+  'gbri',
+  'djbi',
+  'arbi',
+  'lati',
+  'rusi',
+  'yrii',
+] as const;
+export type YrSetupFlagIcon = (typeof YR_SETUP_FLAG_ICONS)[number];
+
+const setupStandardCountries: readonly YrSetupFlagIcon[] = [
+  'rani',
+  'usai',
+  'japi',
+  'frai',
+  'geri',
+  'gbri',
+  'djbi',
+  'arbi',
+  'lati',
+  'rusi',
+  'yrii',
+];
+
+export function yrMenuPreviewControl(screen: YrHdMenu, id: number): boolean {
+  return (screen === 'setup' || screen === 'choose-map') && id === 1128;
+}
+
+export function yrMenuSetupFlagControl(screen: YrHdMenu, id: number): boolean {
+  return screen === 'setup' && id >= 1754 && id <= 1761;
+}
+
+/** Resolve a setup row's standard YR flag icon from its paired country ComboBox when frame pixels are unavailable. */
+export function yrSetupRowFlagFallback(snapshot: MenuSnapshot, flagControlId: number): YrSetupFlagIcon | null {
+  const row = flagControlId - 1754;
+  if (!Number.isInteger(row) || row < 0 || row >= setupRows.length) return null;
+  const comboId = setupRows[row]![1]!;
+  const combo = snapshot.controls.find((c) => c.visible && c.id === comboId);
+  if (!combo || combo.selection == null || combo.selection < 0 || !combo.items) return null;
+  if (combo.items.length === setupStandardCountries.length) {
+    return setupStandardCountries[combo.selection] ?? null;
+  }
+  if (combo.items.length === YR_SETUP_FLAG_ICONS.length) {
+    return YR_SETUP_FLAG_ICONS[combo.selection] ?? null;
+  }
+  return null;
+}
+
+/** These complete game-drawn images remain inside apertures or HD redraws in the shell. */
 export function yrMenuNativeArtControl(screen: YrHdMenu, id: number): boolean {
-  return (
-    (screen === 'main' && id === 1820) ||
-    ((screen === 'setup' || screen === 'choose-map') && id === 1128) ||
-    (screen === 'setup' && id >= 1754 && id <= 1761)
-  );
+  return (screen === 'main' && id === 1820) || yrMenuPreviewControl(screen, id) || yrMenuSetupFlagControl(screen, id);
 }
 
 export function yrMenuCheckControl(screen: YrHdMenu, id: number): boolean {

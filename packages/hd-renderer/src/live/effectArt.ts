@@ -321,6 +321,10 @@ export class EffectArt {
     };
     for (const [id, anim] of Object.entries(library.anims)) if (anims.test(id)) add(this.sprite(anim.sprite));
     for (const id of particles) add(this.sprite(library.particles[id]?.sprite));
+    for (const bullet of Object.values(library.bullets)) {
+      if (typeof bullet.sprite === 'string') add(this.sprite(bullet.sprite));
+      else if (bullet.sprite) add(this.sprite(bullet.sprite));
+    }
     for (const page of pages) {
       this.pinned.add(page);
       this.page(page);
@@ -343,19 +347,20 @@ export class EffectArt {
 
   /** A voxel model of the sidecar (debris, voxel projectiles), or null while it loads. */
   voxel(id: string): VoxelModel | null {
-    const file = this.library?.voxels[id];
-    if (!file) return null;
-    const entry = this.voxels.get(id);
+    const key = this.library?.voxels[id] ? id : this.library?.voxels[id.toUpperCase()] ? id.toUpperCase() : null;
+    const file = key ? this.library?.voxels[key] : undefined;
+    if (!key || !file) return null;
+    const entry = this.voxels.get(key);
     if (entry === undefined) {
-      this.voxels.set(id, 'loading');
+      this.voxels.set(key, 'loading');
       fetch(`${this.base}/${file}`)
         .then((r) => (r.ok ? r.json() : Promise.reject(new Error(r.statusText))))
         .then((model: VoxelModel) => {
-          this.voxels.set(id, model);
+          this.voxels.set(key, model);
           this.settledRevision++;
         })
         .catch(() => {
-          this.voxels.set(id, 'failed');
+          this.voxels.set(key, 'failed');
           this.settledRevision++;
         });
       return null;

@@ -1,6 +1,7 @@
 import type { GameRenderSidebar } from '../../../games/renderState';
 import type { FrameRect, VmFrameRenderer } from './vmFrameRenderer';
 import { createUiAssets } from '../../../../packages/hd-renderer/src/ui/uiAssets';
+import { isHdRadarReady } from '../../../../packages/hd-renderer/src/ui/radarView';
 import { drawSidebar, transparentRects } from '../../../../packages/hd-renderer/src/ui/sidebarView';
 import { devicePixelBox } from './devicePixelBox';
 
@@ -52,7 +53,10 @@ export function startHdUi(host: {
     const show = visible();
     canvas.style.display = show ? 'block' : 'none';
     setRects(show ? transparentRects(sidebar!, assets) : []);
-    const smooth = show && sidebar?.radarActive ? sidebar.layout.radar : null;
+    const smooth =
+      show && sidebar?.radarActive && !isHdRadarReady(sidebar.radar, assets.chrome(sidebar.side))
+        ? sidebar.layout.radar
+        : null;
     const nextSmooth = JSON.stringify(smooth);
     if (nextSmooth !== smoothKey) {
       smoothKey = nextSmooth;

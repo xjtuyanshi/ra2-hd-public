@@ -78,6 +78,9 @@ describe('YR 1.001 原生叠加层直通：原版 gamemd.exe 站点', () => {
       ['RadBeam DrawAll: update 0x659650', 0x0065_92c6, call(0x0065_92c6, 0x0065_9650)],
       ['RadBeam DrawAll: update 0x659CA0', 0x0065_930a, call(0x0065_930a, 0x0065_9ca0)],
       ['RadBeam DrawAll: free the beam', 0x0065_93cd, call(0x0065_93cd, 0x007c_8b3d)],
+      ['VoxelAnim Draw_It: shadow CC_Draw_Voxel 0x4AF2A0', 0x0074_9d6e, call(0x0074_9d6e, 0x004a_f2a0)],
+      ['VoxelAnim Draw_It: body CC_Draw_Voxel 0x4AF2A0', 0x0074_9ee4, call(0x0074_9ee4, 0x004a_f2a0)],
+      ['CC_Draw_Voxel: ret 0x2c', 0x004a_f32d, [0xc2, 0x2c, 0x00]],
     ];
     for (const [name, address, bytes] of premises)
       expect([...memory.read_memory(address, bytes.length)], name).toEqual(bytes);

@@ -695,7 +695,7 @@ export function createYrSidebarReader(
       const shapeWidth = isPlausiblePointer(m, shape, 8) ? m.u16(shape + 2) : 0;
       const powerWidth = shapeWidth > 0 && shapeWidth <= width ? shapeWidth : side === 0 ? 12 : side >= 0 ? 16 : 0;
       if (!powerWidth) return null;
-      const radarStage = bounded(m.i32(S + 0x14ac), 0, 3);
+      const radarStage = bounded(m.i32(S + 0x14ac), 0, 5);
       const activation = bounded(m.i32(S + 0x14b0), 0, 4);
       const sidebar: GameRenderSidebar = {
         frame: { width: frameWidth, height: frameHeight },
@@ -729,9 +729,9 @@ export function createYrSidebarReader(
         },
         credits: m.i32(S + 0x5520),
         power: { output, drain, surplus, reserve, used, low: output < drain && drain !== 0, flash: m.i32(S + 0x151c) },
-        // 0x6531DB: stage3 opens, stage2 closes, stage1 is open. Activation1 draws the minimap;
-        // other activation states draw interference/emblem. Availability alone must not hide closing animation.
-        radarActive: radarStage === 2 || radarStage === 3 || (radarStage === 1 && activation === 1),
+        // 0x6531DB..0x6534EA: stages 2..5 animate open/close/mode transitions; stage 1 is open (1 minimap, 2 kills, 3 movie).
+        radarActive:
+          radarStage >= 2 || (radarStage === 1 && (activation === 1 || activation === 2 || activation === 3)),
         controls: controls(m, rect(m, m.u32(YR_SIDEBAR.commandBar))),
         tabFrames: Array.from({ length: 4 }, (_, i) => gadgetFrame(m, YR_SIDEBAR.tabs + i * 0x60)),
         // Tab::Draw 0x6D0C35/0x6D0C5B draws LENDCAP.SHP with frame 0, independent of toolbar expansion/gadgets.

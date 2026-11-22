@@ -302,6 +302,13 @@ const REVEAL_SETTLED_FRAMES = 3;
 const HIDDEN_NEW_ART_PER_FRAME = 1;
 const HIDDEN_UPLOAD_PIXELS = 8 << 20;
 const HIDDEN_WARM_PACE = { budgetMs: 12, maxGroups: 8, maxNew: 1 };
+/**
+ * Active native battlefield preparation while "Preparing…" is shown on a running match (`stateFrame >= 1`): async
+ * pipelines and stand-in graphs keep frame tasks short while admitting opening art and upload strips faster than the
+ * idle/menu pace, still bounded by `HIDDEN_GPU_BACKLOG_MS` so the live original picture never stalls.
+ */
+const BATTLE_PREP_NEW_ART_PER_FRAME = 6;
+const BATTLE_PREP_WARM_PACE = { budgetMs: 48, maxGroups: 24, maxNew: 2 };
 const LOADING_WARM_PACE = { budgetMs: 100, maxGroups: 64, maxNew: 8 };
 /**
  * Out of sight the view waits while the GPU is this far behind (LiveView.hiddenGpuBacklogMs), so its uploads and
@@ -394,7 +401,7 @@ export interface HdBridgeCombatState extends Pick<GameRenderState, 'frame' | 'vi
   effects:
     | (Pick<
         GameRenderEffects,
-        'anims' | 'bullets' | 'lineTrails' | 'lasers' | 'electricBolts' | 'radBeams' | 'waves'
+        'anims' | 'voxelAnims' | 'bullets' | 'lineTrails' | 'lasers' | 'electricBolts' | 'radBeams' | 'waves'
       > & {
         /** Partial animation evidence must not establish complete combat observation. */
         animsTruncated: boolean;
@@ -440,6 +447,7 @@ const combatSnapshot = (state: GameRenderState | null): HdBridgeCombatState | nu
           // meaning to type IDs. A development observer owns that policy.
           anims: effects.anims.slice(0, MAX_COMBAT_DIAGNOSTIC_ANIMS),
           animsTruncated: effects.anims.length > MAX_COMBAT_DIAGNOSTIC_ANIMS,
+          voxelAnims: effects.voxelAnims,
           bullets: effects.bullets,
           lineTrails: effects.lineTrails,
           lasers: effects.lasers,
@@ -711,10 +719,32 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
     // A menu dialog is interactive: it never gets the loading screen's pace (hdMenuWarm.ts).
     const menuPace = live.outOfSight && nativeDialogSurface && !nativeBattleSurface;
     const loadingPace = live.outOfSight && !nativeBattleSurface && !menuPace && (!viewHadState || emptyState);
-    live.newArtPerFrame = loadingPace ? Infinity : HIDDEN_NEW_ART_PER_FRAME;
-    live.hiddenUploadPixels = loadingPace ? LOADING_UPLOAD_PIXELS : menuPace ? MENU_UPLOAD_PIXELS : HIDDEN_UPLOAD_PIXELS;
+    const battlePrepPace =
+      live.outOfSight &&
+      !loadingPace &&
+      !menuPace &&
+      nativeBattleSurface &&
+      !nativeDialogSurface &&
+      !revealed &&
+      !recoveringState &&
+      stateMap === liveMap &&
+      stateFrame >= 1 &&
+      !prematch;
+    live.newArtPerFrame = loadingPace
+      ? Infinity
+      : battlePrepPace
+        ? BATTLE_PREP_NEW_ART_PER_FRAME
+        : HIDDEN_NEW_ART_PER_FRAME;
+    live.hiddenUploadPixels =
+      loadingPace || battlePrepPace ? LOADING_UPLOAD_PIXELS : menuPace ? MENU_UPLOAD_PIXELS : HIDDEN_UPLOAD_PIXELS;
     live.hiddenGpuBacklogMs = HIDDEN_GPU_BACKLOG_MS;
-    live.hiddenWarmPace = loadingPace ? LOADING_WARM_PACE : menuPace ? MENU_WARM_PACE : HIDDEN_WARM_PACE;
+    live.hiddenWarmPace = loadingPace
+      ? LOADING_WARM_PACE
+      : menuPace
+        ? MENU_WARM_PACE
+        : battlePrepPace
+          ? BATTLE_PREP_WARM_PACE
+          : HIDDEN_WARM_PACE;
   };
   /** Whether the view of the current match was handed its remembered list (once per match). */
   let warmed = false;
@@ -1101,7 +1131,8 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
       (hudMarksEnabled && caps.unitPips ? RENDER_PASSTHROUGH.unitPips : 0) |
       (hudMarksEnabled && caps.mindControlLines ? RENDER_PASSTHROUGH.mindControlLines : 0) |
       (hudMarksEnabled && caps.buildingGhost ? RENDER_PASSTHROUGH.buildingGhost : 0) |
-      (hudMarksEnabled && caps.planningLines ? RENDER_PASSTHROUGH.planningLines : 0)
+      (hudMarksEnabled && caps.planningLines ? RENDER_PASSTHROUGH.planningLines : 0) |
+      (hudMarksEnabled && caps.tacticalText ? RENDER_PASSTHROUGH.tacticalText : 0)
     );
   };
   /** Only the terrain category fills the tactical view with the key colour; without it no pixel could be keyed. */
@@ -1900,6 +1931,8 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
         const frameSize = host.frameSize();
         loadingFrame = frameSize ? `${frameSize.width}x${frameSize.height}` : null;
         if (fallback?.map === mapId) clearFallback();
+        // Poll on the next animation frame instead of waiting out an earlier IDLE_POLL_MS interval.
+        if (stateMap === mapId) lastPollAt = -Infinity;
         console.info(`[HD] live view ready for ${mapName}`);
       })
       .catch((error) => {
@@ -1928,13 +1961,14 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
   };
 
   const prepareEarly = (now: number) => {
+    const hintInterval = nativeDialogSurface || nativeMenuSurface ? 500 : 150;
     if (
       !enabled ||
       fadeOut ||
       stateMap !== null ||
       !host.vm.getRenderPreparation ||
       preparationAsking ||
-      now - preparationAskedAt < 500 ||
+      now - preparationAskedAt < hintInterval ||
       // Building a view is one long task: in a menu it waits for a pause after the last click or key.
       (nativeDialogSurface && !live && menuInput.pressedWithin(now))
     )
@@ -2757,9 +2791,25 @@ function toSnapshot(state: GameRenderState): LiveSnapshot {
     effects: state.effects && {
       // The view routes building layers separately; preserve native frame/alpha and attachment metadata.
       anims: state.effects.anims.filter((anim) => !anim.invisible && anim.frameCount > 0),
+      ...(state.effects.voxelAnims
+        ? {
+            voxelAnims: state.effects.voxelAnims
+              .filter((piece) => !piece.invisible)
+              .map(({ id, uid, type, x, y, z, rotation, owner }) => ({
+                id,
+                uid,
+                type,
+                x,
+                y,
+                z,
+                rotation: [...rotation] as [number, number, number, number],
+                ...(owner >= 0 ? { owner } : {}),
+              })),
+          }
+        : {}),
       bullets: state.effects.bullets
         .filter((bullet) => !bullet.inviso)
-        .map(({ id, uid, x, y, z, type, frame, velocity, owner, ownerPalette, palette }) => ({
+        .map(({ id, uid, x, y, z, type, frame, velocity, owner, ownerPalette, palette, colorScheme }) => ({
           id,
           uid,
           x,
@@ -2771,6 +2821,7 @@ function toSnapshot(state: GameRenderState): LiveSnapshot {
           ...(owner !== undefined ? { owner } : {}),
           ...(ownerPalette ? { ownerPalette } : {}),
           ...(palette ? { palette } : {}),
+          ...(colorScheme !== undefined ? { colorScheme } : {}),
         })),
       lineTrails: state.effects.lineTrails,
       beams: [

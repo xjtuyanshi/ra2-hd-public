@@ -275,7 +275,8 @@ def pack(job_dir: Path, output: Path, margin: int = 24, seams: bool = True) -> d
     return manifest
 
 
-DEFAULT_TAB_STATES = [(0, "normal"), (1, "active"), (3, "pressed")]
+DEFAULT_TAB_STATES = [(0, "normal"), (1, "active"), (2, "disabled"), (3, "pressed"), (4, "pressedActive")]
+VALID_TAB_STATES = ("normal", "active", "disabled", "pressed", "pressedActive")
 
 
 def tabs_sheet(strip_sets: dict[str, list[Path]], job_dir: Path, frame_count: int = 5,
@@ -288,7 +289,7 @@ def tabs_sheet(strip_sets: dict[str, list[Path]], job_dir: Path, frame_count: in
         raise ValueError("Tab sets, frames, states and design scale must be nonempty/positive")
     if len({name for _, name in states}) != len(states) or len({frame for frame, _ in states}) != len(states):
         raise ValueError("Duplicate tab states or native frame indices")
-    if any(frame < 0 or frame >= frame_count or name not in ("normal", "active", "pressed") for frame, name in states):
+    if any(frame < 0 or frame >= frame_count or name not in VALID_TAB_STATES for frame, name in states):
         raise ValueError("Invalid tab frame/state")
     if job_dir.exists() and any((job_dir / name).exists() for name in ("start", "output.png")):
         raise ValueError(f"Job already ran; use a new job directory: {job_dir}")
@@ -437,7 +438,7 @@ def main(argv: list[str] | None = None) -> int:
     tabs_prepare.add_argument("--strip-set", action="append", nargs=5, required=True, metavar=("SET", "TAB0", "TAB1", "TAB2", "TAB3"))
     tabs_prepare.add_argument("--job-dir", type=Path, required=True)
     tabs_prepare.add_argument("--frame-count", type=int, default=5)
-    tabs_prepare.add_argument("--states", default="0:normal,1:active,3:pressed")
+    tabs_prepare.add_argument("--states", default="0:normal,1:active,2:disabled,3:pressed,4:pressedActive")
     tabs_prepare.add_argument("--scale", type=int, default=7)
     tabs_prepare.add_argument("--prompt", type=Path)
     tabs_prepare.add_argument("--style-piece", type=Path, action="append")

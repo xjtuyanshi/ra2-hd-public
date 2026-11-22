@@ -577,6 +577,17 @@ describe('HD bridge development measurement', () => {
       ],
       particleSystems: [],
       mindControlLinks: [],
+      voxelAnims: [
+        {
+          id: 9,
+          uid: 99,
+          type: 'TIRE',
+          ...source,
+          rotation: [0, 0, 0, 1],
+          owner: -1,
+          invisible: false,
+        },
+      ],
       bullets: [{ id: 1, uid: 11, type: 'TEST', ...source, inviso: false }],
       lineTrails: [{ id: 6, ownerId: 1, color: [216, 216, 255], segments: [{ source, target, intensity: 239 }] }],
       lasers: [{ source, target, innerColor: [255, 0, 0] }],
@@ -631,6 +642,7 @@ describe('HD bridge development measurement', () => {
       'lasers',
       'lineTrails',
       'radBeams',
+      'voxelAnims',
       'waves',
     ]);
     expect(copy.effects!.animsTruncated).toBe(false);
@@ -642,6 +654,7 @@ describe('HD bridge development measurement', () => {
     copy.sidebar!.layout.sidebar.x = -1;
     copy.sidebar!.layout.commandBar!.y = -1;
     copy.effects!.lineTrails![0]!.segments[0]!.source.x = -1;
+    copy.effects!.voxelAnims![0]!.rotation[0] = -1;
     copy.effects!.bullets[0]!.inviso = true;
     copy.effects!.anims[0]!.x = -1;
     copy.effects!.anims[0]!.type = 'DETACHED';
@@ -1902,7 +1915,7 @@ describe('HD bridge fallback notice', () => {
 });
 
 describe('HD bridge native marks follow the presented objects', () => {
-  it('moves each object\'s marks of a picture by its presented shift and redraws the picture after an HD frame', async () => {
+  it("moves each object's marks of a picture by its presented shift and redraws the picture after an HD frame", async () => {
     const harness = setup();
     const view = Object.assign(fakeView(), {
       presentedShifts: vi.fn((_depicted: { view: { x: number; y: number }; objects: ReadonlyMap<number, unknown> }) => [
@@ -2224,6 +2237,12 @@ describe('HD bridge match start', () => {
     expect(view.outOfSight).toBe(true);
     expect(harness.hdCanvas.style.display).toBe('none');
     expect(harness.vm.setTacticalPassthrough).not.toHaveBeenCalled();
+
+    // Once a real running match state (`frame >= 1` with objects) arrives while awaiting reveal, active battle-prep pace applies.
+    harness.setState(battle(1, 'SOV07TMD.MAP'));
+    await advance(17, 2);
+    expect([view.newArtPerFrame, view.hiddenUploadPixels]).toEqual([6, 2 * (8 << 20)]);
+    expect(view.hiddenWarmPace).toEqual({ budgetMs: 48, maxGroups: 24, maxNew: 2 });
     harness.stop();
   });
 

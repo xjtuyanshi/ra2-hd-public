@@ -37,6 +37,7 @@ export interface HdCommandCapabilities {
   mindControlLines: boolean;
   buildingGhost: boolean;
   planningLines: boolean;
+  tacticalText: boolean;
 }
 
 export interface HdCommandOverlay {
@@ -111,7 +112,7 @@ export function startHdCommandOverlay(host: {
     if (presented && overlay.marks?.length && groups.length) {
       let index = 0;
       const marks = overlay.marks;
-      for (let start = 0; start < marks.length && index < groups.length; ) {
+      for (let start = 0; start < marks.length && index < groups.length;) {
         const first = marks[start]!;
         if (first.group === 'waypoint') {
           start++;
@@ -119,11 +120,7 @@ export function startHdCommandOverlay(host: {
         }
         const firstGroup = first.group ?? '';
         let end = start + 1;
-        while (
-          end < marks.length &&
-          marks[end]!.owner === first.owner &&
-          (marks[end]!.group ?? '') === firstGroup
-        )
+        while (end < marks.length && marks[end]!.owner === first.owner && (marks[end]!.group ?? '') === firstGroup)
           end++;
         const group = groups[index++]!;
         const at = first.anchor ? presented(first.owner, first.anchor) : null;
@@ -139,7 +136,8 @@ export function startHdCommandOverlay(host: {
       for (const text of overlay.texts) {
         if (!text.owner || !text.anchor) continue;
         const at = presented(text.owner, text.anchor);
-        if (at) parts.push(`t:${Math.round((at.x - text.anchor.x) * scale)},${Math.round((at.y - text.anchor.y) * scale)}`);
+        if (at)
+          parts.push(`t:${Math.round((at.x - text.anchor.x) * scale)},${Math.round((at.y - text.anchor.y) * scale)}`);
       }
     }
     if (objectShift && overlay.strokes.length) {
@@ -243,13 +241,13 @@ export function startHdCommandOverlay(host: {
         mindControlLines: true,
         buildingGhost: ghostReady,
         planningLines: cursorReady,
+        tacticalText: true,
       };
     },
     present(next) {
       presentation = typeof next === 'function' ? { presented: next } : (next ?? {});
       if (!enabled || disposed) return;
-      const ghostArrived =
-        !!drawn?.buildingGhost?.length && (presentation.ghostRevision ?? 0) !== lastGhostRevision;
+      const ghostArrived = !!drawn?.buildingGhost?.length && (presentation.ghostRevision ?? 0) !== lastGhostRevision;
       if (ghostArrived || (painted && computeMotionKey(drawn) !== motionKey)) draw(drawn);
     },
     setEnabled(on) {

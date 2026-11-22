@@ -98,6 +98,17 @@ describe('warm-up slices', () => {
     expect(second.next(groups)?.map((group) => group.key)).toEqual(['5']);
     expect(first.next(groups)?.map((group) => group.key)).toEqual(['4', '5', '6', '7']);
     expect(first.next(groups)).toBeNull();
+
+    // Same-pipeline stage-2 warm-up skips groups already compiled on that exact pipeline.
+    const sameForm = new WarmSlicer({
+      first: 8,
+      maxGroups: 8,
+      maxNew: 2,
+      seen,
+      alreadyDone: new Set(['0', '1', '2', '3', '4', '5']),
+    });
+    expect(sameForm.next(groups)?.map((group) => group.key)).toEqual(['6', '7']);
+    expect(sameForm.next(groups)).toBeNull();
   });
 
   it('re-clamps an in-progress slice when the host lowers its budget, total or new-group limits', () => {

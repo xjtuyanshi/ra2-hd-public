@@ -440,4 +440,31 @@ describe('quality tiers of the frame-time safeguard', () => {
     expect(drawn[1]!.visible.every(Boolean)).toBe(true);
     expect(drawn[2]!.visible.every(Boolean)).toBe(true);
   });
+
+  it('warms only the active mist form and skips stage-1 groups in stage 2 when warmActiveFormOnly is enabled', () => {
+    const { hd, internal, drawn, watched, scene, warmThrough } = renderer();
+    hd.warmActiveFormOnly = true;
+    const a = new Mesh();
+    const b = new Mesh();
+    scene.add(a, b);
+    watched.push(a, b);
+    internal.warmClock = () => 0;
+
+    hd.warm({ budgetMs: 100, maxGroups: 64, maxNew: 8 });
+    expect(internal.warmQueue).toEqual([false]);
+    warmThrough();
+    // Only the active form (mist = false) was sliced and drawn, never the unused misty form.
+    expect(drawn.every((frame) => !frame.mist)).toBe(true);
+
+    // Stage 2 adds one opening unit `c`: `a` and `b` are skipped via alreadyDone, so only `c` is sliced before the full frame.
+    const c = new Mesh();
+    scene.add(c);
+    watched.push(c);
+    drawn.length = 0;
+    hd.warm({ budgetMs: 12, maxGroups: 8, maxNew: 1 });
+    warmThrough();
+    expect(drawn).toHaveLength(2);
+    expect(drawn[0]!.visible).toEqual([false, false, true]);
+    expect(drawn[1]!.visible).toEqual([true, true, true]);
+  });
 });

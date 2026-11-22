@@ -1,9 +1,12 @@
 import type { MenuControlSnapshot, MenuSnapshot } from '../../../vm86/menuSnapshot';
+import type { VmFrame } from '../../../vm86/win32';
 import type { VmShell } from '../../../adapter/vmShell';
 import {
   identifyYrHdMenu,
   yrMenuText,
   yrMenuNativeArtControl,
+  yrMenuPreviewControl,
+  yrMenuSetupFlagControl,
   yrMenuCheckControl,
   yrMenuControlId,
   YR_HD_DIALOG_ART_SIZE,
@@ -23,6 +26,7 @@ import {
   type CoverageGlyphTarget,
 } from '../../../graphics/text/coverageGlyphFit';
 import { drawMenuSlider, menuSliderParts } from './hdMenuSlider';
+import { createHdMenuPreviewRenderer, validSetupFlagsManifest, type SetupFlagsManifest } from './hdMenuPreview';
 import { MenuHold } from './hdMenuHold';
 
 interface ButtonArt {
@@ -43,6 +47,7 @@ interface MenuArt {
   themes: Record<string, { background: string; backgroundShade?: number; buttons: ButtonArt }>;
   setup?: { background: string; buttons: ButtonArt };
   chooseMap?: { background: string; buttons: ButtonArt };
+  setupFlags?: SetupFlagsManifest;
   toneRegions?: { file: string; rect: [number, number, number, number]; gain: [number, number, number] }[];
 }
 
@@ -361,6 +366,7 @@ export async function startHdMenus(
     pointerPosition?(): Readonly<{ x: number; y: number }> | null;
     frameSize(): { width: number; height: number } | null;
     pictureGeneration?(): number | undefined;
+    displayedFrame?(): VmFrame | null | undefined;
     onFramePresented?(listener: () => void): () => void;
   },
   base = '/hd-cache/_ui/menus',
@@ -373,6 +379,7 @@ export async function startHdMenus(
   const art = (await response.json()) as MenuArt;
   if (art.version !== 1 || !art.main || !art.themes) return null;
   const validFile = (file: string) => /^[a-zA-Z0-9_@.-]+\.(png|json)$/.test(file) && !file.includes('..');
+  const setupFlags = validSetupFlagsManifest(art.setupFlags, validFile) ? art.setupFlags : null;
   const names = [
     art.main.shell,
     ...Object.values(art.main.buttons),
@@ -380,6 +387,7 @@ export async function startHdMenus(
     ...[art.setup, art.chooseMap].flatMap((screen) =>
       screen ? [screen.background, ...Object.values(screen.buttons)] : [],
     ),
+    ...(setupFlags ? [setupFlags.file] : []),
   ];
   if (
     !validFile(art.strings) ||
@@ -473,6 +481,9 @@ export async function startHdMenus(
       canvas.remove();
       throw new Error('Menu canvas unavailable');
     }
+    const previewRenderer = createHdMenuPreviewRenderer(
+      setupFlags && images.get(setupFlags.file) ? { spec: setupFlags, bitmap: images.get(setupFlags.file)! } : null,
+    );
     let snapshot: MenuSnapshot | null = null;
     let disposed = false;
     let enabled = true;
@@ -650,7 +661,21 @@ export async function startHdMenus(
           return;
         }
         if (yrMenuNativeArtControl(screen, control.id)) {
-          // Keep each original preview, flag and live gauge as a complete image.
+          const liveFrame = host.displayedFrame?.();
+          const verifiedFrame = reason === null && !!liveFrame && liveFrame.menuGeneration === view.generation;
+          if (
+            yrMenuPreviewControl(screen, control.id) &&
+            previewRenderer.drawPreview(ctx, control.id, r, liveFrame, verifiedFrame)
+          ) {
+            return;
+          }
+          if (
+            yrMenuSetupFlagControl(screen, control.id) &&
+            previewRenderer.drawSetupFlag(ctx, view, control, liveFrame, verifiedFrame)
+          ) {
+            return;
+          }
+          // Keep any unrepresented aperture (e.g. main-menu gauge 1820) as a complete native image.
           ctx.clearRect(r.x, r.y, r.width, r.height);
           return;
         }
@@ -1004,6 +1029,7 @@ export async function startHdMenus(
         host.screen.removeEventListener('pointerdown', pointer);
         host.screen.removeEventListener('pointerup', invalidate);
         window.removeEventListener('keydown', invalidate);
+        previewRenderer.dispose();
         canvas.remove();
         images.forEach((image) => image.close());
       },

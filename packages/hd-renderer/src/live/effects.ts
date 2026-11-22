@@ -105,6 +105,8 @@ export interface LiveBullet {
   ownerPalette?: boolean;
   /** Engine-selected unowned SHP palette, authoritative over legacy sidecar metadata. */
   palette?: 'default' | 'anim';
+  /** BulletTypeClass::ColorSchemeIndex (+0x2D4) used by BulletClass::Draw_Voxel (e.g. 0 = Gold). */
+  colorScheme?: number;
   /** Leptons per logic frame. */
   velocity?: { x: number; y: number; z: number };
   source?: { x: number; y: number; z: number };

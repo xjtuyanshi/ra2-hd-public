@@ -523,6 +523,69 @@ describe('preparing art before the match', () => {
     // The flags decide, not what the houses happen to own in the list.
     expect([...state.civilian]).toEqual([1_000_001]);
   });
+
+  it('culls distant non-local objects out of sight during a running match while keeping local and near-view objects', () => {
+    const h = visualView();
+    const fields = h.view as unknown as Record<string, unknown>;
+    Object.assign(fields, {
+      outOfSight: true,
+      hd: { warming: false, weatherGroundMask: { updateFoundations: vi.fn() } },
+      viewWidth: 632,
+      viewHeight: 568,
+      cameraFrom: null,
+      pose: { x: 0, y: 0, z: 0, facing: 0 },
+      spriteBatch: new Map(),
+      spritePool: { begin: vi.fn(), painter: null, tintLight: 1, tintColour: 0 },
+      painterDirty: true,
+      houseColour: new Map([
+        [0, 0],
+        [1, 0],
+      ]),
+      world: { terrain: { heightAt: () => 0 } },
+      voxelUnits: {
+        ...h.state.voxelUnits,
+        setOpacity: vi.fn(),
+        setTint: vi.fn(),
+        pose: vi.fn(),
+        setLocalLightHeight: vi.fn(),
+        setGroundContact: vi.fn(),
+        setNativeDepth: vi.fn(),
+      },
+      presentPose: vi.fn(),
+      groundCard: () => true,
+      heightAboveSurface: () => 0,
+      harvesterBonus: () => 0,
+    });
+    const applyObjects = (
+      h.view as unknown as {
+        applyObjects(
+          previous: null,
+          current: { snapshot: LiveSnapshot; byUid: Map<number, LiveObject> },
+          alpha: number,
+        ): void;
+      }
+    ).applyObjects.bind(h.view);
+
+    // Camera near (0, 0): local tank far away (cell 150, 150) is STILL prepared for localArtComplete;
+    // enemy MTNK far away (cell 160, 160) is skipped so its mesh never holds back reveal.
+    const nearEnemy = vehicle(1, 'HTNK', 1, { x: 256, y: 256, z: 0 });
+    const farLocal = vehicle(2, 'HTNK', 0, { x: 150 * 256, y: 150 * 256, z: 0 });
+    const farEnemy = vehicle(3, 'MTNK', 1, { x: 160 * 256, y: 160 * 256, z: 0 });
+    const snap: LiveSnapshot = {
+      frame: 5,
+      view: { x: -300, y: -200 },
+      localHouse: 0,
+      houses: [
+        { index: 0, colorIndex: 0 },
+        { index: 1, colorIndex: 0 },
+      ],
+      objects: [nearEnemy, farLocal, farEnemy],
+    };
+    applyObjects(null, { snapshot: snap, byUid: new Map(snap.objects.map((o) => [o.uid, o])) }, 1);
+    expect(h.state.voxelUnits.geometryReady).toHaveBeenCalledWith(h.models.get('HTNK'));
+    expect(h.state.voxelUnits.geometryReady).not.toHaveBeenCalledWith(h.models.get('MTNK'));
+    expect([...h.state.visuals.keys()].sort()).toEqual([1, 2]);
+  });
 });
 
 describe('cell layer capacity', () => {

@@ -121,6 +121,14 @@ export interface GameCommandGlyph {
   rows: number[];
 }
 
+export interface GameCommandTextLine {
+  text: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface GameCommandText {
   source: GameCommandStrokeSource;
   text: string;
@@ -130,6 +138,8 @@ export interface GameCommandText {
   owner?: number;
   anchor?: { x: number; y: number };
   glyphs: GameCommandGlyph[];
+  /** Per-line engine BitFont layout boxes (exact UTF-16 substring, origin, advance width and cell height). */
+  lines?: GameCommandTextLine[];
 }
 
 export interface GameCommandBuildingGhost {
@@ -157,6 +167,10 @@ export type GameCommandStrokeSource =
   | 'control-group'
   | 'primary-label'
   | 'mind-control-line'
+  | 'timer'
+  | 'message'
+  | 'tactical-text'
+  | 'beacon'
   | 'other';
 
 export type GameCommandStroke = {
@@ -166,7 +180,7 @@ export type GameCommandStroke = {
   owner?: number;
   anchor?: { x: number; y: number };
 } & (
-  | { kind: 'fill'; rect: GameCommandRect; clip?: GameCommandRect }
+  | { kind: 'fill'; rect: GameCommandRect; clip?: GameCommandRect; alpha?: number }
   | { kind: 'rect'; rect: GameCommandRect; clip?: GameCommandRect }
   | {
       kind: 'line';
@@ -471,6 +485,8 @@ export interface GameRenderBullet extends GameRenderPoint {
   ownerPalette?: boolean;
   /** Native unowned SHP converter: PALETTE.PAL by default, ANIM.PAL only when the engine selects it. */
   palette?: 'default' | 'anim';
+  /** BulletTypeClass::ColorSchemeIndex (+0x2D4) used by voxel projectiles (e.g. 0 = Gold for BlimpBombP). */
+  colorScheme?: number;
 }
 
 export interface GameRenderLaser {
@@ -558,8 +574,21 @@ export interface GameRenderLineTrail {
   segments: { source: GameRenderPoint; target: GameRenderPoint; intensity: number }[];
 }
 
+/** A tumbling debris voxel in flight (VoxelAnimClass, e.g. TIRE, PIECE, GASTANK). */
+export interface GameRenderVoxelAnim extends GameRenderPoint {
+  id: number;
+  uid: number;
+  type: string;
+  /** Tumbling orientation quaternion [x, y, z, w] from BounceClass::CurrentAngle (+0xE0). */
+  rotation: [number, number, number, number];
+  /** GameRenderHouse.index of OwnerHouse (+0x10C), or -1 when unowned. */
+  owner: number;
+  invisible: boolean;
+}
+
 export interface GameRenderEffects {
   anims: GameRenderAnim[];
+  voxelAnims?: GameRenderVoxelAnim[];
   bullets: GameRenderBullet[];
   lineTrails?: GameRenderLineTrail[];
   lasers: GameRenderLaser[];
@@ -631,6 +660,73 @@ export interface GameRenderSidebar {
   pointer?: { x: number; y: number; frame: number; hotspot: { x: number; y: number } } | null;
   /** Shown native tooltip, including its exact frame-pixel bounds and original wide-string line breaks. */
   tooltip?: { rect: GameRenderRect; text: string } | null;
+  /** Live radar state (terrain, unit/building blips, viewport box, events, animation, scoreboard); absent when unsupported. */
+  radar?: GameRenderRadar | null;
+}
+
+export interface GameRenderRadarTerrain {
+  width: number;
+  height: number;
+  /** Row-major RGBA8888 texels (width * height * 4 bytes) with shroud and fog already applied. */
+  rgba: Uint8Array;
+  /** Monotonic revision incremented only when width, height or rgba contents change. */
+  revision: number;
+}
+
+export interface GameRenderRadarBlip {
+  kind: 'building' | 'unit';
+  /** Effective sRGB 0..255 colour (owner or active disguise, inverted on local radar-flash frames). */
+  color: [number, number, number];
+  /** True when owned by the local player (drawn above non-local blips on ties). */
+  local?: boolean;
+  /** Projected isometric footprint corners in frame coordinates for buildings. */
+  points?: readonly { x: number; y: number }[];
+  /** Projected centre in frame coordinates. */
+  x: number;
+  y: number;
+}
+
+export interface GameRenderRadarEvent {
+  corners: readonly [
+    { x: number; y: number },
+    { x: number; y: number },
+    { x: number; y: number },
+    { x: number; y: number },
+  ];
+  brightColor: [number, number, number];
+  darkColor: [number, number, number];
+  progress: number;
+}
+
+export interface GameRenderRadarScoreRow {
+  name: string;
+  kills: number;
+  color: [number, number, number];
+  defeated: boolean;
+}
+
+export interface GameRenderRadar {
+  /**
+   * Presentation mode selected by the engine:
+   * - `emblem`: offline, unpowered, jammed or closed faction plate
+   * - `anim`: opening, closing or mode-transition animation frame (`1..32`)
+   * - `minimap`: live tactical minimap
+   * - `scoreboard`: multiplayer player/kills table inside the radar screen
+   * - `native`: engine-drawn campaign radar video (preserve native radar aperture)
+   */
+  mode: 'emblem' | 'anim' | 'minimap' | 'scoreboard' | 'native';
+  animFrame: number;
+  mapRect: GameRenderRect | null;
+  viewRect: GameRenderRect | null;
+  outlineColor: [number, number, number];
+  terrain: GameRenderRadarTerrain | null;
+  blips: GameRenderRadarBlip[];
+  events: GameRenderRadarEvent[];
+  scoreboard?: {
+    playerHeader: string;
+    killsHeader: string;
+    rows: GameRenderRadarScoreRow[];
+  } | null;
 }
 
 export interface GameRenderSidebarLayout {
