@@ -1016,6 +1016,19 @@ export async function startVmPage(canvas: HTMLCanvasElement, resumedSource?: Gam
     vm.runtimeInfo.backend === 'native' && new URLSearchParams(window.location.search).get('native-viewport') === '1';
   const restartFollowsWindow = resolutionViewScale(activeResolutionChoice) !== null;
   const initialArea = nativeArea ?? readArea();
+  /**
+   * Whether the window has changed in a way a restart would act on: the game frame the current area resolves to
+   * differs from the one the initial area resolves to. A change that yields the same frame (sub-pixel measurement
+   * jitter, a return to the original size) needs no restart.
+   */
+  const areaNeedsRestart = () => {
+    const now = readArea();
+    if (JSON.stringify(initialArea) === JSON.stringify(now)) return false;
+    const stage = canvas.closest('#stage');
+    const before = resolveResolutionChoice(activeResolutionChoice, stage, initialArea.dpr, initialArea);
+    const after = resolveResolutionChoice(activeResolutionChoice, stage, now.dpr, now);
+    return !before || !after || before.width !== after.width || before.height !== after.height;
+  };
   let menuCheckPending = false;
   const canRestartInMenu = async () => {
     if (!vm || runtimeReleased || resizeBusy || generation !== pageGeneration) return false;
@@ -1025,9 +1038,13 @@ export async function startVmPage(canvas: HTMLCanvasElement, resumedSource?: Gam
     const currentVm = vm;
     const menu = await currentVm.getMenuSnapshot?.();
     if (!menu || vm !== currentVm || runtimeReleased || resizeBusy || generation !== pageGeneration) return false;
+    const shell = identifyYrHdMenu(menu);
     return (
-      identifyYrHdMenu(menu) === 'main' ||
+      shell === 'main' ||
+      // Native shell menus run at 800×600 while a larger view was requested. Only a recognised shell menu counts:
+      // the score screen (and other end-of-match pages) is also 800×600, and a restart there would discard it.
       (vm.runtimeInfo.backend === 'native' &&
+        shell !== null &&
         requestedResolution !== null &&
         (requestedResolution.width > 800 || requestedResolution.height > 600) &&
         menu.width === 800 &&
@@ -1045,7 +1062,7 @@ export async function startVmPage(canvas: HTMLCanvasElement, resumedSource?: Gam
    */
   const restartInMenu = async (nextChoice?: ResolutionChoice) => {
     const viewChange = nextChoice !== undefined;
-    if (!viewChange && JSON.stringify(initialArea) === JSON.stringify(readArea())) return;
+    if (!viewChange && !areaNeedsRestart()) return;
     const menuAvailable = await canRestartInMenu().catch((error) => {
       console.warn('[viewport] Menu state unavailable:', error);
       return false;
@@ -1120,7 +1137,7 @@ export async function startVmPage(canvas: HTMLCanvasElement, resumedSource?: Gam
       // Menu availability is asynchronous. Keep the one-time battle hint tied
       // to an observed battle, not the initial false value of that menu check.
       toolbar.setViewportBattle(hdCleanup?.battleActive?.() ?? false);
-      const changed = JSON.stringify(initialArea) !== JSON.stringify(readArea());
+      const changed = areaNeedsRestart();
       if (!changed || runtimeReleased || resizeBusy) {
         toolbar.setViewportRestart(false);
         return;
@@ -1130,7 +1147,7 @@ export async function startVmPage(canvas: HTMLCanvasElement, resumedSource?: Gam
       void canRestartInMenu()
         .then((available) => {
           if (!runtimeReleased && generation === pageGeneration) {
-            toolbar.setViewportRestart(available && JSON.stringify(initialArea) !== JSON.stringify(readArea()));
+            toolbar.setViewportRestart(available && areaNeedsRestart());
           }
         })
         .catch((error) => console.warn('[viewport] Menu state unavailable:', error))
