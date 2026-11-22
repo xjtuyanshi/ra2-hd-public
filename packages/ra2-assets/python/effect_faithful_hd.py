@@ -302,59 +302,71 @@ def make_bicubic_sr4x_runner() -> SrRunner:
     return _run
 
 
-def make_esrgan_runner(
+SrBatchRunner = Callable[[list[np.ndarray]], list[np.ndarray]]
+
+
+def make_esrgan_batch_runner(
     esrgan_bin: Path,
     scratch_dir: Path,
     model: str = 'realesr-animevideov3-x4',
     gpurun: Path | None = None,
     slots_dir: Path | None = None,
-) -> SrRunner:
-    """Create a GPU-locked, content-cached 4x super-resolution runner around `realesrgan-ncnn-vulkan`."""
+) -> SrBatchRunner:
+    """Run `realesrgan-ncnn-vulkan` in folder batch mode (`-i dir -o dir`) under a single `gpurun` slot."""
     scratch_dir.mkdir(parents=True, exist_ok=True)
-    call_idx = 0
 
-    def _run(sheet_rgb: np.ndarray) -> np.ndarray:
-        nonlocal call_idx
-        digest = hashlib.blake2b(
-            sheet_rgb.tobytes() + f':{sheet_rgb.shape[1]}x{sheet_rgb.shape[0]}:{model}'.encode('ascii'),
-            digest_size=12,
-        ).hexdigest()
-        cached = scratch_dir / f'sr_cache_{digest}.png'
-        if cached.exists():
-            with Image.open(cached) as im:
-                return np.asarray(im.convert('RGB'))
+    def _run_batch(sheets: list[np.ndarray]) -> list[np.ndarray]:
+        digests = [
+            hashlib.blake2b(
+                s.tobytes() + f':{s.shape[1]}x{s.shape[0]}:{model}'.encode('ascii'),
+                digest_size=12,
+            ).hexdigest()
+            for s in sheets
+        ]
+        missing = [i for i, d in enumerate(digests) if not (scratch_dir / f'sr_cache_{d}.png').exists()]
+        if missing:
+            if slots_dir is not None:
+                for lock in ('PAUSE', 'PERF_QUIET'):
+                    if (slots_dir / lock).exists():
+                        raise RuntimeError(f'{lock} is active in {slots_dir}; refusing GPU upscale')
+            in_dir = scratch_dir / 'batch_in'
+            out_dir = scratch_dir / 'batch_out'
+            for d in (in_dir, out_dir):
+                d.mkdir(parents=True, exist_ok=True)
+                for old in d.glob('*.png'):
+                    old.unlink(missing_ok=True)
+            for idx in missing:
+                Image.fromarray(sheets[idx], 'RGB').save(in_dir / f'sheet_{idx:04d}.png')
+            cmd: list[str] = []
+            if gpurun is not None and gpurun.exists():
+                cmd.extend(['python3', str(gpurun), '--tag', f'fx_hd_batch_{model}', '--'])
+            cmd.extend([
+                str(esrgan_bin),
+                '-i', str(in_dir),
+                '-o', str(out_dir),
+                '-n', model,
+                '-s', '4',
+                '-m', str(esrgan_bin.parent / 'models'),
+                '-t', '256',
+                '-f', 'png',
+            ])
+            try:
+                subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                for idx in missing:
+                    produced = out_dir / f'sheet_{idx:04d}.png'
+                    produced.replace(scratch_dir / f'sr_cache_{digests[idx]}.png')
+            finally:
+                for d in (in_dir, out_dir):
+                    for f in d.glob('*.png'):
+                        f.unlink(missing_ok=True)
 
-        if slots_dir is not None:
-            for lock in ('PAUSE', 'PERF_QUIET'):
-                if (slots_dir / lock).exists():
-                    raise RuntimeError(f'{lock} is active in {slots_dir}; refusing GPU upscale')
-        call_idx += 1
-        inp = scratch_dir / f'sr_in_{call_idx:04d}.png'
-        out = scratch_dir / f'sr_out_{call_idx:04d}.png'
-        out.unlink(missing_ok=True)
-        Image.fromarray(sheet_rgb, 'RGB').save(inp)
-        cmd: list[str] = []
-        if gpurun is not None and gpurun.exists():
-            cmd.extend(['python3', str(gpurun), '--tag', f'fx_hd_{model}', '--'])
-        cmd.extend([
-            str(esrgan_bin),
-            '-i', str(inp),
-            '-o', str(out),
-            '-n', model,
-            '-s', '4',
-            '-m', str(esrgan_bin.parent / 'models'),
-            '-t', '256',
-        ])
-        try:
-            subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-            out.replace(cached)
-            with Image.open(cached) as im:
-                return np.asarray(im.convert('RGB'))
-        finally:
-            inp.unlink(missing_ok=True)
-            out.unlink(missing_ok=True)
+        results: list[np.ndarray] = []
+        for d in digests:
+            with Image.open(scratch_dir / f'sr_cache_{d}.png') as im:
+                results.append(np.asarray(im.convert('RGB')))
+        return results
 
-    return _run
+    return _run_batch
 
 
 @dataclass
@@ -487,11 +499,12 @@ def pack_rgba_pages(
 def build_faithful_effects_hd(
     effects_dir: Path,
     out_dir: Path,
-    sr_runner: SrRunner,
+    sr_runner: SrRunner | None = None,
     sr_mask_runner: SrRunner | None = None,
     building_layer_anims: set[str] | None = None,
     only_ids: set[str] | None = None,
     temporal_strength: float = 0.30,
+    sr_batch_runner: SrBatchRunner | None = None,
 ) -> dict[str, Any]:
     """Upscale original effects from `effects_dir` and write `effects-hd.json` + PNG pages to `out_dir`."""
     effects = json.loads((effects_dir / 'effects.json').read_text(encoding='utf-8'))
@@ -654,28 +667,25 @@ def build_faithful_effects_hd(
             'sr_crops': [None] * len(non_empty_indices),
         })
 
-    # Shelf-pack `mega_cells` onto <= 1024x1024 input sheets and run `sr_runner`
+    # Shelf-pack `mega_cells` onto <= 1024x1024 input sheets and run all sheets in one batch!
     mega_limit = 1024
+    packed_sheets: list[tuple[np.ndarray, list[tuple[int, int, int, int]]]] = []
     cur_sheet_items: list[tuple[int, int, np.ndarray, int, int]] = []
     sx_cur, sy_cur, sh_cur = 0, 0, 0
 
-    def _flush_mega_sheet() -> None:
+    def _stage_mega_sheet() -> None:
         nonlocal cur_sheet_items, sx_cur, sy_cur, sh_cur
         if not cur_sheet_items:
             return
         sw = max(x + cell.shape[1] for _, _, cell, x, _ in cur_sheet_items)
         sh = max(y + cell.shape[0] for _, _, cell, _, y in cur_sheet_items)
         sheet_rgb = np.zeros((sh, sw, 3), dtype=np.uint8)
-        for _, _, cell, x, y in cur_sheet_items:
+        coords: list[tuple[int, int, int, int]] = []
+        for p_idx, seq_i, cell, x, y in cur_sheet_items:
             ch_c, cw_c = cell.shape[:2]
             sheet_rgb[y:y + ch_c, x:x + cw_c] = cell
-        sr_out = sr_runner(sheet_rgb)
-        for p_idx, seq_i, cell, x, y in cur_sheet_items:
-            ps = prepared_sprites[p_idx]
-            bw_p, bh_p = ps['bw'], ps['bh']
-            cx4 = (x + margin) * 4
-            cy4 = (y + margin) * 4
-            ps['sr_crops'][seq_i] = sr_out[cy4:cy4 + bh_p * 4, cx4:cx4 + bw_p * 4]
+            coords.append((p_idx, seq_i, x, y))
+        packed_sheets.append((sheet_rgb, coords))
         cur_sheet_items = []
         sx_cur = 0
         sy_cur = 0
@@ -688,11 +698,25 @@ def build_faithful_effects_hd(
             sx_cur = 0
             sh_cur = 0
         if sy_cur + ch_c > mega_limit and cur_sheet_items:
-            _flush_mega_sheet()
+            _stage_mega_sheet()
         cur_sheet_items.append((p_idx, seq_i, cell, sx_cur, sy_cur))
         sx_cur += cw_c
         sh_cur = max(sh_cur, ch_c)
-    _flush_mega_sheet()
+    _stage_mega_sheet()
+
+    if sr_batch_runner is not None:
+        sr_outputs = sr_batch_runner([s for s, _ in packed_sheets])
+    else:
+        assert sr_runner is not None
+        sr_outputs = [sr_runner(s) for s, _ in packed_sheets]
+
+    for sr_out, (_, coords) in zip(sr_outputs, packed_sheets):
+        for p_idx, seq_i, x, y in coords:
+            ps = prepared_sprites[p_idx]
+            bw_p, bh_p = ps['bw'], ps['bh']
+            cx4 = (x + margin) * 4
+            cy4 = (y + margin) * 4
+            ps['sr_crops'][seq_i] = sr_out[cy4:cy4 + bh_p * 4, cx4:cx4 + bw_p * 4]
 
     # Phase 2: Colour lock, SDF+spark contour alpha, optical-flow stabilization, and deduplication
     for ps in prepared_sprites:
@@ -916,7 +940,7 @@ def main() -> None:
     if args.building_anims_json and args.building_anims_json.exists():
         bldg_set = set(json.loads(args.building_anims_json.read_text(encoding='utf-8')))
 
-    runner = make_esrgan_runner(
+    batch_runner = make_esrgan_batch_runner(
         args.esrgan_bin,
         args.scratch_dir,
         model=args.model,
@@ -927,7 +951,7 @@ def main() -> None:
     report = build_faithful_effects_hd(
         effects_dir=args.effects_dir,
         out_dir=args.out_dir,
-        sr_runner=runner,
+        sr_batch_runner=batch_runner,
         building_layer_anims=bldg_set,
         only_ids=only_set,
     )
