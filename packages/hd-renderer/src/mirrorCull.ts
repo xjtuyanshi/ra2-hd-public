@@ -55,6 +55,7 @@ const objectBox = new Box3();
 
 /** Whether a mirror whose surface lies in `waterBox` can be seen by `camera` at all. */
 export function mirrorInView(camera: Camera, waterBox: Box3): boolean {
+  if ((globalThis as { __hdMirrorCull?: boolean }).__hdMirrorCull === false) return true;
   viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
   frustum.setFromProjectionMatrix(
     viewProjection,
@@ -69,6 +70,8 @@ export function mirrorInView(camera: Camera, waterBox: Box3): boolean {
  * whose reflections cannot reach the water's screen box hidden, and restores them after. Call after `mirrorInView`.
  */
 export function withMirrorCull<T>(camera: Camera, planeY: number, waterBox: Box3, render: () => T): T {
+  // Review switch (`globalThis.__hdMirrorCull = false`): the mirror draws everything, for same-frame comparisons.
+  if ((globalThis as { __hdMirrorCull?: boolean }).__hdMirrorCull === false) return render();
   viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
   screenBox(waterBox, water);
   const x0 = water[0]! - MIRROR_CULL_MARGIN,

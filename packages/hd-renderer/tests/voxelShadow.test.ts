@@ -16,7 +16,11 @@ import {
   BufferGeometry,
   DoubleSide,
   Group,
+  InstancedBufferAttribute,
+  InstancedBufferGeometry,
   Matrix4,
+  OrthographicCamera,
+  Vector2,
   Mesh,
   MeshBasicNodeMaterial,
   MeshStandardNodeMaterial,
@@ -30,7 +34,7 @@ import {
 import { positionGeometry, positionLocal, positionWorld, uniform, vec3 } from 'three/tsl';
 import { AtmosphereNodes } from '../src/atmosphere';
 import type { ShaderNode } from '../src/tsl';
-import { IsoCamera, PIXELS_PER_CELL_EDGE } from '../src/world';
+import { IsoCamera, MIRROR_SKIP_LAYER, PIXELS_PER_CELL_EDGE } from '../src/world';
 import { spriteLookFor } from '../src/ra2/spriteLook';
 import { instantiateVoxel, updateVoxelNativeDepth, VoxelUnit } from '../src/ra2/voxels';
 import { registerVoxelReflectionColour, voxelReflectionColour } from '../src/ra2/voxelReflectionColour';
@@ -57,6 +61,7 @@ import {
   SHADOW_PENUMBRA,
   SHADOW_SHEAR_X,
   SHADOW_SHEAR_Z,
+  VoxelShadowBatch,
   VoxelShadowMesh,
   VoxelWaterMesh,
   WATER_CONTACT_OPACITY,
@@ -1975,4 +1980,62 @@ describe('analytic voxel shadow depth', () => {
       }
     },
   );
+});
+
+describe('one draw for a part\'s four penumbra twins (VoxelShadowBatch)', () => {
+  it('draws the four twins as its instances, with their own matrices and depth planes, while they leave the camera', () => {
+    const nodes = new AtmosphereNodes();
+    const scene = new Group();
+    const geometry = new BoxGeometry(0.6, 0.3, 0.4);
+    const unit = instantiateVoxel([{ role: 'body', turretOffset: 0, geometry }], new MeshStandardNodeMaterial(), nodes);
+    unit.root.position.set(10, 0.4, 20);
+    unit.root.rotation.y = 0.7;
+    scene.add(unit.root);
+    setShadowGround(scene, { height: () => 0.4, normal: (_x, _z, out) => out.set(0.2, 1, -0.1).normalize() });
+    try {
+      scene.updateMatrixWorld(true);
+      const batch = unit.root.children.find((o): o is VoxelShadowBatch => o instanceof VoxelShadowBatch)!;
+      expect(batch).toBeDefined();
+      const twins = batch.twins;
+      expect(twins.map((t) => t.copyIndex)).toEqual([1, 2, 3, 4]);
+      expect(twins.every((t) => t.visible)).toBe(true);
+      expect(batch.visible).toBe(true);
+      // The twins are not drawn by the camera while the batch draws for them; copy 0 still is.
+      expect(twins.every((t) => t.layers.mask === 0)).toBe(true);
+      const core = unit.root.children.find((o): o is VoxelShadowMesh => o instanceof VoxelShadowMesh && o.copyIndex === 0)!;
+      expect(core.layers.mask).toBe(1 << MIRROR_SKIP_LAYER);
+      const g = batch.geometry as InstancedBufferGeometry;
+      expect(g.instanceCount).toBe(4);
+      twins.forEach((twin, i) => {
+        for (let c = 0; c < 4; c++) {
+          const a = (g.getAttribute(`shadowMatrix${c}`) as InstancedBufferAttribute).array;
+          for (let r = 0; r < 4; r++) expect(a[i * 4 + r]).toBe(Math.fround(twin.matrixWorld.elements[c * 4 + r]!));
+        }
+      });
+      // Depth planes as each twin's own draw computes them.
+      const camera = new OrthographicCamera(-10, 10, 10, -10, 0.1, 400);
+      camera.position.set(30, 30, 40);
+      camera.lookAt(10, 0, 20);
+      camera.updateMatrixWorld();
+      const renderer = { getRenderTarget: () => ({ width: 640, height: 480 }), getDrawingBufferSize: (v: Vector2) => v };
+      batch.onBeforeRender(renderer as never, scene as never, camera, g, batch.material as never, null as never);
+      const planes = (g.getAttribute('shadowPlane') as InstancedBufferAttribute).array;
+      twins.forEach((twin, i) => {
+        const own = shadowPlaneDepth(camera, 640, 480, twin.planeNormal, twin.planeConstant, new Vector4());
+        expect([...planes.slice(i * 4, i * 4 + 4)]).toEqual([own.x, own.y, own.z, own.w].map(Math.fround));
+      });
+      // The sort position is the first twin's.
+      geometry.computeBoundingSphere();
+      const centre = twins[0]!.geometry.boundingSphere!.center.clone().applyMatrix4(twins[0]!.matrixWorld);
+      expect(g.boundingSphere!.center.distanceTo(centre)).toBeLessThan(1e-12);
+      // A hidden twin (another look, review isolation) ends the batch: the twins draw themselves again.
+      twins[2]!.visible = false;
+      scene.updateMatrixWorld(true);
+      expect(batch.visible).toBe(false);
+      expect(twins.every((t) => t.layers.mask === 1 << MIRROR_SKIP_LAYER)).toBe(true);
+    } finally {
+      geometry.dispose();
+      nodes.dispose();
+    }
+  });
 });
