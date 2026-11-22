@@ -1064,7 +1064,7 @@ Every second one `"kind":"hud"` line (window, mode, map, objects, logic and targ
 p95/p99/max gap, stalls over 50 and 100 ms, refresh from rAF; plus, from `page.ts` `hudSessionFields`: logic frame,
 objects on screen, pacer level / rate / stride, the page's measured display refresh `displayHz`, `focused`, mean
 main-thread ms of the shown view's renders `renderMainMs` (`__hdBridge.renderCost`), JS heap MB; texture memory is
-always null: the HD view does not expose it cheaply) is posted to `POST /__perf/hud` (records waiting while a post
+always null: the HD view does not expose it cheaply; and, from `hdHud.ts` `presentationSizes`, the HD canvas drawing buffer `hdCanvas` {w, h} in device pixels with its CSS box and `density` (buffer pixels per covered device pixel, 1 = native), `windowCss`, `dpr`, `screenCss` and `screenPx`, so a session log alone confirms native-resolution presentation) is posted to `POST /__perf/hud` (records waiting while a post
 is in flight go with the next one), which appends to `hud-<server start>.jsonl` in the folder of `RA2_PERF_LOG`
 (the launcher's run folder, beside `session-feel.jsonl`). The last 10 minutes stay in memory (`__hdHud.records()`); one
 summary line is printed to the page console when the page goes away.
