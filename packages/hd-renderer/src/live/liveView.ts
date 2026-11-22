@@ -731,7 +731,7 @@ const CAPTURABLE = new Set(CAPTURABLE_BUILDINGS);
 const NORMALIZED = new Set(NORMALIZED_BUILDINGS);
 
 /** Anims every battle shows (explosions, impacts, muzzle flashes, trail smoke, fires): their pages are preloaded. */
-const COMBAT_ANIMS = /^(TWLT|S_|EXPLO|GUNFIRE|PIFF|MGUN|VTMUZZLE|SMOKEY|FIRE0)/;
+const COMBAT_ANIMS = /^(TWLT|S_|EXPLO|GUNFIRE|PIFF|MGUN|VTMUZZLE|GCMUZZLE|UC|SMOKEY|FIRE0)/;
 
 /**
  * Whether a building layer stands still on its first frame although the fallback would play it. Capturable tech
@@ -1976,6 +1976,8 @@ export class LiveView {
         this.effectsFor = current;
         this.effectArtRevision = artRevision;
         this.applyEffects(current.snapshot);
+      } else if (!this.painterDirty && this.syncAttachedEffects(false)) {
+        this.effectSprites?.setInstances(this.effectInstances, this.hd.seconds());
       }
     }
     if (this.cellsDirty) this.flushCells();
@@ -2950,7 +2952,9 @@ export class LiveView {
     }
     for (const effect of this.effectInstances) {
       if (effect.pass !== 'ground' || effect.draw !== 'card') continue;
-      const painter = (effect.painter ??= painterObject(2, (effect.anchor.x + effect.anchor.z) * LEPTONS_PER_CELL));
+      if (effect.attached) this.syncAttachedEffectAnchor(effect);
+      const painter = (effect.painter ??= painterObject(2, 0));
+      painter.ySort = (effect.anchor.x + effect.anchor.z) * LEPTONS_PER_CELL;
       painter.afterEqual = true;
       objects.push(painter);
     }
@@ -2965,6 +2969,7 @@ export class LiveView {
     if (this.projectiles)
       for (const entry of this.projectiles.painterEntries())
         this.voxelUnits.setPainterBias(entry, spritePainterBias(entry.painter));
+    if (this.syncAttachedEffects(true)) this.effectsDirty = true;
     // Effects are uploaded only by their own snapshot/art rebuild, never by an interpolated unit upload.
     if (this.effectsDirty) {
       this.effectsDirty = false;
@@ -2972,6 +2977,77 @@ export class LiveView {
       this.hd.setTopEffectsVisible(this.effectSprites?.topVisible ?? false);
     }
     this.flushSprites(this.spriteBatch);
+  }
+
+  /** Follow the presented pose of an attached anim's owner while motion interpolation is in flight. */
+  private syncAttachedEffectAnchor(effect: EffectInstance): boolean {
+    const attached = effect.attached;
+    if (!attached) return false;
+    const owner = this.current?.byUid.get(attached.uid);
+    const motion = this.visuals.get(attached.uid)?.motion;
+    let x = attached.x;
+    let y = attached.y;
+    let z = attached.z;
+    if (owner && motion?.hasShown) {
+      const { shown } = motion;
+      const snapYaw = owner.turretFacingRaw ?? owner.facingRaw;
+      const shownYaw = owner.turretFacingRaw !== undefined ? shown.turret : shown.facing;
+      const yawDelta = lerpRaw16(snapYaw, shownYaw, 1) - snapYaw;
+      let dx = attached.x - owner.x;
+      let dy = attached.y - owner.y;
+      if ((owner.kind === 'vehicle' || owner.kind === 'aircraft') && Math.abs(yawDelta) > 1e-3) {
+        const angle = (yawDelta / 65536) * Math.PI * 2;
+        const cos = Math.cos(angle);
+        const sin = Math.sin(angle);
+        const rx = dx * cos - dy * sin;
+        const ry = dx * sin + dy * cos;
+        dx = rx;
+        dy = ry;
+      }
+      x = shown.x + dx;
+      y = shown.y + dy;
+      z = shown.z + (attached.z - owner.z);
+    }
+    const prevX = effect.anchor.x;
+    const prevY = effect.anchor.y;
+    const prevZ = effect.anchor.z;
+    engineAnchor(x, y, z, attached.offset, effect.anchor);
+    return (
+      Math.abs(effect.anchor.x - prevX) > 1e-5 ||
+      Math.abs(effect.anchor.y - prevY) > 1e-5 ||
+      Math.abs(effect.anchor.z - prevZ) > 1e-5
+    );
+  }
+
+  /**
+   * Lock attached Ground cards (weapon muzzle flashes, attached puffs) to their owner's presented pose and lift their
+   * card depth just past the owner's 3D voxel card so hulls, turrets and barrels never swallow their own flashes.
+   */
+  private syncAttachedEffects(anchorsSynced: boolean): boolean {
+    let changed = false;
+    for (const effect of this.effectInstances) {
+      const attached = effect.attached;
+      if (!attached || effect.draw !== 'card' || effect.pass !== 'ground' || effect.engineZ) continue;
+      if (!anchorsSynced && this.syncAttachedEffectAnchor(effect)) changed = true;
+      const baseBias = effect.baseDepthBias ?? (effect.baseDepthBias = effect.depthBias ?? 0);
+      let ownerBias = 0;
+      const visual = this.visuals.get(attached.uid);
+      const voxel = visual?.mode === 'voxel' ? visual : visual?.buildingTurret;
+      if (voxel && visual?.root.visible && this.voxelUnits.attachedCardDepthBias) {
+        const bounds = this.engulfBounds;
+        effectDisplayBounds(effect, bounds);
+        const topRow = bounds.y * PIXELS_PER_CELL_EDGE;
+        const bottomRow = (bounds.y + bounds.height) * PIXELS_PER_CELL_EDGE;
+        const cardBias = spritePainterBias(effect.painter, effect.painterPart);
+        ownerBias = this.voxelUnits.attachedCardDepthBias(voxel, effect.anchor, topRow, bottomRow, cardBias);
+      }
+      const nextBias = baseBias + ownerBias;
+      if (Math.abs((effect.depthBias ?? 0) - nextBias) > 1e-5) {
+        effect.depthBias = nextBias || undefined;
+        changed = true;
+      }
+    }
+    return changed;
   }
 
   /** Native effect art: anims, smoke particles, projectiles and debris, on the logic frame of the newest snapshot. */

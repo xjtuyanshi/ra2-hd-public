@@ -687,6 +687,19 @@ export class LiveEffectsDriver {
       const zFields = engineBias ? { depthBias, engineZ: true } : depthBias ? { depthBias } : {};
       // Native art never carried the merge's engulf bias; it takes only the engine's own offset.
       const nativeZ = engineBias && !flat ? { depthBias: engineBias, engineZ: true } : {};
+      const attached =
+        !flat && !lead && anim.attachedTo
+          ? {
+              attached: {
+                uid: anim.attachedTo.uid,
+                kind: anim.attachedTo.kind,
+                x: anim.x,
+                y: anim.y,
+                z: anim.z,
+                offset: a.drawOffset ?? ([0, 0] as const),
+              },
+            }
+          : {};
       // Translucent=yes art fades by stage (animAlpha): the bridge's stage, or the fallback frame's.
       const end = anim.frameCount || a.frameCount;
       const hd = this.hdEnabled && this.style === 'enhanced' ? art.hdAnim(anim.type) : null;
@@ -724,6 +737,7 @@ export class LiveEffectsDriver {
             glow: false,
             category: tracked.row.c,
             ...zFields,
+            ...attached,
             ...(tracked.row.sceneLit ? { sceneLit: true } : {}),
             hd: {
               frame: hdFrame,
@@ -771,6 +785,7 @@ export class LiveEffectsDriver {
         category: tracked.row.c,
         ...(tracked.row.sceneLit ? { sceneLit: true } : {}),
         ...nativeZ,
+        ...attached,
       });
       drawn++;
     }
