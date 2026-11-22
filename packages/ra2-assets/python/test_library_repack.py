@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 import numpy as np
 from PIL import Image
-from library_repack import repack, copy_tree_links
+from library_repack import repack, copy_tree_links, aligned_pack, rules_sides, bundle_small, MIP_ALIGN
 
 
 def _assert_repack(tmp_path, material_scale, bundle_below=0):
@@ -85,6 +85,30 @@ class LibraryRepackTests(unittest.TestCase):
     def test_higher_density_materials(self):
         with tempfile.TemporaryDirectory() as directory:
             _assert_repack(Path(directory), 2)
+
+    def test_moved_frames_keep_their_mip_phase(self):
+        rects=[(3,5,10,7),(17,2,30,4),(0,0,1,1),(41,9,6,12),(100,61,9,9)]
+        places,pages=aligned_pack(rects,4,64)
+        for (sx,sy,w,h),(page,x,y) in zip(rects,places):
+            assert (x-sx)%MIP_ALIGN==0 and (y-sy)%MIP_ALIGN==0
+            assert x>=4 and y>=4 and x+w+4<=pages[page][0] and y+h+4<=pages[page][1]
+        assert all(w%MIP_ALIGN==0 and h%MIP_ALIGN==0 for w,h in pages)
+        # Gutters stay free: no two padded boxes on one page overlap.
+        boxes=[(p,x-4,y-4,x+r[2]+4,y+r[3]+4) for r,(p,x,y) in zip(rects,places)]
+        for i,a in enumerate(boxes):
+            for b in boxes[i+1:]:
+                assert a[0]!=b[0] or a[3]<=b[1] or b[3]<=a[1] or a[4]<=b[2] or b[4]<=a[2]
+        with self.assertRaisesRegex(ValueError,'multiple'):
+            aligned_pack(rects,4,60)
+
+    def test_sides_from_rules_owners(self):
+        rules='[Countries]\n1=Americans\n2=Russians\n[Americans]\nSide=GDI\n[Russians]\nSide=Nod ; comment\n[E1]\nOwner=Americans\n[E2]\nOwner=Russians\n[NAPOWR]\nOwner=Russians,Americans\n[CAHUT]\nOwner=\n'
+        assert rules_sides(rules)=={'E1':'GDI','E2':'Nod','NAPOWR':'GDI+Nod','CAHUT':''}
+        # The caller's order decides which small families share a bundle.
+        fams=[(name,[('s','frames',0,(0,0,20,20))]) for name in ('A','B','C','D')]
+        order={'A':0,'C':0,'B':1,'D':1}
+        bundles=bundle_small(sorted(fams,key=lambda f:(order[f[0]],f[0])),10_000,48)
+        assert [b[0] for b in bundles]==['bundle:A+1','bundle:B+1']
 
 
 if __name__ == '__main__':

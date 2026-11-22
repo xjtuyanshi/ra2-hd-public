@@ -2017,6 +2017,22 @@ export class SpriteLayer {
     const material = graph.materials;
     this.mesh = quad(material.main, 'ra2-sprites', true);
     this.mesh.renderOrder = 4;
+    // A layer without instances leaves every pass (its children with it): three would still update its render
+    // objects, uniforms and bindings in each pass before skipping the empty draw. Live views keep many such layers
+    // (pages of prepared sidebar types, pages whose objects left the screen): measured in perf2's frozen busy frame
+    // with the regrouped library and a prepared Soviet sidebar, 103 empty layers cost 4.0 ms of the page's thread per
+    // frame (memfarm2). Warm frames still draw it (SpriteLookState.drawEmptyPasses), so its graphs are built.
+    {
+      let shown = true;
+      const mesh = this.mesh;
+      Object.defineProperty(mesh, 'visible', {
+        get: () => shown && (mesh.instances > 0 || look.drawEmptyPasses),
+        set: (value: boolean) => {
+          shown = value;
+        },
+        configurable: true,
+      });
+    }
 
     this.readOnlyMesh = quad(material.readOnly, 'ra2-sprites-read-only');
     const main = this.mesh;

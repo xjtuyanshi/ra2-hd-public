@@ -358,6 +358,40 @@ describe('enhanced look: ground passes', () => {
     expect(passes.map((p) => p.visible)).toEqual([true, false, false]);
   });
 
+  it('leaves a layer without instances out of every pass, except in warm frames', () => {
+    const base: SpriteInstance = {
+      anchor: new Vector3(),
+      frame: { rect: [0, 0, 8, 8], offset: [-4, -8] },
+      palette: 'unit',
+      push: 0,
+    };
+    const look = spriteLookFor();
+    const layer = new SpriteLayer(cache, [], 16);
+    // Empty: three never meets the layer or its child passes (no render objects, uniforms or bindings per pass).
+    expect(layer.mesh.visible).toBe(false);
+    layer.setInstances([base]);
+    expect(layer.mesh.visible).toBe(true);
+    layer.setInstances([]);
+    expect(layer.mesh.visible).toBe(false);
+    // A warm frame draws hidden and empty layers so their graphs are built; its flips restore exactly.
+    try {
+      look.drawEmptyPasses = true;
+      expect(layer.mesh.visible).toBe(true);
+    } finally {
+      look.drawEmptyPasses = false;
+    }
+    expect(layer.mesh.visible).toBe(false);
+    // The owner's switch still wins over content (a hidden stand-in layer, a view that hides a page).
+    layer.mesh.visible = false;
+    layer.setInstances([base]);
+    expect(layer.mesh.visible).toBe(false);
+    layer.mesh.visible = true;
+    expect(layer.mesh.visible).toBe(true);
+    layer.mesh.geometry.dispose();
+    layer.mesh.material.dispose();
+    layer.mesh.dispose();
+  });
+
   it('keeps shadows and reflections behind a card base and ahead of the ground at MSAA sample offsets', () => {
     expect(GROUND_PULL.reflection).toBeLessThan(CARD_CLEARANCE);
     expect(GROUND_PULL.shadow[1]).toBeLessThan(GROUND_PULL.reflection);
