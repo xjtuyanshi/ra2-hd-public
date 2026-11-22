@@ -104,6 +104,8 @@ void nh_present(const void *pixels, uint32_t width, uint32_t height, uint32_t pi
 void nh_present_menu(const void *pixels, uint32_t width, uint32_t height, uint32_t pitch, uint32_t bpp, uint32_t generation);
 void nh_menu_prepare(void);
 uint32_t nh_menu_complete(void);
+/* GUI-thread cost of one dialog capture (describe before, genuine control paint, describe after), microseconds. */
+void nh_menu_capture_timing(uint32_t prepare_us, uint32_t paint_us, uint32_t complete_us);
 void nh_dispatch_input(uint16_t type, uint32_t id, const uint8_t *payload, uint32_t length);
 void nh_input_disconnect(void);
 void nh_cursor_snapshot(uint32_t id, int x, int y);
@@ -176,6 +178,7 @@ int nh_picture_message(HWND window, UINT message, WPARAM wparam);
 #define nh_present_menu(...) ((void)0)
 #define nh_menu_prepare() ((void)0)
 #define nh_menu_complete() 0
+#define nh_menu_capture_timing(...) ((void)0)
 #define nh_input_active() 0
 #define nh_input_cursor(point) 0
 #define nh_input_set_cursor(x, y) 0

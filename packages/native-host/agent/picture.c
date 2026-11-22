@@ -19,6 +19,18 @@ static uint32_t pending_width, pending_height;
 static int baseline_valid, credit, in_flight, paired_pictures;
 #define NH_WM_PICTURE (WM_APP + 0x149)
 static volatile LONG captures, last_encode_us, maximum_encode_us, last_encoded_bytes, last_changed_rows;
+/* Cumulative GUI-thread menu capture cost (wraps after ~71 min of busy time; readers take differences). */
+static volatile LONG menu_captures, menu_prepare_us, menu_paint_us, menu_complete_us, menu_capture_max_us;
+
+void nh_menu_capture_timing(uint32_t prepare_us, uint32_t paint_us, uint32_t complete_us)
+{
+    InterlockedIncrement(&menu_captures);
+    InterlockedExchangeAdd(&menu_prepare_us, (LONG)prepare_us);
+    InterlockedExchangeAdd(&menu_paint_us, (LONG)paint_us);
+    InterlockedExchangeAdd(&menu_complete_us, (LONG)complete_us);
+    uint32_t total = prepare_us + paint_us + complete_us;
+    if (total > (uint32_t)InterlockedCompareExchange(&menu_capture_max_us, 0, 0)) InterlockedExchange(&menu_capture_max_us, (LONG)total);
+}
 
 static uint32_t elapsed_us(LARGE_INTEGER start)
 {
@@ -29,10 +41,13 @@ static uint32_t elapsed_us(LARGE_INTEGER start)
 
 void nh_picture_diagnostics(char *json, uint32_t capacity)
 {
-    snprintf(json, capacity, "{\"captures\":%ld,\"lastEncodeUs\":%ld,\"maxEncodeUs\":%ld,\"lastBytes\":%ld,\"lastChangedRows\":%ld}",
+    snprintf(json, capacity, "{\"captures\":%ld,\"lastEncodeUs\":%ld,\"maxEncodeUs\":%ld,\"lastBytes\":%ld,\"lastChangedRows\":%ld,"
+        "\"menuCaptures\":%ld,\"menuPrepareUs\":%ld,\"menuPaintUs\":%ld,\"menuCompleteUs\":%ld,\"menuCaptureMaxUs\":%ld}",
         InterlockedCompareExchange(&captures, 0, 0), InterlockedCompareExchange(&last_encode_us, 0, 0),
         InterlockedCompareExchange(&maximum_encode_us, 0, 0), InterlockedCompareExchange(&last_encoded_bytes, 0, 0),
-        InterlockedCompareExchange(&last_changed_rows, 0, 0));
+        InterlockedCompareExchange(&last_changed_rows, 0, 0), InterlockedCompareExchange(&menu_captures, 0, 0),
+        InterlockedCompareExchange(&menu_prepare_us, 0, 0), InterlockedCompareExchange(&menu_paint_us, 0, 0),
+        InterlockedCompareExchange(&menu_complete_us, 0, 0), InterlockedCompareExchange(&menu_capture_max_us, 0, 0));
 }
 
 static void initialize(void)
