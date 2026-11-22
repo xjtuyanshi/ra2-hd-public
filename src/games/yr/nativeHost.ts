@@ -22,6 +22,7 @@ import { readYrNativeMenuTexts } from './menuText';
 import { readYrNativeRenderPreparation } from './renderPreparation';
 import { YR_BATTLEFIELD_OVERLAY, YR_BATTLEFIELD_OVERLAY_SIGNATURES } from './battlefieldOverlayReader';
 import { YR_BITFONT_GLOBAL, YR_BITFONT_VTABLE } from './commandOverlayReader';
+import { YR_RADAR } from './radarReader';
 
 const PAGE_BYTES = 4096;
 const MAX_CELL_SLOTS = 512 * 512;
@@ -132,7 +133,8 @@ export const YR_NATIVE_FOLLOW_RULES: readonly NativeHostFollowRule[] = Object.fr
   vector(G.aircraft, 0x6d8, L.objectsPerKind),
   pointerList(YR_BATTLEFIELD_OVERLAY.selected, L.objectsPerKind * 4),
   vector(G.houses, YR_NATIVE_HOUSE_SPANS.prefixBytes, L.houses),
-  memberPointer(G.houses, O.houseType, 0x130, L.houses), // Country ID and unit-speed multiplier at +0x12C.
+  memberPointer(G.houses, O.houseType, 0x1b4, L.houses), // HouseTypeClass GetSizeMax 0x512587: 0x1B4 bytes (+0x1A5/+0x1A6).
+  vector(YR_RADAR.radarEvents, YR_RADAR.radarEventBytes, YR_RADAR.radarEventLimit), // RadarEventClass 0x65FB28: 0x40 bytes.
   nestedVector(G.houses, 0x68, 0x720, L.objectsPerKind), // The sidebar's current owned-building list can reallocate.
   nestedVector(G.houses, 0x254, 0x80, 4096), // Live SuperClass instances used by superweapon cameos.
   // Rule kinds 4/6 share their bound between parent and member counts. The root can contain all four techno kinds;
@@ -408,6 +410,50 @@ export function createYrNativeBitFontDiscovery(accessor: () => GuestMemoryAccess
   };
 }
 
+/**
+ * Discover the heap pages of `RadarClass`'s 24-bit RGB terrain cache (`[0x87F7E8 + 0x123C]`, `width * height * 3`
+ * bytes) from the root pointer and dimensions already mirrored in `0x870000..0x8B0000`.
+ */
+export function createYrNativeRadarDiscovery(accessor: () => GuestMemoryAccessor): () => readonly NativeHostRange[] {
+  let key = '';
+  let ranges: readonly NativeHostRange[] = [];
+  return () => {
+    const memory = accessor();
+    if (!memory.u32(G.scenario)) {
+      key = '';
+      ranges = [];
+      return ranges;
+    }
+    const base = YR_RADAR.singleton;
+    const buffer = memory.u32(base + YR_RADAR.terrainBuffer);
+    const width = memory.i32(base + YR_RADAR.terrainWidth);
+    const height = memory.i32(base + YR_RADAR.terrainHeight);
+    const byteLength = width * height * 3;
+    if (
+      !buffer ||
+      buffer < L.minPointer ||
+      width <= 0 ||
+      width > YR_RADAR.maxTerrainDim ||
+      height <= 0 ||
+      height > YR_RADAR.maxTerrainDim ||
+      buffer + byteLength > memory.size
+    ) {
+      key = '';
+      ranges = [];
+      return ranges;
+    }
+    const nextKey = `${buffer}:${width}:${height}`;
+    if (key === nextKey) return ranges;
+    const pages = new Set<number>();
+    for (let page = Math.floor(buffer / PAGE_BYTES) * PAGE_BYTES; page < buffer + byteLength; page += PAGE_BYTES) {
+      pages.add(page);
+    }
+    ranges = pageRanges(pages);
+    key = nextKey;
+    return ranges;
+  };
+}
+
 /** YR's mode-1 Static painter waits for the dialog's one-shot entrance
  * transition to enable its text animation. Hidden nested dialog painting can
  * finish that first-paint stage without entering the transition; later paints
@@ -439,7 +485,8 @@ export function createYrNativeHostPolicy(
   if (hash !== YR_STARTUP_PAGE_HASH) throw new Error('Native YR policy requires the pinned executable identity');
   const cells = createYrNativeCellDiscovery(accessor),
     houses = createYrNativeHouseTailDiscovery(accessor),
-    bitFont = createYrNativeBitFontDiscovery(accessor);
+    bitFont = createYrNativeBitFontDiscovery(accessor),
+    radar = createYrNativeRadarDiscovery(accessor);
   /** The draw-argument journal block of the installed passthrough, mirrored once it exists. */
   let journalRange: { address: number; size: number } | null = null;
   return {
@@ -458,6 +505,7 @@ export function createYrNativeHostPolicy(
       ...cells(),
       ...houses(),
       ...bitFont(),
+      ...radar(),
       ...(journalRange ? [{ address: journalRange.address, length: journalRange.size }] : []),
     ],
     createRenderReader: () =>
