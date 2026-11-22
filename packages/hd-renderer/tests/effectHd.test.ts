@@ -322,12 +322,14 @@ describe('live HD flipbook selection', () => {
   });
 
   it('lights the Chaos Drone gas by the scene only, and says so on the card', () => {
-    // Only the gas: the mushroom is shown as painted but stays self-lit, fire everywhere else glows.
+    // Only the gas and the parachute (AltPalette art the engine lights by the map): the mushroom is shown as painted
+    // but stays self-lit, fire everywhere else glows.
     expect(
       Object.entries(EFFECT_TABLE)
         .filter(([, row]) => row.sceneLit)
-        .map(([id]) => id),
-    ).toEqual(['CDGAS']);
+        .map(([id]) => id)
+        .sort(),
+    ).toEqual(['CDGAS', 'PARACH']);
     const gas = fixture();
     gas.driver.artWidth = () => 2;
     gas.push({ type: 'CDGAS', frame: 2 });

@@ -462,7 +462,9 @@ export const EFFECT_TABLE: Record<string, EffectTableRow> = {
   NUKEPUFF: { c: 'smoke', fx: 'smoke', s: 1, life: 40, smoke: 1 },
   NUKETO: { c: 'superweapon', fx: 'none', s: 0, life: 24, shake: 1 },
   PARABOMB: { c: 'ui', fx: 'none', s: 0, life: 104 },
-  PARACH: { c: 'ui', fx: 'none', s: 0, life: 280 },
+  // AltPalette art drawn through the lit unit converter: the engine darkens the canopy with the map's ambient (integrate8:
+  // on XMP01T4, ambient 0.75, the ORIGINAL canopy grey is 0.80x the unlit art; unlit HD canopy looked near-white).
+  PARACH: { c: 'ui', fx: 'none', s: 0, life: 280, sceneLit: 1 },
   PDFXCLD: { c: 'superweapon', fx: 'none', s: 0, life: 180, shake: 1 },
   PDFXLOC: { c: 'superweapon', fx: 'none', s: 0, life: 63, shake: 1 },
   PIFF: { c: 'impact', fx: 'spark', s: 0.45, life: 14 },
