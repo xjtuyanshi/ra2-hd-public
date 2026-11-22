@@ -54,7 +54,21 @@ export type GateAction =
   | { readonly kind: 'skip'; readonly returnBytes: number; readonly returnValue?: number }
   | { readonly kind: 'suppress' }
   | { readonly kind: 'unsuppress' }
-  | { readonly kind: 'scope'; readonly id?: number }
+  | {
+      readonly kind: 'scope';
+      readonly id?: number;
+      /**
+       * Optional caller context saved across the scoped call (and restored on return) for records and context-backed
+       * marks made inside it: `ecx` of a `thiscall` object and, when `anchorArg` is set, the two signed 16-bit screen
+       * coordinates at that stack pointer argument.
+       */
+      readonly context?: { readonly owner: 'ecx'; readonly anchorArg?: number };
+      /**
+       * When this gate's own switch is off, clear any enclosing scope for the duration of the call instead of letting
+       * an outer scope record this callee's primitives.
+       */
+      readonly elseUnscope?: boolean;
+    }
   | { readonly kind: 'unscope' }
   | {
       readonly kind: 'blit';
@@ -65,34 +79,46 @@ export type GateAction =
 
 /**
  * Journal of one drawing primitive's arguments. Each record is `GATE_JOURNAL.recordBytes` long: gate id, `ecx`, `edx`,
- * the first `args` stack dwords (the dword after the return address first), then up to three blocks copied from
- * pointer arguments (`deref`: stack dword index, size in dwords <= 4, slots at +68, +84 and +100), because those
- * pointers usually target caller stack temporaries that are gone when the host reads. A null or implausible pointer
- * leaves its block zero. The dword at +116 is the id of the enclosing `scope` (0 when it has none). `shapeFilter` records only calls whose stack argument equals the dword at a game global
- * (for example one SHP); every other call is drawn natively.
+ * the first `args` stack dwords (the dword after the return address first), optional UTF-16 codepoints (`wideString`),
+ * then up to three blocks copied from pointer arguments (`deref`: stack dword index, optional byte offset, size in
+ * dwords <= 4, slots at +68, +84 and +100), because those pointers usually target caller stack temporaries that are
+ * gone when the host reads. A null or implausible pointer leaves its block zero. The dwords at +116, +120 and +124
+ * hold the enclosing `scope` id, `contextOwner` and packed `contextAnchor`. `shapeFilter` records only calls whose
+ * stack argument equals the dword at a game global (or whose enclosing scope is in `orScopes`); every other call is
+ * drawn natively unless `marks` accepts it.
  */
 export interface GateRecordSpec {
   readonly id: number;
   readonly args: number;
-  readonly deref?: readonly { readonly arg: number; readonly dwords: number; readonly slot: 0 | 1 | 2 }[];
-  readonly shapeFilter?: { readonly arg: number; readonly address: number };
+  readonly deref?: readonly { readonly arg: number; readonly offset?: number; readonly dwords: number; readonly slot: 0 | 1 | 2 }[];
+  readonly wideString?: { readonly arg: number; readonly maxChars: number; readonly offset: number };
+  readonly shapeFilter?: { readonly arg: number; readonly address: number; readonly orScopes?: readonly number[] };
+  readonly scopeSwitches?: readonly { readonly scope: number; readonly switch: string }[];
   /** Calls the shape filter rejects may still be kept as compact marks (needs `shapeFilter` and a mark area). */
   readonly marks?: GateMarkSpec;
 }
 
+export interface GateMarkScope {
+  readonly scope: number;
+  /** Where `owner` and `anchor` come from: `registers` (`esi` and `[edi]`, default) or the enclosing scope `context`. */
+  readonly source?: 'registers' | 'context';
+  /** Additional switch bit that must be set for marks in this scope; when clear, the call runs natively. */
+  readonly switch?: string;
+}
+
 /**
- * Compact journal of small repeated shape draws (health pips: many per frame, so a 128-byte record each would be too
- * much to mirror). A call is kept only inside the scope with id `scope` and when stack argument `arg` equals the dword
- * at one of `globals` (the index is the record's `slot`). Each mark is `GATE_JOURNAL.markSize` bytes: a header dword
- * (`id`, scope id << 8, slot << 16, bit 24 set when the anchor was copied), the `frameArg` stack dword, the two dwords
- * at the `pointArg` pointer, the `flagsArg` stack dword, the caller's `esi`, and two dwords at the caller's `edi`.
- * The game module guarantees what the scoped caller keeps in those callee-saved registers (for example the object
- * and its screen anchor); a null or implausible `edi` leaves the anchor out. When the mark area is full or the point
- * pointer is implausible the call is drawn natively and counted in `markFallback`: nothing is ever dropped.
+ * Compact journal of small repeated shape draws (health pips, unit pips, rank chevrons: many per frame, so a 128-byte
+ * record each would be too much to mirror). A call is kept only inside a listed `scope` (or `scopes`) and when stack
+ * argument `arg` equals the dword at one of `globals` (the index is the record's `slot`). Each mark is
+ * `GATE_JOURNAL.markSize` bytes: a header dword (`id`, scope id << 8, slot << 16, bit 24 set when the anchor was
+ * copied), the `frameArg` stack dword, the two dwords at the `pointArg` pointer, the `flagsArg` stack dword, `owner`,
+ * and two anchor dwords. When the mark area is full or the point pointer is implausible the call is drawn natively and
+ * counted in `markFallback`: nothing is ever dropped.
  */
 export interface GateMarkSpec {
   readonly id: number;
-  readonly scope: number;
+  readonly scope?: number;
+  readonly scopes?: readonly GateMarkScope[];
   readonly arg: number;
   readonly globals: readonly number[];
   readonly frameArg: number;
@@ -123,12 +149,17 @@ export const GATE_DATA = {
   user: 0x030,
   /** 256 pending switch bits, copied into `switches` by `emitLatchSwitches` code. */
   pendingSwitches: 0x0c0,
+  /** Active scope context (`GateAction` scope `context`): `this` pointer and packed `(x16 | y16 << 16)` anchor. */
+  contextOwner: 0x0e0,
+  contextAnchor: 0x0e4,
   /** One hit counter per gate (incremented whenever the gate acts). */
   counters: 0x100,
   returnStack: 0x500,
   size: 0x1000,
 } as const;
 export const GATE_MAGIC = 0x4554_4147; // 'GATE'
+/** Sentinel stored in `contextAnchor` and `GATE_JOURNAL.anchor` when no screen anchor is active. */
+export const GATE_NO_ANCHOR = 0x8000_8000;
 
 /** Depth word: the low half counts suppressed calls, bits 16..23 count `scope` calls, bits 24..31 hold the scope id. */
 export const GATE_DEPTH_SUPPRESS_MASK = 0xffff;
@@ -160,8 +191,10 @@ export const GATE_JOURNAL = {
   recordSize: 128,
   maxArgs: 14,
   derefOffsets: [68, 84, 100] as readonly number[],
-  /** Id of the enclosing scope. */
+  /** Id of the enclosing scope, plus optional caller context (`contextOwner`, packed `contextAnchor`). */
   scope: 116,
+  owner: 120,
+  anchor: 124,
 } as const;
 export const GATE_JOURNAL_MAGIC = 0x4c4e_524a; // 'JRNL'
 export const MAX_GATE_SWITCHES = 256;
@@ -463,6 +496,20 @@ export class GuestGateBuilder {
     if (!journal) throw new Error('record gates need a journal block');
     if (!Number.isInteger(spec.args) || spec.args < 0 || spec.args > GATE_JOURNAL.maxArgs)
       throw new Error('bad record argument count');
+    if (spec.wideString) {
+      const ws = spec.wideString;
+      if (
+        !Number.isInteger(ws.arg) ||
+        ws.arg < 0 ||
+        ws.arg >= spec.args ||
+        !Number.isInteger(ws.maxChars) ||
+        ws.maxChars < 1 ||
+        !Number.isInteger(ws.offset) ||
+        ws.offset < 12 + 4 * spec.args ||
+        ws.offset + 2 * ws.maxChars > GATE_JOURNAL.derefOffsets[0]!
+      )
+        throw new Error('bad record wideString');
+    }
     const { asm } = this;
     const at = (offset: number) => journal.address + offset;
     const overflow = `gate:${index}:journal-full`,
@@ -472,21 +519,53 @@ export class GuestGateBuilder {
     asm.cmpEaxMem(at(GATE_JOURNAL.limit)).ja(overflow);
     asm.raw(0x8d, 0x98).u32(GATE_JOURNAL.recordSize); // lea ebx, [eax + recordSize]
     asm.raw(0x89, 0x1d).u32(at(GATE_JOURNAL.writePointer)); // mov [writePointer], ebx
-    asm.raw(0x89, 0xc7); // mov edi, eax
-    asm.raw(0xc7, 0x07).u32(spec.id); // mov dword [edi], id
-    asm.raw(0x89, 0x4f, 0x04); // mov [edi + 4], ecx
-    asm.raw(0x89, 0x57, 0x08); // mov [edi + 8], edx
+    asm.raw(0x89, 0xc3); // mov ebx, eax (record base)
+    asm.raw(0xc7, 0x03).u32(spec.id); // mov dword [ebx], id
+    asm.raw(0x89, 0x4b, 0x04); // mov [ebx + 4], ecx
+    asm.raw(0x89, 0x53, 0x08); // mov [ebx + 8], edx
+    // Zero payload (+12 .. +115) so reused slots after a frame flip never carry bytes from an earlier frame.
+    asm.raw(0x8d, 0x7b, 0x0c); // lea edi, [ebx + 12]
+    asm.raw(0x31, 0xc0); // xor eax, eax
+    asm.raw(0xb9).u32((GATE_JOURNAL.scope - 12) / 4).raw(0xf3, 0xab); // mov ecx, 26; rep stosd
+    asm.raw(0x89, 0xd8); // mov eax, ebx
     if (spec.args) {
       asm.raw(0x8d, 0x74, 0x24, 0x10); // lea esi, [esp + 16]
-      asm.raw(0x83, 0xc7, 0x0c); // add edi, 12
+      asm.raw(0x8d, 0x78, 0x0c); // lea edi, [eax + 12]
       asm.raw(0xb9).u32(spec.args).raw(0xf3, 0xa5); // mov ecx, args; rep movsd
     }
+    if (spec.wideString) {
+      const ws = spec.wideString;
+      const loopWs = `gate:${index}:ws:loop`,
+        skipWs = `gate:${index}:ws:skip`;
+      asm.raw(0x8b, 0x74, 0x24, (16 + 4 * ws.arg) & 0x7f); // mov esi, [esp + 16 + 4 * arg]
+      asm.raw(0x81, 0xfe).u32(0x10000).jb(skipWs); // cmp esi, 0x10000; jb skipWs
+      asm.raw(0x8d, 0xb8).u32(ws.offset); // lea edi, [eax + ws.offset]
+      asm.raw(0xb9).u32(ws.maxChars); // mov ecx, maxChars
+      asm.label(loopWs);
+      asm.raw(0x66, 0x8b, 0x16); // mov dx, [esi]
+      asm.raw(0x66, 0x85, 0xd2).je(skipWs); // test dx, dx; je skipWs
+      asm.raw(0x66, 0x89, 0x17); // mov [edi], dx
+      asm.raw(0x83, 0xc6, 0x02); // add esi, 2
+      asm.raw(0x83, 0xc7, 0x02); // add edi, 2
+      asm.raw(0x49).jne(loopWs); // dec ecx; jne loopWs
+      asm.label(skipWs);
+    }
     (spec.deref ?? []).forEach((block, i) => {
-      if (!Number.isInteger(block.dwords) || block.dwords < 1 || block.dwords > 4 || block.arg >= spec.args)
+      const byteOffset = block.offset ?? 0;
+      if (
+        !Number.isInteger(block.dwords) ||
+        block.dwords < 1 ||
+        block.dwords > 4 ||
+        block.arg >= spec.args ||
+        !Number.isInteger(byteOffset) ||
+        byteOffset < 0 ||
+        byteOffset > 0x10000
+      )
         throw new Error('bad record block');
       const skip = `gate:${index}:deref:${i}`;
       asm.raw(0x8b, 0x74, 0x24, (16 + 4 * block.arg) & 0x7f); // mov esi, [esp + 16 + 4 * arg]
       asm.raw(0x81, 0xfe).u32(0x10000).jb(skip); // cmp esi, 0x10000; jb skip (null / implausible)
+      if (byteOffset) asm.raw(0x81, 0xc6).u32(byteOffset); // add esi, byteOffset
       asm.raw(0x8d, 0xb8).u32(GATE_JOURNAL.derefOffsets[block.slot]!); // lea edi, [eax + offset]
       asm.raw(0xb9).u32(block.dwords).raw(0xf3, 0xa5);
       asm.label(skip);
@@ -494,6 +573,10 @@ export class GuestGateBuilder {
     asm.movEcxMem(this.depthAddress);
     asm.raw(0xc1, 0xe9, GATE_DEPTH_SCOPE_ID_SHIFT); // shr ecx, 24
     asm.raw(0x89, 0x48, GATE_JOURNAL.scope); // mov [eax + scope], ecx
+    asm.movEcxMem(this.data + GATE_DATA.contextOwner);
+    asm.raw(0x89, 0x48, GATE_JOURNAL.owner); // mov [eax + owner], ecx
+    asm.movEcxMem(this.data + GATE_DATA.contextAnchor);
+    asm.raw(0x89, 0x48, GATE_JOURNAL.anchor); // mov [eax + anchor], ecx
     asm.jmp(done);
     asm.label(overflow);
     asm.incMem(at(GATE_JOURNAL.overflow));
@@ -527,11 +610,15 @@ export class GuestGateBuilder {
     const journal = this.options.journal;
     const layout = this.journalLayout();
     if (!journal || !layout || layout.markCapacity < 1) throw new Error('mark gates need a journal mark area');
-    const valid = (value: number, limit: number) => Number.isInteger(value) && value >= 0 && value <= limit;
+    const valid = (value: number | undefined, limit: number): value is number =>
+      value !== undefined && Number.isInteger(value) && value >= 0 && value <= limit;
+    const scopes: readonly GateMarkScope[] =
+      spec.scopes ?? (spec.scope !== undefined ? [{ scope: spec.scope }] : []);
+    const seenScopes = new Set<number>();
     if (
       !valid(spec.id, 255) ||
-      !valid(spec.scope, 127) ||
-      spec.scope < 1 ||
+      !scopes.length ||
+      scopes.some((s) => !valid(s.scope, 127) || s.scope < 1 || seenScopes.has(s.scope) || !seenScopes.add(s.scope)) ||
       !spec.globals.length ||
       spec.globals.length > 255 ||
       ![spec.arg, spec.frameArg, spec.pointArg, spec.flagsArg].every((arg) => valid(arg, GATE_JOURNAL.maxArgs - 1))
@@ -540,11 +627,25 @@ export class GuestGateBuilder {
     const { asm } = this;
     const at = (offset: number) => journal.address + offset;
     const native = `gate:${index}:continue`,
+      matchGlobals = `gate:${index}:mark-globals`,
       common = `gate:${index}:mark`,
       reject = `gate:${index}:mark-reject`;
     asm.movEaxMem(this.depthAddress);
     asm.raw(0xc1, 0xe8, GATE_DEPTH_SCOPE_ID_SHIFT); // shr eax, 24
-    asm.raw(0x83, 0xf8, spec.scope).jne(native); // cmp eax, scope
+    scopes.forEach((entry, sIdx) => {
+      if (entry.switch) {
+        const nextScope = `gate:${index}:mark-scope:${sIdx}`;
+        const sw = this.switchWord(entry.switch);
+        asm.raw(0x83, 0xf8, entry.scope).jne(nextScope); // cmp eax, scope
+        asm.btMem(sw.address, sw.bit).jnc(native);
+        asm.jmp(matchGlobals);
+        asm.label(nextScope);
+      } else {
+        asm.raw(0x83, 0xf8, entry.scope).je(matchGlobals);
+      }
+    });
+    asm.jmp(native);
+    asm.label(matchGlobals);
     asm.movEaxEsp(4 + 4 * spec.arg);
     spec.globals.forEach((address, slot) => asm.cmpEaxMem(address).je(`gate:${index}:mark:${slot}`));
     asm.jmp(native);
@@ -557,22 +658,49 @@ export class GuestGateBuilder {
     asm.movEaxMem(at(GATE_JOURNAL.markPointer));
     asm.cmpEaxMem(at(GATE_JOURNAL.markLimit)).ja(reject);
     asm.raw(0xc1, 0xe3, 0x10); // shl ebx, 16
-    asm.raw(0x81, 0xcb).u32(spec.id | (spec.scope << 8)); // or ebx, id | scope << 8
+    if (spec.id) asm.raw(0x81, 0xcb).u32(spec.id); // or ebx, id
     asm.raw(0x89, 0x18); // mov [eax], ebx
     asm.raw(0x8b, 0x5c, 0x24, 8 + 4 * spec.pointArg); // mov ebx, [esp + point]
     asm.raw(0x81, 0xfb).u32(0x10000).jb(reject); // cmp ebx, 0x10000 (null / implausible: draw natively)
     asm.raw(0x51); // push ecx: arguments now start at [esp + 12]
+    asm.movEcxMem(this.depthAddress);
+    asm.raw(0xc1, 0xe9, GATE_DEPTH_SCOPE_ID_SHIFT); // shr ecx, 24 (enclosing scope id)
+    asm.raw(0xc1, 0xe1, 0x08); // shl ecx, 8
+    asm.raw(0x09, 0x08); // or [eax], ecx
     asm.raw(0x8b, 0x0b, 0x89, 0x48, 0x08); // mov ecx, [ebx]; mov [eax + 8], ecx
     asm.raw(0x8b, 0x4b, 0x04, 0x89, 0x48, 0x0c); // mov ecx, [ebx + 4]; mov [eax + 12], ecx
     asm.raw(0x8b, 0x4c, 0x24, 12 + 4 * spec.frameArg, 0x89, 0x48, 0x04); // mov ecx, [esp + frame]; mov [eax + 4], ecx
     asm.raw(0x8b, 0x4c, 0x24, 12 + 4 * spec.flagsArg, 0x89, 0x48, 0x10); // mov ecx, [esp + flags]; mov [eax + 16], ecx
-    asm.raw(0x89, 0x70, 0x14); // mov [eax + 20], esi
-    const noAnchor = `gate:${index}:mark-no-anchor`;
-    asm.raw(0x81, 0xff).u32(0x10000).jb(noAnchor); // cmp edi, 0x10000
-    asm.raw(0x8b, 0x0f, 0x89, 0x48, 0x18); // mov ecx, [edi]; mov [eax + 24], ecx
-    asm.raw(0x8b, 0x4f, 0x04, 0x89, 0x48, 0x1c); // mov ecx, [edi + 4]; mov [eax + 28], ecx
-    asm.raw(0x81, 0x08).u32(1 << 24); // or dword [eax], anchor bit
-    asm.label(noAnchor);
+    const regScopes = scopes.filter((s) => s.source !== 'context');
+    const ctxScopes = scopes.filter((s) => s.source === 'context');
+    const anchorDone = `gate:${index}:mark-anchor-done`;
+    const useContext = `gate:${index}:mark-ctx`;
+    if (regScopes.length && ctxScopes.length) {
+      asm.movEcxMem(this.depthAddress);
+      asm.raw(0xc1, 0xe9, GATE_DEPTH_SCOPE_ID_SHIFT); // shr ecx, 24
+      for (const s of ctxScopes) asm.raw(0x83, 0xf9, s.scope).je(useContext); // cmp ecx, scope; je useContext
+    }
+    if (regScopes.length) {
+      asm.raw(0x89, 0x70, 0x14); // mov [eax + 20], esi
+      asm.raw(0x81, 0xff).u32(0x10000).jb(anchorDone); // cmp edi, 0x10000; jb anchorDone
+      asm.raw(0x8b, 0x0f, 0x89, 0x48, 0x18); // mov ecx, [edi]; mov [eax + 24], ecx
+      asm.raw(0x8b, 0x4f, 0x04, 0x89, 0x48, 0x1c); // mov ecx, [edi + 4]; mov [eax + 28], ecx
+      asm.raw(0x81, 0x08).u32(1 << 24); // or dword [eax], anchor bit
+      if (ctxScopes.length) asm.jmp(anchorDone);
+    }
+    if (ctxScopes.length) {
+      if (regScopes.length) asm.label(useContext);
+      asm.movEcxMem(this.data + GATE_DATA.contextOwner);
+      asm.raw(0x89, 0x48, 0x14); // mov [eax + 20], ecx
+      asm.movEcxMem(this.data + GATE_DATA.contextAnchor);
+      asm.raw(0x81, 0xf9).u32(GATE_NO_ANCHOR).je(anchorDone); // cmp ecx, GATE_NO_ANCHOR; je anchorDone
+      asm.raw(0x0f, 0xbf, 0xd9); // movsx ebx, cx
+      asm.raw(0x89, 0x58, 0x18); // mov [eax + 24], ebx
+      asm.raw(0xc1, 0xf9, 0x10); // sar ecx, 16
+      asm.raw(0x89, 0x48, 0x1c); // mov [eax + 28], ecx
+      asm.raw(0x81, 0x08).u32(1 << 24); // or dword [eax], anchor bit
+    }
+    asm.label(anchorDone);
     asm.raw(0x59); // pop ecx
     asm.raw(0x83, 0xc0, GATE_JOURNAL.markSize); // add eax, markSize
     asm.movMemEax(at(GATE_JOURNAL.markPointer));
@@ -622,6 +750,8 @@ export class GuestGateBuilder {
     const cont = `gate:${index}:continue`;
     const on = `gate:${index}:on`;
     const { action } = spec;
+    const elseUnscope = action.kind === 'scope' && !!action.elseUnscope;
+    const offTarget = elseUnscope ? `gate:${index}:off-unscope` : cont;
     if (action.kind === 'blit') {
       if (action.record) asm.cmpMemImm8(this.depthAddress, 0).je(cont);
       else asm.testMemImm(this.depthAddress, GATE_DEPTH_SUPPRESS_MASK).je(cont);
@@ -631,11 +761,11 @@ export class GuestGateBuilder {
       const other = this.switchWord(spec.alternate.switch);
       const alternate = `gate:${index}:alternate`;
       asm.cmpByteEcx(spec.alternate.thisByteOffset, 0).jne(alternate);
-      asm.btMem(own.address, own.bit).jnc(cont).jmp(on);
+      asm.btMem(own.address, own.bit).jnc(offTarget).jmp(on);
       asm.label(alternate);
-      asm.btMem(other.address, other.bit).jnc(cont);
+      asm.btMem(other.address, other.bit).jnc(offTarget);
     } else {
-      asm.btMem(own.address, own.bit).jnc(cont);
+      asm.btMem(own.address, own.bit).jnc(offTarget);
     }
     asm.label(on);
     this.emitOwnerThreadCheck(cont);
@@ -644,15 +774,34 @@ export class GuestGateBuilder {
       asm.testMemImm(this.depthAddress, GATE_DEPTH_SUPPRESS_MASK).jne(plain);
       const recording = this.switchWord('overlay:record');
       asm.btMem(recording.address, recording.bit).jnc(cont);
+      if (action.record.scopeSwitches?.length) {
+        asm.movEaxMem(this.depthAddress);
+        asm.raw(0xc1, 0xe8, GATE_DEPTH_SCOPE_ID_SHIFT); // shr eax, 24
+        action.record.scopeSwitches.forEach((entry, sIdx) => {
+          const nextSwitch = `gate:${index}:scope-sw:${sIdx}`;
+          const sw = this.switchWord(entry.switch);
+          asm.raw(0x83, 0xf8, entry.scope).jne(nextSwitch);
+          asm.btMem(sw.address, sw.bit).jnc(cont);
+          asm.label(nextSwitch);
+        });
+      }
       const filter = action.record.shapeFilter;
       const marks = action.record.marks;
       if (marks && !filter) throw new Error('mark gates need a shape filter');
       const rejected = marks ? `gate:${index}:marks` : cont;
-      if (filter)
+      if (filter) {
+        const accepted = `gate:${index}:record`;
+        if (filter.orScopes?.length) {
+          asm.movEaxMem(this.depthAddress);
+          asm.raw(0xc1, 0xe8, GATE_DEPTH_SCOPE_ID_SHIFT); // shr eax, 24
+          for (const sc of filter.orScopes) asm.raw(0x83, 0xf8, sc).je(accepted);
+        }
         asm
           .movEaxEsp(4 + 4 * filter.arg)
           .cmpEaxMem(filter.address)
           .jne(rejected);
+        asm.label(accepted);
+      }
       asm.incMem(counter);
       this.emitRecord(index, action.record);
       asm.movEaxImm(action.returnValue ?? 0).ret(action.returnBytes);
@@ -666,19 +815,31 @@ export class GuestGateBuilder {
     if (action.kind === 'skip' || action.kind === 'blit') {
       asm.movEaxImm(action.returnValue ?? 0).ret(action.returnBytes);
     } else {
+      const emitPushFrame = (fullLabel: string) => {
+        const stack = this.data + GATE_DATA.returnStackPointer;
+        asm.raw(0x50, 0x51); // push eax; push ecx ([esp] = incoming ecx, [esp+8] = retAddr, [esp+12..] = args)
+        asm.movEaxMem(stack);
+        asm.raw(0x3d).u32(this.data + GATE_DATA.size - 16); // cmp eax, end of the return stack (last 16-byte slot unused)
+        asm.jae(fullLabel); // overflow: run the original unwrapped rather than corrupt the stack
+        asm.raw(0x8b, 0x4c, 0x24, 0x08); // mov ecx, [esp+8]  (caller's return address)
+        asm.raw(0x89, 0x08); // mov [eax], ecx
+        asm.movEcxMem(this.depthAddress);
+        asm.raw(0x89, 0x48, 0x04); // mov [eax+4], ecx
+        asm.movEcxMem(this.data + GATE_DATA.contextOwner);
+        asm.raw(0x89, 0x48, 0x08); // mov [eax+8], ecx
+        asm.movEcxMem(this.data + GATE_DATA.contextAnchor);
+        asm.raw(0x89, 0x48, 0x0c); // mov [eax+12], ecx
+        asm.raw(0x83, 0xc0, 0x10); // add eax, 16
+        asm.movMemEax(stack);
+        asm.raw(0xc7, 0x44, 0x24, 0x08).abs32(this.post); // mov dword [esp+8], post
+      };
+      const emitClearScope = () => {
+        asm.raw(0x81, 0x25).u32(this.depthAddress).u32(GATE_DEPTH_SUPPRESS_MASK); // and dword [depth], suppress count
+        asm.movMemImm(this.data + GATE_DATA.contextOwner, 0);
+        asm.movMemImm(this.data + GATE_DATA.contextAnchor, GATE_NO_ANCHOR);
+      };
       const full = `gate:${index}:full`;
-      const stack = this.data + GATE_DATA.returnStackPointer;
-      asm.raw(0x50, 0x51); // push eax; push ecx
-      asm.movEaxMem(stack);
-      asm.raw(0x3d).u32(this.data + GATE_DATA.size - 8); // cmp eax, end of the return stack (last slot unused)
-      asm.jae(full); // overflow: run the original unwrapped rather than corrupt the stack
-      asm.raw(0x8b, 0x4c, 0x24, 0x08); // mov ecx, [esp+8]  (caller's return address)
-      asm.raw(0x89, 0x08); // mov [eax], ecx
-      asm.movEcxMem(this.depthAddress);
-      asm.raw(0x89, 0x48, 0x04); // mov [eax+4], ecx
-      asm.raw(0x83, 0xc0, 0x08); // add eax, 8
-      asm.movMemEax(stack);
-      asm.raw(0xc7, 0x44, 0x24, 0x08).abs32(this.post); // mov dword [esp+8], post
+      emitPushFrame(full);
       if (action.kind === 'suppress') asm.incMem(this.depthAddress);
       else if (action.kind === 'scope') {
         asm.raw(0x81, 0x05).u32(this.depthAddress).u32(GATE_DEPTH_SCOPE); // add dword [depth], one scope
@@ -690,11 +851,49 @@ export class GuestGateBuilder {
             .u32(this.depthAddress)
             .u32((action.id << GATE_DEPTH_SCOPE_ID_SHIFT) >>> 0); // or id
         }
+        if (action.context) {
+          asm.raw(0x8b, 0x0c, 0x24); // mov ecx, [esp] (incoming `this`)
+          asm.movMemEcx(this.data + GATE_DATA.contextOwner);
+          if (action.context.anchorArg !== undefined) {
+            const argIdx = action.context.anchorArg;
+            if (!Number.isInteger(argIdx) || argIdx < 0 || argIdx > 16) throw new Error('bad scope anchorArg');
+            const saveAnchor = `gate:${index}:save-anchor`;
+            asm.movEaxEsp(12 + 4 * argIdx); // mov eax, [esp + 12 + 4 * anchorArg]
+            asm.raw(0xb9).u32(GATE_NO_ANCHOR); // mov ecx, GATE_NO_ANCHOR
+            asm.raw(0x3d).u32(0x10000).jb(saveAnchor); // cmp eax, 0x10000; jb saveAnchor
+            asm.raw(0x8b, 0x48, 0x04); // mov ecx, [eax + 4]
+            asm.raw(0xc1, 0xe1, 0x10); // shl ecx, 16
+            asm.raw(0x0f, 0xb7, 0x00); // movzx eax, word [eax]
+            asm.raw(0x09, 0xc1); // or ecx, eax
+            asm.label(saveAnchor);
+            asm.movMemEcx(this.data + GATE_DATA.contextAnchor);
+          } else {
+            asm.movMemImm(this.data + GATE_DATA.contextAnchor, GATE_NO_ANCHOR);
+          }
+        } else if (action.id !== undefined) {
+          asm.movMemImm(this.data + GATE_DATA.contextOwner, 0);
+          asm.movMemImm(this.data + GATE_DATA.contextAnchor, GATE_NO_ANCHOR);
+        }
       } else if (action.kind === 'unscope') {
-        asm.raw(0x81, 0x25).u32(this.depthAddress).u32(GATE_DEPTH_SUPPRESS_MASK); // and dword [depth], suppress count
-      } else asm.movMemImm(this.depthAddress, 0);
+        emitClearScope();
+      } else {
+        asm.movMemImm(this.depthAddress, 0);
+        asm.movMemImm(this.data + GATE_DATA.contextOwner, 0);
+        asm.movMemImm(this.data + GATE_DATA.contextAnchor, GATE_NO_ANCHOR);
+      }
       asm.label(full);
       asm.raw(0x59, 0x58); // pop ecx; pop eax
+      if (elseUnscope) {
+        const fullOff = `gate:${index}:full-off`;
+        asm.jmp(cont);
+        asm.label(offTarget);
+        this.emitOwnerThreadCheck(cont);
+        asm.testMemImm(this.depthAddress, ~GATE_DEPTH_SUPPRESS_MASK >>> 0).je(cont);
+        emitPushFrame(fullOff);
+        emitClearScope();
+        asm.label(fullOff);
+        asm.raw(0x59, 0x58); // pop ecx; pop eax
+      }
     }
     asm.label(cont);
     this.emitContinuation(spec);
@@ -715,6 +914,7 @@ export class GuestGateBuilder {
     const view = new DataView(page.buffer);
     view.setUint32(GATE_DATA.magic, GATE_MAGIC, true);
     view.setUint32(GATE_DATA.returnStackPointer, this.data + GATE_DATA.returnStack, true);
+    view.setUint32(GATE_DATA.contextAnchor, GATE_NO_ANCHOR, true);
     this.memory.write_memory(page, this.data);
     this.memory.write_memory(code, this.code);
     const journal = this.options.journal;
@@ -765,10 +965,14 @@ export class GuestGateBuilder {
     asm.label(this.post);
     asm.raw(0x50, 0x50, 0x51); // push eax (slot); push eax; push ecx
     asm.movEaxMem(stack);
-    asm.raw(0x83, 0xe8, 0x08); // sub eax, 8
+    asm.raw(0x83, 0xe8, 0x10); // sub eax, 16
     asm.movMemEax(stack);
     asm.raw(0x8b, 0x48, 0x04); // mov ecx, [eax+4]
     asm.movMemEcx(this.depthAddress);
+    asm.raw(0x8b, 0x48, 0x08); // mov ecx, [eax+8]
+    asm.movMemEcx(this.data + GATE_DATA.contextOwner);
+    asm.raw(0x8b, 0x48, 0x0c); // mov ecx, [eax+12]
+    asm.movMemEcx(this.data + GATE_DATA.contextAnchor);
     asm.raw(0x8b, 0x08); // mov ecx, [eax]
     asm.raw(0x89, 0x4c, 0x24, 0x08); // mov [esp+8], ecx
     asm.raw(0x59, 0x58); // pop ecx; pop eax

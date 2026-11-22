@@ -76,12 +76,24 @@ export interface GameCommandOverlay {
   strokes: GameCommandStroke[];
   /**
    * Small shape draws of battlefield marks in the game's draw order (health-bar frames, health ticks, building health
-   * pips), present when the game journals them. `fallback` counts the marks of that frame the game drew itself
-   * because its journal was full: those are on the native picture, not in this list.
+   * pips, rank chevrons, passenger/ammo pips, waypoint badges), present when the game journals them. `fallback` counts
+   * the marks of that frame the game drew itself because its journal was full: those are on the native picture, not in
+   * this list.
    */
   marks?: GameCommandMark[];
   marksFallback?: number;
+  /**
+   * Localized bitmap-font strings (control-group digits, primary-factory labels) decoded from the engine's own active
+   * `BitFont` glyph table at the exact positions, colours and clip rectangles passed to `BitFont::BlitString`.
+   */
+  texts?: GameCommandText[];
+  /**
+   * Translucent building placement preview slices issued by `BuildingClass::DrawPlacement` while placing a structure.
+   */
+  buildingGhost?: GameCommandBuildingGhost[];
 }
+
+export type GameCommandMarkGroup = 'health-bar' | 'unit-pips' | 'veterancy' | 'waypoint';
 
 /**
  * One shape draw of a battlefield mark: which of the game's mark shapes (`shape`, the game's own order), the source
@@ -97,14 +109,65 @@ export interface GameCommandMark {
   flags: number;
   owner: number;
   anchor?: { x: number; y: number };
+  group?: GameCommandMarkGroup;
+}
+
+export interface GameCommandGlyph {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  /** 1-bit row masks from top to bottom: bit `col` (`(row >>> col) & 1`) is set when pixel `(x + col, y + row)` is opaque. */
+  rows: number[];
+}
+
+export interface GameCommandText {
+  source: GameCommandStrokeSource;
+  text: string;
+  /** Packed RGB565 foreground colour passed to the font. */
+  colour: number;
+  clip?: GameCommandRect;
+  owner?: number;
+  anchor?: { x: number; y: number };
+  glyphs: GameCommandGlyph[];
+}
+
+export interface GameCommandBuildingGhost {
+  /** Rules section ID of the pending building type (for example `"GAPOWR"`). */
+  type: string;
+  /** `GameRenderHouse.index` of the building's owner, or -1 when unknown. */
+  house: number;
+  /** Colour scheme index of the owner house. */
+  colorIndex: number;
+  frame: number;
+  x: number;
+  y: number;
+  flags: number;
+  clip: GameCommandRect;
 }
 
 /** Which element of the game issued a stroke; `rear` strokes are drawn by the game before the world objects. */
 export type GameCommandStrokeSource =
-  'drag-band' | 'placement' | 'action-line' | 'rally-line' | 'waypoint-line' | 'selection-box' | 'other';
+  | 'drag-band'
+  | 'placement'
+  | 'action-line'
+  | 'rally-line'
+  | 'waypoint-line'
+  | 'selection-box'
+  | 'control-group'
+  | 'primary-label'
+  | 'mind-control-line'
+  | 'other';
 
-export type GameCommandStroke = { source: GameCommandStrokeSource; rear: boolean; colour: number } & (
-  | { kind: 'fill'; rect: GameCommandRect }
+export type GameCommandStroke = {
+  source: GameCommandStrokeSource;
+  rear: boolean;
+  colour: number;
+  owner?: number;
+  anchor?: { x: number; y: number };
+} & (
+  | { kind: 'fill'; rect: GameCommandRect; clip?: GameCommandRect }
+  | { kind: 'rect'; rect: GameCommandRect; clip?: GameCommandRect }
   | {
       kind: 'line';
       from: { x: number; y: number };

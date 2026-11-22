@@ -21,6 +21,7 @@ import { readYrNativePointer, setYrNativePointerDrawing } from './nativeCursor';
 import { readYrNativeMenuTexts } from './menuText';
 import { readYrNativeRenderPreparation } from './renderPreparation';
 import { YR_BATTLEFIELD_OVERLAY, YR_BATTLEFIELD_OVERLAY_SIGNATURES } from './battlefieldOverlayReader';
+import { YR_BITFONT_GLOBAL, YR_BITFONT_VTABLE } from './commandOverlayReader';
 
 const PAGE_BYTES = 4096;
 const MAX_CELL_SLOTS = 512 * 512;
@@ -141,6 +142,8 @@ export const YR_NATIVE_FOLLOW_RULES: readonly NativeHostFollowRule[] = Object.fr
   pointer(G.scenario, 0x3600),
   pointer(G.tactical, 0xe14), // Mind-control source projection reads the inverse matrix at +0xDE4.
   pointer(0x8871e0, 0x1900), // RulesClass/Settings instance, used by tint/detail and speed policies.
+  pointer(0x88098c, 0x720), // DisplayClass::PendingObject (BuildingClass*) while placing a structure.
+  pointer(0x880990, 0x1800), // DisplayClass::PendingObjectType (BuildingTypeClass*) while placing a structure.
   // Discovery subscribes the actual capacity's entire pointer table after a strict coherent read.
   pointer(G.map + YR_SHROUD_OFFSETS.cellItems, 4),
   // A large map needs its complete cell image. Unused global techno types must not consume the same capture
@@ -342,6 +345,69 @@ export function createYrNativeHouseTailDiscovery(
   };
 }
 
+/**
+ * Discover the heap pages of the game's active BitFont instance (`[0x89C4D0]` = GAME.FNT, vtable `0x7E3A78`) so
+ * `commandOverlayReader` can decode `BitFont::BlitString` glyphs (control-group digits and localized `主要` / `Primary`
+ * labels) from the game's own 1-bit glyph bitmaps without any host font substitution. Strict accessor page misses
+ * intentionally escape so the native host subscribes `font`, `FontSet`, the 128 KiB Unicode index table and the glyph
+ * bitmap array once per font change.
+ */
+export function createYrNativeBitFontDiscovery(accessor: () => GuestMemoryAccessor): () => readonly NativeHostRange[] {
+  let key = '';
+  let ranges: readonly NativeHostRange[] = [];
+  return () => {
+    const memory = accessor();
+    const fontPtr = memory.u32(YR_BITFONT_GLOBAL);
+    if (!fontPtr) {
+      key = '';
+      ranges = [];
+      return ranges;
+    }
+    if (fontPtr < L.minPointer || fontPtr % 4 || fontPtr + 0x44 > memory.size) return [];
+    if (memory.u32(fontPtr) !== YR_BITFONT_VTABLE) return [];
+    const setPtr = memory.u32(fontPtr + 0x04);
+    if (setPtr < L.minPointer || setPtr % 4 || setPtr + 0x24 > memory.size) return [];
+    const rowPitch = memory.i32(fontPtr + 0x18);
+    const height = memory.i32(setPtr + 0x08);
+    const glyphCount = memory.i32(setPtr + 0x10);
+    const stride = memory.i32(setPtr + 0x14);
+    const indexTable = memory.u32(setPtr + 0x18);
+    const dataBase = memory.u32(setPtr + 0x1c);
+    const fallbackRec = memory.u32(fontPtr + 0x08);
+    if (
+      rowPitch < 1 ||
+      rowPitch > 4 ||
+      height < 1 ||
+      height > 32 ||
+      glyphCount < 1 ||
+      glyphCount > 65536 ||
+      stride < 1 + rowPitch * height ||
+      stride > 256 ||
+      indexTable < L.minPointer ||
+      indexTable + 0x20000 > memory.size ||
+      dataBase < L.minPointer ||
+      dataBase + glyphCount * stride > memory.size
+    )
+      return [];
+    const nextKey = `${fontPtr}:${setPtr}:${indexTable}:${dataBase}:${glyphCount}:${stride}:${fallbackRec}`;
+    if (key === nextKey) return ranges;
+    const pages = new Set<number>();
+    const add = (address: number, length: number) => {
+      if (address < L.minPointer || address + length > memory.size) return;
+      for (let page = Math.floor(address / PAGE_BYTES) * PAGE_BYTES; page < address + length; page += PAGE_BYTES)
+        pages.add(page);
+    };
+    add(fontPtr, 0x44);
+    add(setPtr, 0x24);
+    add(indexTable, 0x20000);
+    add(dataBase, glyphCount * stride);
+    if (fallbackRec >= L.minPointer) add(fallbackRec, 1 + rowPitch * height);
+    ranges = pageRanges(pages);
+    key = nextKey;
+    return ranges;
+  };
+}
+
 /** YR's mode-1 Static painter waits for the dialog's one-shot entrance
  * transition to enable its text animation. Hidden nested dialog painting can
  * finish that first-paint stage without entering the transition; later paints
@@ -372,7 +438,8 @@ export function createYrNativeHostPolicy(
 ): NativeGamePolicy {
   if (hash !== YR_STARTUP_PAGE_HASH) throw new Error('Native YR policy requires the pinned executable identity');
   const cells = createYrNativeCellDiscovery(accessor),
-    houses = createYrNativeHouseTailDiscovery(accessor);
+    houses = createYrNativeHouseTailDiscovery(accessor),
+    bitFont = createYrNativeBitFontDiscovery(accessor);
   /** The draw-argument journal block of the installed passthrough, mirrored once it exists. */
   let journalRange: { address: number; size: number } | null = null;
   return {
@@ -390,6 +457,7 @@ export function createYrNativeHostPolicy(
     additionalRanges: () => [
       ...cells(),
       ...houses(),
+      ...bitFont(),
       ...(journalRange ? [{ address: journalRange.address, length: journalRange.size }] : []),
     ],
     createRenderReader: () =>

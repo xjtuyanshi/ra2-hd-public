@@ -114,6 +114,8 @@ import { SpritePool } from './spritePool';
 import { isLivingTree } from '../ra2/livingTrees';
 import { ShroudLayer, type ShroudCells } from './shroud';
 import { VoxelUnits, type VoxelUnit, type VoxelUnitsOptions } from './voxelUnits';
+import { scale2x } from '../ui/markView';
+import type { BuildingGhostSprite } from '../ui/commandOverlayView';
 
 export type { LiveOverlayCells } from './overlays';
 export type { LiveSmudgeCells } from './smudges';
@@ -948,6 +950,11 @@ export class LiveView {
   private readonly spritePool = new SpritePool();
   private readonly painterObjects: PainterObject[] = [];
   private painterDirty = false;
+  private readonly ghostCrops = new Map<string, Uint8Array | 'loading' | 'failed'>();
+  private readonly ghostSprites = new Map<string, BuildingGhostSprite | null>();
+  private ghostDisposed = false;
+  /** Incremented when an asynchronously decoded building-ghost sprite crop settles. */
+  ghostRevision = 0;
   private readonly cellPool = new SpritePool();
   private readonly cellInstances: CellSprite[] = [];
   private readonly effectInstances: EffectInstance[] = [];
@@ -2471,6 +2478,9 @@ export class LiveView {
     this.visuals.clear();
     this.appearances.clear();
     this.buildingVisualHistory?.clear();
+    this.ghostDisposed = true;
+    this.ghostCrops?.clear();
+    this.ghostSprites?.clear();
   }
 
   /** What the view could not draw (a healthy match reports no placeholders and no effects without art). */
@@ -2568,6 +2578,127 @@ export class LiveView {
     const diff = (camera.x + px) / 30;
     const sum = (camera.y + py) / 15;
     return this.shroud.visibilityAt((sum + diff) / 2, (sum - diff) / 2);
+  }
+
+  /**
+   * Non-blocking crisp 4x sprite of a building's placement ghost (`BuildingClass::DrawPlacement` 0x43D030), built from
+   * the type library's indexed SHP frame and the owner house's colour scheme. Returns null while the page crop decodes
+   * on first request (incrementing `ghostRevision` when ready) or when the type has no sprite art.
+   */
+  buildingGhostSprite(typeId: string, frame: number, colorIndex: number): BuildingGhostSprite | null {
+    if (this.ghostDisposed) return null;
+    const spriteKey = `${typeId}:${frame}:${colorIndex}`;
+    const cached = this.ghostSprites.get(spriteKey);
+    if (cached !== undefined) return cached;
+
+    const libType = this.library?.type(typeId);
+    const libSprite = libType?.sprite ? this.library?.library.sprites[libType.sprite] : undefined;
+    const mapSprite = !libSprite ? this.cache.manifest.sprites[`building:${typeId}`] ?? this.cache.manifest.sprites[typeId] : undefined;
+    const sprite = libSprite ?? mapSprite;
+    const frameArt = sprite?.frames[frame];
+    if (!sprite || !frameArt) return null;
+    const [rx, ry, rw, rh] = frameArt.rect;
+    if (rw <= 0 || rh <= 0) return null;
+
+    let url: string | null = null;
+    let paletteKey = sprite.palette;
+    if (libSprite && this.library) {
+      const ref = this.library.library.spriteAtlases[frameArt.page ?? 0];
+      if (!ref) return null;
+      url = `${this.library.base}/${ref.file}`;
+      paletteKey = LIBRARY_PALETTE_PREFIX + sprite.palette;
+    } else if (mapSprite) {
+      url = `${this.cache.base}/${this.cache.manifest.spriteAtlas.file}`;
+    }
+    if (!url) return null;
+
+    const cropKey = `${url}:${rx},${ry},${rw},${rh}`;
+    const crop = this.ghostCrops.get(cropKey);
+    if (crop === undefined) {
+      this.ghostCrops.set(cropKey, 'loading');
+      void (async () => {
+        try {
+          const response = await fetch(url);
+          if (!response.ok) throw new Error(`${url}: ${response.status}`);
+          const bitmap = await createImageBitmap(await response.blob(), {
+            colorSpaceConversion: 'none',
+            premultiplyAlpha: 'none',
+          });
+          try {
+            const off = new OffscreenCanvas(rw, rh);
+            const ctx = off.getContext('2d', { willReadFrequently: true });
+            if (!ctx) throw new Error('no 2d context');
+            ctx.drawImage(bitmap as unknown as CanvasImageSource, rx, ry, rw, rh, 0, 0, rw, rh);
+            const rgba = ctx.getImageData(0, 0, rw, rh).data;
+            const indices = new Uint8Array(rw * rh);
+            for (let i = 0; i < indices.length; i++) indices[i] = rgba[i * 4]!;
+            off.width = off.height = 1;
+            if (!this.ghostDisposed) {
+              this.ghostCrops.set(cropKey, indices);
+              this.ghostRevision++;
+            }
+          } finally {
+            bitmap.close();
+          }
+        } catch {
+          if (!this.ghostDisposed) this.ghostCrops.set(cropKey, 'failed');
+        }
+      })();
+      return null;
+    }
+    if (typeof crop === 'string') return null;
+
+    const rgb = this.cache.paletteRgb.get(paletteKey);
+    if (!rgb) return null;
+    const useRemap = sprite.remap !== false && buildingBodyUsesHouseConverter(sprite.remap) && colorIndex >= 0;
+    const ramp = useRemap
+      ? (this.options.houseRemap?.(colorIndex) ?? this.library?.remap(colorIndex) ?? defaultRemap(colorIndex))
+      : null;
+
+    let pixels = new Uint32Array(rw * rh);
+    for (let i = 0; i < crop.length; i++) {
+      const idx = crop[i]!;
+      if (idx === 0) continue;
+      let r: number, g: number, b: number;
+      if (ramp && idx >= 16 && idx < 32) {
+        [r, g, b] = ramp[idx - 16]!;
+      } else {
+        r = rgb[idx * 3]!;
+        g = rgb[idx * 3 + 1]!;
+        b = rgb[idx * 3 + 2]!;
+      }
+      pixels[i] = ((255 << 24) | (b << 16) | (g << 8) | r) >>> 0;
+    }
+    let w = rw,
+      h = rh;
+    for (let step = 0; step < 2; step++) {
+      pixels = scale2x(pixels, w, h);
+      w *= 2;
+      h *= 2;
+    }
+    const canvas =
+      typeof OffscreenCanvas !== 'undefined'
+        ? new OffscreenCanvas(w, h)
+        : typeof document !== 'undefined'
+          ? Object.assign(document.createElement('canvas'), { width: w, height: h })
+          : null;
+    const ctx = canvas?.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
+    if (!canvas || !ctx) return null;
+    const image = ctx.createImageData(w, h);
+    new Uint32Array(image.data.buffer, image.data.byteOffset, w * h).set(pixels);
+    ctx.putImageData(image, 0, 0);
+    const built: BuildingGhostSprite = {
+      canvas,
+      offsetX: frameArt.offset[0],
+      offsetY: frameArt.offset[1],
+      canvasWidth: sprite.canvas?.[0] ?? rw,
+      canvasHeight: sprite.canvas?.[1] ?? rh,
+      width: rw,
+      height: rh,
+    };
+    if (this.ghostSprites.size >= 64) this.ghostSprites.clear();
+    this.ghostSprites.set(spriteKey, built);
+    return built;
   }
 
   private applyCamera(from: LiveSnapshot['view'], to: LiveSnapshot['view'], alpha: number): void {

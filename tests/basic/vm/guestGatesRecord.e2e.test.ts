@@ -3,6 +3,7 @@ import {
   GATE_DATA,
   GATE_JOURNAL,
   GATE_JOURNAL_MAGIC,
+  GATE_NO_ANCHOR,
   GuestGateBuilder,
   writeGateSwitches,
   type GateRecordSpec,
@@ -232,5 +233,96 @@ describe('参数日志闸门（真实 v86）', () => {
       10, 20, 30, 40,
     ]);
     expect(first[GATE_JOURNAL.scope / 4]).toBe(0);
+    expect(first[GATE_JOURNAL.anchor / 4]).toBe(GATE_NO_ANCHOR);
+  });
+  it('支持 UTF-16 字符串复制、指针块字节偏移、thiscall 上下文与锚点打包及 scopeSwitches 开关', async () => {
+    const runContextCase = async (switches: string[]) => {
+      let blits = 0;
+      let recBytes: Uint8Array<ArrayBufferLike> = new Uint8Array(GATE_JOURNAL.recordSize);
+      let depth = 0;
+      let anchorWord = 0;
+      await withGuestMachine(async (machine) => {
+        const { passSite } = program(machine);
+        const WSTR = VARS + 0x180;
+        const FONT = VARS + 0x200;
+        const ANCHOR_PT = VARS + 0x260;
+        // Write UTF-16LE "主要" (0x4E3B, 0x8981, 0) at WSTR
+        machine.memory.write_memory(new Uint8Array([0x3b, 0x4e, 0x81, 0x89, 0x00, 0x00]), WSTR);
+        machine.write(FONT + 0x24, 0xf800);
+        machine.write(FONT + 0x28, 12);
+        machine.write(ANCHOR_PT, -15);
+        machine.write(ANCHOR_PT + 4, 240);
+        const pass: number[] = [
+          0x6a,
+          0x00,
+          0x68,
+          ...le32(0xdead),
+          0x68,
+          ...le32(WSTR),
+          0x68,
+          ...le32(FONT),
+        ];
+        pass.push(...call(PASS + pass.length, PRIM), 0xc2, 0x04, 0x00);
+        machine.code(PASS, pass);
+        const main: number[] = [0xb9, ...le32(0x7777_8888), 0x68, ...le32(ANCHOR_PT)];
+        const customPassSite = PROGRAM + main.length;
+        main.push(...call(customPassSite, PASS), ...finish);
+        machine.code(PROGRAM, main);
+        void passSite;
+
+        const builder = new GuestGateBuilder(machine.memory, GATE_PAGE, GATE_CODE, GATE_CODE + 0x1000, {
+          thread: MAIN_THREAD,
+          journal: { address: JOURNAL, size: 0x1000 },
+        });
+        builder.addGate({
+          name: 'wrap',
+          site: { kind: 'call', address: customPassSite, target: PASS },
+          action: { kind: 'scope', id: 14, context: { owner: 'ecx', anchorArg: 0 } },
+        });
+        builder.addGate({
+          name: 'prim',
+          site: { kind: 'entry', address: PRIM, prologue: [0x83, 0xec, 0x10, 0x53, 0x55] },
+          action: {
+            kind: 'blit',
+            returnBytes: 0x10,
+            returnValue: 1,
+            record: {
+              id: 12,
+              args: 4,
+              wideString: { arg: 1, maxChars: 8, offset: 28 },
+              deref: [{ arg: 0, offset: 0x24, dwords: 2, slot: 0 }],
+              scopeSwitches: [{ scope: 14, switch: 'allow:14' }],
+            },
+          },
+        });
+        const installed = builder.install();
+        if (!installed.ok) throw new Error(installed.reason);
+        writeGateSwitches(machine.memory, installed.gates, switches);
+        await machine.run();
+        blits = machine.read(V.blits);
+        recBytes = machine.memory.read_memory(JOURNAL + GATE_JOURNAL.records, GATE_JOURNAL.recordSize);
+        depth = machine.read(GATE_PAGE + GATE_DATA.depth);
+        anchorWord = machine.read(GATE_PAGE + GATE_DATA.contextAnchor);
+      });
+      return { blits, rec: new DataView(recBytes.buffer, recBytes.byteOffset, recBytes.byteLength), depth, anchorWord };
+    };
+
+    const off = await runContextCase(['wrap', 'prim', 'overlay:record']);
+    expect(off.blits).toBe(1);
+
+    const on = await runContextCase(['wrap', 'prim', 'overlay:record', 'allow:14']);
+    expect(on.blits).toBe(0);
+    expect(on.rec.getUint16(28, true)).toBe(0x4e3b);
+    expect(on.rec.getUint16(30, true)).toBe(0x8981);
+    expect(on.rec.getUint16(32, true)).toBe(0);
+    expect(on.rec.getUint32(68, true)).toBe(0xf800);
+    expect(on.rec.getUint32(72, true)).toBe(12);
+    expect(on.rec.getUint32(GATE_JOURNAL.scope, true)).toBe(14);
+    expect(on.rec.getUint32(GATE_JOURNAL.owner, true)).toBe(0x7777_8888);
+    const packed = on.rec.getUint32(GATE_JOURNAL.anchor, true);
+    expect((packed << 16) >> 16).toBe(-15);
+    expect(packed >> 16).toBe(240);
+    expect(on.depth).toBe(0);
+    expect(on.anchorWord).toBe(GATE_NO_ANCHOR);
   });
 });

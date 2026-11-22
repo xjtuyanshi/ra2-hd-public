@@ -64,6 +64,14 @@ type Category =
   | 'waypointLines'
   | 'brackets'
   | 'healthBars'
+  | 'controlGroups'
+  | 'primaryLabel'
+  | 'veterancy'
+  | 'unitPips'
+  | 'mindControlLines'
+  | 'buildingGhost'
+  | 'planningLines'
+  | 'pipsScope'
   | 'always';
 
 /** Journal record kinds (`GateRecordSpec.id`), decoded by src/games/yr/commandOverlayReader.ts. */
@@ -75,8 +83,16 @@ export const YR_JOURNAL_KIND = {
   dashedLine: 5,
   line2: 6,
   depthLine: 7,
-  /** Compact mark (GateMarkSpec): a health-bar shape draw. */
+  /** Compact mark (GateMarkSpec): a battlefield shape draw. */
   mark: 8,
+  /** DSurface +0x10 FillRectEx(RectangleStruct* clip, RectangleStruct* rect, colour). */
+  fillRectEx: 9,
+  /** DSurface +0x48 dashed line 0x7BA8C0 (Point2D* a, Point2D* b, colour, bool pattern[16], offset). */
+  dashedLine0: 10,
+  /** DSurface +0x58 DrawRect 0x7BAD90 (RectangleStruct* rect, colour). */
+  rect: 11,
+  /** BitFont::BlitString 0x434B90 (BitFont* font, DSurface* surface, wchar_t* text, x, y, w, h). */
+  text: 12,
 } as const;
 /** Journal scope ids (`GateAction` scope `id`): which caller issued a recorded primitive. 0 is a scope without id. */
 export const YR_JOURNAL_SCOPE = {
@@ -91,18 +107,34 @@ export const YR_JOURNAL_SCOPE = {
   waypointAfter: 9,
   bracketRear: 10,
   healthBar: 11,
+  unitPips: 12,
+  veterancy: 13,
+  primaryLabel: 14,
+  mindControlLine: 15,
+  planningBefore: 16,
+  planningNodes: 17,
+  planningHover: 18,
+  buildingGhost: 19,
 } as const;
 /** PLACE.SHP pointer global: CellClass 0x47EC90 and 0x6D5030 pass [0x8A03FC] to CC_Draw_Shape (0x47EF52, 0x47EF9D). */
 export const YR_PLACE_SHAPE_GLOBAL = 0x008a_03fc;
 /**
- * Shape pointer globals of the health marks: TechnoClass::DrawHealthBar 0x6F64A0 passes [0xAC147C] (PIPS.SHP, loaded at
- * 0x5F770A) for health ticks and building pips and [0xAC1478] (PIPBRD.SHP) for the bar frame of mobile objects. The
- * order is the mark record's `slot` (YR_MARK_SHAPES in commandOverlayReader.ts).
+ * Shape pointer globals of the battlefield marks:
+ * - [0xAC147C] PIPS.SHP (loaded at 0x5F770A): health ticks, building pips, ammo pips and veterancy chevrons
+ * - [0xAC1478] PIPBRD.SHP (loaded at 0x5F76BC): mobile health-bar border
+ * - [0xAC1480] PIPS2.SHP (loaded at 0x5F7758): passenger, garrison and special pips
+ * - [0xABF294] MOUSE.SHA (used at 0x63D78E): Hold-Z waypoint midpoint action badges
+ * - [0xB0E644] MOUSE.SHA (loaded at 0x6DAE0C): Tactical::DrawWaypoints marker shapes
+ * The order is the mark record's `slot` (YR_MARK_SHAPES in commandOverlayReader.ts).
  */
 export const YR_PIPS_SHAPE_GLOBAL = 0x00ac_147c;
 export const YR_PIP_BORDER_SHAPE_GLOBAL = 0x00ac_1478;
+export const YR_PIPS2_SHAPE_GLOBAL = 0x00ac_1480;
+export const YR_CURSOR_SHAPE_GLOBAL = 0x00ab_f294;
+export const YR_WAYPOINT_CURSOR_GLOBAL = 0x00b0_e644;
 /** Bytes reserved for compact marks at the end of the journal block: 2048 marks of 32 bytes. */
 export const YR_JOURNAL_MARK_BYTES = 0x10000;
+const CONTROL_GROUP_SCOPE_SWITCH = [{ scope: YR_JOURNAL_SCOPE.unitPips, switch: 'overlay:control-groups' }] as const;
 const DRAW_SHAPE_RECORD: GateRecordSpec = {
   id: YR_JOURNAL_KIND.shape,
   args: 14,
@@ -111,16 +143,30 @@ const DRAW_SHAPE_RECORD: GateRecordSpec = {
     { arg: 2, dwords: 2, slot: 0 },
     { arg: 3, dwords: 4, slot: 1 },
   ],
-  shapeFilter: { arg: 0, address: YR_PLACE_SHAPE_GLOBAL },
-  // Health bars. DrawHealthBar keeps `this` in esi (0x6F64A6) and the Point2D* of the object's screen position in
-  // edi (0x6F6630 buildings, 0x6F6852 infantry, 0x6F68E8 other mobile objects) across all of its CC_Draw_Shape calls
-  // (0x6F66BA, 0x6F675F, 0x6F68B4, 0x6F6947, 0x6F6A4A), which are the only shape draws inside its scope: its one
-  // drawing callee, DrawPips, runs unscoped.
+  shapeFilter: { arg: 0, address: YR_PLACE_SHAPE_GLOBAL, orScopes: [YR_JOURNAL_SCOPE.buildingGhost] },
+  // Health bars keep `this` in esi (0x6F64A6) and the Point2D* screen anchor in edi (0x6F6630, 0x6F6852, 0x6F68E8).
+  // DrawPips (unitPips) and DrawVeterancy (veterancy) record `this` and their Point2D* anchor via scope `context`.
+  // Waypoint and Hold-Z planning badges record MOUSE.SHA frames in world/screen space without an object owner.
   marks: {
     id: YR_JOURNAL_KIND.mark,
-    scope: YR_JOURNAL_SCOPE.healthBar,
+    scopes: [
+      { scope: YR_JOURNAL_SCOPE.healthBar, source: 'registers' },
+      { scope: YR_JOURNAL_SCOPE.unitPips, source: 'context', switch: 'overlay:unit-pips:marks' },
+      { scope: YR_JOURNAL_SCOPE.veterancy, source: 'context' },
+      { scope: YR_JOURNAL_SCOPE.waypointBefore, source: 'context', switch: 'overlay:waypoint-marks' },
+      { scope: YR_JOURNAL_SCOPE.waypointAfter, source: 'context', switch: 'overlay:waypoint-marks' },
+      { scope: YR_JOURNAL_SCOPE.planningBefore, source: 'context' },
+      { scope: YR_JOURNAL_SCOPE.planningNodes, source: 'context' },
+      { scope: YR_JOURNAL_SCOPE.planningHover, source: 'context' },
+    ],
     arg: 0,
-    globals: [YR_PIPS_SHAPE_GLOBAL, YR_PIP_BORDER_SHAPE_GLOBAL],
+    globals: [
+      YR_PIPS_SHAPE_GLOBAL,
+      YR_PIP_BORDER_SHAPE_GLOBAL,
+      YR_PIPS2_SHAPE_GLOBAL,
+      YR_CURSOR_SHAPE_GLOBAL,
+      YR_WAYPOINT_CURSOR_GLOBAL,
+    ],
     frameArg: 1,
     pointArg: 2,
     flagsArg: 4,
@@ -135,11 +181,47 @@ const RECT_EX_RECORD: GateRecordSpec = {
     { arg: 1, dwords: 4, slot: 1 },
   ],
 };
+const RECT_RECORD: GateRecordSpec = {
+  id: YR_JOURNAL_KIND.rect,
+  args: 2,
+  // DrawRect(RectangleStruct* rectangle, colour) at DSurface vtable +0x58 (0x7BAD90).
+  deref: [{ arg: 0, dwords: 4, slot: 0 }],
+  scopeSwitches: CONTROL_GROUP_SCOPE_SWITCH,
+};
+const FILL_RECT_EX_RECORD: GateRecordSpec = {
+  id: YR_JOURNAL_KIND.fillRectEx,
+  args: 3,
+  // FillRectEx(RectangleStruct* clip, RectangleStruct* rectangle, colour) at DSurface vtable +0x10 (0x4BB620).
+  deref: [
+    { arg: 0, dwords: 4, slot: 0 },
+    { arg: 1, dwords: 4, slot: 1 },
+  ],
+};
+const TEXT_RECORD: GateRecordSpec = {
+  id: YR_JOURNAL_KIND.text,
+  args: 7,
+  // BitFont::BlitString 0x434B90 (BitFont* font, DSurface* surface, wchar_t* text, x, y, w, h).
+  // Copies up to 14 UTF-16 codepoints at +40..+67, font colour/spacing (+0x24..+0x2F) in slot 0,
+  // font clip bounds (+0x30..+0x3F) in slot 1, and font flags (+0x40..+0x43) in slot 2.
+  wideString: { arg: 2, maxChars: 14, offset: 40 },
+  deref: [
+    { arg: 0, offset: 0x24, dwords: 3, slot: 0 },
+    { arg: 0, offset: 0x30, dwords: 4, slot: 1 },
+    { arg: 0, offset: 0x40, dwords: 1, slot: 2 },
+  ],
+  scopeSwitches: [
+    ...CONTROL_GROUP_SCOPE_SWITCH,
+    { scope: YR_JOURNAL_SCOPE.waypointBefore, switch: 'overlay:waypoint-marks' },
+    { scope: YR_JOURNAL_SCOPE.waypointAfter, switch: 'overlay:waypoint-marks' },
+  ],
+};
 /**
  * Line primitives of the DSurface vtable, recorded inside the command-overlay scopes. Point and rectangle arguments
  * are pointers to caller temporaries, so they are copied. Signatures read from each implementation:
  * - +0x30 DrawLine 0x7BA5E0 (Point2D* a, Point2D* b, colour), a one-pixel line.
  * - +0x14 FillRect 0x4BB5F0 (RectangleStruct* r, colour).
+ * - +0x48 dashed line 0x7BA8C0 (Point2D* a, Point2D* b, colour, bool pattern[16], offset): 5-argument variant used by
+ *   planning mode (0x63D8E3).
  * - +0x4C dashed line 0x4C0750 (Point2D* a, Point2D* b, colour, bool pattern[16], offset, zTest): after ordering the
  *   ends by x it plots pixel i along the major axis only where pattern[(offset + i * step) & 15] is set (0x4C085B..).
  * - +0x50 line 0x4C0E30 (Point2D* a, Point2D* b, colour, zTest).
@@ -156,6 +238,12 @@ const FILL_RECT_RECORD: GateRecordSpec = {
   id: YR_JOURNAL_KIND.fillRect,
   args: 2,
   deref: [{ arg: 0, dwords: 4, slot: 0 }],
+  scopeSwitches: CONTROL_GROUP_SCOPE_SWITCH,
+};
+const DASHED_LINE_0_RECORD: GateRecordSpec = {
+  id: YR_JOURNAL_KIND.dashedLine0,
+  args: 5,
+  deref: [...points(0), { arg: 3, dwords: 4, slot: 2 }],
 };
 const DASHED_LINE_RECORD: GateRecordSpec = {
   id: YR_JOURNAL_KIND.dashedLine,
@@ -168,8 +256,8 @@ const DEPTH_LINE_RECORD: GateRecordSpec = {
   args: 7,
   deref: [...points(1), { arg: 0, dwords: 4, slot: 2 }],
 };
-/** Guest memory of the argument journal: a 64-byte header, 287 records of 128 bytes, then the compact mark area. */
-export const YR_JOURNAL_BYTES = 0x9000 + YR_JOURNAL_MARK_BYTES;
+/** Guest memory of the argument journal: a 64-byte header, 2047 records of 128 bytes, then the compact mark area. */
+export const YR_JOURNAL_BYTES = 0x40000 + YR_JOURNAL_MARK_BYTES;
 
 interface YrGate extends GateSpec {
   readonly category: Category;
@@ -296,27 +384,39 @@ export const YR_PASSTHROUGH_GATES: readonly YrGate[] = [
   // the option byte 0x843108 is set); the mobile implementation 0x4DC060 (the building one, 0x459E60, is empty) ends
   // in 0x7049C0 (source CoordStruct, target CoordStruct, ColorStruct, dashed, outlined; ret 0x24), which projects both
   // ends and draws the 3x3 end squares (FillRect), the optional black outline and the solid or dashed line. Scoped
-  // at its entry so both of its callers are covered.
+  // at its entry with `ecx` (`this`, verified at both callers 0x4DC19B and 0x4DC323) so mobile origins follow HD units.
   {
     name: 'overlay:action-line',
     category: 'commandLines',
     site: { kind: 'entry', address: 0x0070_49c0, prologue: [0x81, 0xec, 0x80, 0x00, 0x00, 0x00] },
-    action: { kind: 'scope', id: YR_JOURNAL_SCOPE.actionLine },
+    action: { kind: 'scope', id: YR_JOURNAL_SCOPE.actionLine, context: { owner: 'ecx' } },
   },
-  // 0x4DC340: the same lines for selected objects the player does not control (0x6D478E).
-  scopeCall(
-    'overlay:action-line:foreign',
-    'commandLines',
-    0x006d_478e,
-    0x004d_c340,
-    YR_JOURNAL_SCOPE.foreignActionLine,
-  ),
+  // 0x4DC340: the same lines for selected objects the player does not control (0x6D478E, ecx = selected techno).
+  {
+    name: 'overlay:action-line:foreign',
+    category: 'commandLines',
+    site: { kind: 'call', address: 0x006d_478e, target: 0x004d_c340 },
+    action: { kind: 'scope', id: YR_JOURNAL_SCOPE.foreignActionLine, context: { owner: 'ecx' } },
+  },
+  // Mind-control link lines. CaptureManagerClass::DrawLinks 0x472160 (called at 0x6D4724) calls 0x704E40 for every
+  // active link with `ecx` = controller TechnoClass* (0x472282): two 3x3 end squares (FillRectEx) and 32 segments of
+  // the pulsing sine/parabola arc (DSurface +0x50).
+  {
+    name: 'overlay:mind-control-line',
+    category: 'mindControlLines',
+    site: { kind: 'entry', address: 0x0070_4e40, prologue: [0x81, 0xec, 0x90, 0x00, 0x00, 0x00] },
+    action: { kind: 'scope', id: YR_JOURNAL_SCOPE.mindControlLine, context: { owner: 'ecx' } },
+  },
   // 0x6DA9D0 (rally point lines of selected buildings) and 0x6DAD60 (waypoint paths), each called before and after
-  // the world. Their node shapes and numbers are not recorded and stay native.
+  // the world, plus planning / persistent command paths (Hold-Z, Guard, Area-Guard, Attack-Move) drawn by 0x63B0A0
+  // (0x6D46EA), 0x63B150 (0x6D46EF) and 0x63B2F0 (0x6D491A).
   scopeCall('overlay:rally:0', 'rallyLines', 0x006d_4648, 0x006d_a9d0, YR_JOURNAL_SCOPE.rallyBefore),
   scopeCall('overlay:rally:1', 'rallyLines', 0x006d_46cf, 0x006d_a9d0, YR_JOURNAL_SCOPE.rallyAfter),
   scopeCall('overlay:waypoint:0', 'waypointLines', 0x006d_463f, 0x006d_ad60, YR_JOURNAL_SCOPE.waypointBefore),
   scopeCall('overlay:waypoint:1', 'waypointLines', 0x006d_46c6, 0x006d_ad60, YR_JOURNAL_SCOPE.waypointAfter),
+  scopeCall('overlay:planning:0', 'planningLines', 0x006d_46ea, 0x0063_b0a0, YR_JOURNAL_SCOPE.planningBefore),
+  scopeCall('overlay:planning:1', 'planningLines', 0x006d_46ef, 0x0063_b150, YR_JOURNAL_SCOPE.planningNodes),
+  scopeCall('overlay:planning:hover', 'planningLines', 0x006d_491a, 0x0063_b2f0, YR_JOURNAL_SCOPE.planningHover),
   // Selection box of buildings: every edge is TacticalClass vtable +0x60 (0x7F4348 + 0x60 -> 0x6DBB60, world line
   // through the depth-tested DSurface +0x34). The rear half is drawn by the building's DrawBehind slot (0x6F60D0,
   // before the building body), the front half by TechnoClass::DrawExtras 0x6F5190 after the world; the rear scope
@@ -338,7 +438,9 @@ export const YR_PASSTHROUGH_GATES: readonly YrGate[] = [
   // the filled ones, frame 0 for the rest) and, for a mobile object, the PIPBRD.SHP frame (only while selected) and
   // PIPS.SHP ticks (frame 16 / 17 / 18 by the Rules thresholds at +0x1700 / +0x1708). The counts, frames and positions
   // are the engine's; inside the scope those shape draws become compact marks. Its tail call to DrawPips 0x709A90
-  // (vtable +0x450 at 0x6F682C / 0x6F6AB0: passenger and ammo pips, group number) runs unscoped and stays native.
+  // (vtable +0x450 at 0x6F682C / 0x6F6AB0, arg 1 = Point2D* object center at [esp+0x7c], arg 0 = Point2D* pip corner)
+  // enters `unitPips` when unitPips or controlGroups is enabled, or unscopes when both are off so healthBars alone
+  // never captures pips or group boxes.
   {
     name: 'overlay:health-bar',
     category: 'healthBars',
@@ -346,10 +448,55 @@ export const YR_PASSTHROUGH_GATES: readonly YrGate[] = [
     action: { kind: 'scope', id: YR_JOURNAL_SCOPE.healthBar },
   },
   {
-    name: 'overlay:health-bar:pips',
-    category: 'healthBars',
+    name: 'overlay:pips',
+    category: 'pipsScope',
     site: { kind: 'entry', address: 0x0070_9a90, prologue: [0x83, 0xec, 0x64, 0x53, 0x55] },
-    action: { kind: 'unscope' },
+    action: {
+      kind: 'scope',
+      id: YR_JOURNAL_SCOPE.unitPips,
+      context: { owner: 'ecx', anchorArg: 1 },
+      elseUnscope: true,
+    },
+  },
+  // Veterancy chevrons: TechnoClass::DrawVeterancy 0x70A990 (thiscall, Point2D* anchor at arg 0, RectangleStruct*
+  // bounds at arg 1, ret 0x8), called from DrawExtras, draws PIPS.SHP frame 14 / 15 / 19 with flags 0xE00.
+  {
+    name: 'overlay:veterancy',
+    category: 'veterancy',
+    site: { kind: 'entry', address: 0x0070_a990, prologue: [0x83, 0xec, 0x08, 0x53, 0x55] },
+    action: {
+      kind: 'scope',
+      id: YR_JOURNAL_SCOPE.veterancy,
+      context: { owner: 'ecx', anchorArg: 0 },
+      elseUnscope: true,
+    },
+  },
+  // Primary-factory label: TechnoClass::DrawPrimaryFactory 0x70AA60 (thiscall, arg 1 = Point2D* anchor at [esp+0x148],
+  // ret 0xC), draws the background FillRect (+0x14), house-coloured DrawRect (+0x58) and BitFont string (`主要` /
+  // `Primary` from CSF `TXT_PRIMARY`).
+  {
+    name: 'overlay:primary-label',
+    category: 'primaryLabel',
+    site: { kind: 'entry', address: 0x0070_aa60, prologue: [0x81, 0xec, 0x30, 0x01, 0x00, 0x00] },
+    action: {
+      kind: 'scope',
+      id: YR_JOURNAL_SCOPE.primaryLabel,
+      context: { owner: 'ecx', anchorArg: 1 },
+      elseUnscope: true,
+    },
+  },
+  // Building placement ghost: BuildingClass::DrawPlacement 0x43D030 (vtable +0x118, called at 0x6D53C5 inside
+  // TacticalClass::DrawPlacement 0x6D5030), draws PendingObject's body SHP in two clipped translucent halves.
+  {
+    name: 'overlay:building-ghost',
+    category: 'buildingGhost',
+    site: { kind: 'entry', address: 0x0043_d030, prologue: [0x83, 0xec, 0x28, 0x55, 0x56] },
+    action: {
+      kind: 'scope',
+      id: YR_JOURNAL_SCOPE.buildingGhost,
+      context: { owner: 'ecx' },
+      elseUnscope: true,
+    },
   },
   // Blitters: return early only while called from inside a suppressed draw.
   {
@@ -358,6 +505,13 @@ export const YR_PASSTHROUGH_GATES: readonly YrGate[] = [
     // CC_Draw_Shape (YRpp Surface.h), __fastcall with 14 stack arguments (ret 0x38).
     site: { kind: 'entry', address: 0x004a_ed70, prologue: [0x81, 0xec, 0x94, 0x00, 0x00, 0x00] },
     action: { kind: 'blit', returnBytes: 0x38, record: DRAW_SHAPE_RECORD },
+  },
+  {
+    name: 'blit:bitfont',
+    category: 'always',
+    // BitFont::BlitString 0x434B90 (BitFont* font, DSurface* surface, wchar_t* text, x, y, w, h; ret 0x1c).
+    site: { kind: 'entry', address: 0x0043_4b90, prologue: [0x56, 0x8b, 0x74, 0x24, 0x08, 0x57] },
+    action: { kind: 'blit', returnBytes: 0x1c, record: TEXT_RECORD },
   },
   {
     name: 'blit:voxel',
@@ -380,7 +534,7 @@ export const YR_PASSTHROUGH_GATES: readonly YrGate[] = [
     [
       [0x08, 0x004b_b080, 0x14, 'copy-part'],
       [0x0c, 0x004b_b0d0, 0x1c, 'copy'],
-      [0x10, 0x004b_b620, 0x0c, 'fill-rect-ex'],
+      [0x10, 0x004b_b620, 0x0c, 'fill-rect-ex', FILL_RECT_EX_RECORD],
       [0x14, 0x004b_b5f0, 0x08, 'fill-rect', FILL_RECT_RECORD],
       [0x18, 0x007b_bab0, 0x04, 'fill'],
       [0x1c, 0x004b_b830, 0x0c, 'fill-rect-trans'],
@@ -393,11 +547,11 @@ export const YR_PASSTHROUGH_GATES: readonly YrGate[] = [
       [0x3c, 0x004b_c750, 0x2c, 'line-subtract'],
       [0x40, 0x004b_df00, 0x1c, 'line-rgb-multiply'],
       [0x44, 0x007b_ab90, 0x10, 'plot-line'],
-      [0x48, 0x007b_a8c0, 0x14, 'dashed-line'],
+      [0x48, 0x007b_a8c0, 0x14, 'dashed-line', DASHED_LINE_0_RECORD],
       [0x4c, 0x004c_0750, 0x18, 'dashed-line2', DASHED_LINE_RECORD],
       [0x50, 0x004c_0e30, 0x10, 'line2', LINE2_RECORD],
       [0x54, 0x007b_adc0, 0x0c, 'rect-ex', RECT_EX_RECORD],
-      [0x58, 0x007b_ad90, 0x08, 'rect'],
+      [0x58, 0x007b_ad90, 0x08, 'rect', RECT_RECORD],
       [0x88, 0x007b_af90, 0x0c, 'put-pixel-clip'],
       [0x90, 0x004b_f750, 0x1c, 'gradient-line'],
     ] as readonly (readonly [number, number, number, string, GateRecordSpec?])[]
@@ -470,6 +624,7 @@ const YR_GATE_THREAD = { currentAddress: HYPERCALL_THREAD_CURRENT, owner: 0 } as
 
 const DATA_BYTES = GATE_DATA.size;
 const CODE_BYTES = 0x3000;
+const JOURNAL_CODE_BYTES = 0x6000;
 
 const OVERLAY_CATEGORIES: ReadonlySet<Category> = new Set([
   'dragBand',
@@ -479,6 +634,14 @@ const OVERLAY_CATEGORIES: ReadonlySet<Category> = new Set([
   'waypointLines',
   'brackets',
   'healthBars',
+  'controlGroups',
+  'primaryLabel',
+  'veterancy',
+  'unitPips',
+  'mindControlLines',
+  'buildingGhost',
+  'planningLines',
+  'pipsScope',
 ]);
 
 function withoutRecord(gate: YrGate): YrGate {
@@ -506,13 +669,14 @@ export function installYrTacticalPassthrough(
   thread: GuestGateOptions['thread'] = YR_GATE_THREAD,
   options: { readonly journal?: boolean } = {},
 ): YrPassthroughResult {
+  const codeBytes = options.journal ? JOURNAL_CODE_BYTES : CODE_BYTES;
   const data = reserve(DATA_BYTES, DATA_BYTES);
-  const code = reserve(CODE_BYTES, DATA_BYTES);
+  const code = reserve(codeBytes, DATA_BYTES);
   // The argument journal (command overlays) costs 36 KiB of patch memory and needs a host reader: only hosts that ask.
   const journal = options.journal
     ? { address: reserve(YR_JOURNAL_BYTES, 0x1000), size: YR_JOURNAL_BYTES, markBytes: YR_JOURNAL_MARK_BYTES }
     : undefined;
-  const builder = new GuestGateBuilder(memory, data, code, code + CODE_BYTES, {
+  const builder = new GuestGateBuilder(memory, data, code, code + codeBytes, {
     thread,
     ...(journal ? { journal } : {}),
   });
@@ -576,9 +740,16 @@ function emitRedrawRequest(builder: GuestGateBuilder): void {
 /** Switches enabled by a set of category flags. */
 export function yrPassthroughSwitches(flags: number): string[] {
   const on = (category: Category) =>
-    category === 'always' ? (flags & RENDER_PASSTHROUGH_SUPPORTED) !== 0 : (flags & RENDER_PASSTHROUGH[category]) !== 0;
+    category === 'always'
+      ? (flags & RENDER_PASSTHROUGH_SUPPORTED) !== 0
+      : category === 'pipsScope'
+        ? (flags & (RENDER_PASSTHROUGH.unitPips | RENDER_PASSTHROUGH.controlGroups)) !== 0
+        : (flags & RENDER_PASSTHROUGH[category]) !== 0;
   const switches = YR_PASSTHROUGH_GATES.filter((gate) => on(gate.category)).map((gate) => gate.name);
   if (flags & RENDER_PASSTHROUGH_OVERLAYS) switches.push('overlay:record');
+  if (flags & RENDER_PASSTHROUGH.unitPips) switches.push('overlay:unit-pips:marks');
+  if (flags & RENDER_PASSTHROUGH.controlGroups) switches.push('overlay:control-groups');
+  if (flags & RENDER_PASSTHROUGH.planningLines) switches.push('overlay:waypoint-marks');
   if (flags & RENDER_PASSTHROUGH.terrain) switches.push('terrain:fill');
   if (flags & RENDER_PASSTHROUGH.objects) switches.push('anim:building');
   return switches;

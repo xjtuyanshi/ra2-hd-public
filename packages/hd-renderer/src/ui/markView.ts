@@ -38,15 +38,19 @@ export interface CommandMark {
   flags: number;
   owner: number;
   anchor?: { x: number; y: number };
+  /** Logical mark group (`health-bar` default, `unit-pips`, `veterancy`, `waypoint`). */
+  group?: string;
 }
 
 /** The game's blitter flag for "the point is the centre of the shape canvas" (CC_Draw_Shape 0x200). */
 export const MARK_FLAG_CENTRED = 0x200;
+/** Blitter flag for shroud-darkened battlefield marks (`CC_Draw_Shape` `0x800`, used by veterancy chevrons). */
+export const MARK_FLAG_SHROUD_LIT = 0x800;
 
 const rgba = (r: number, g: number, b: number) => ((255 << 24) | (b << 16) | (g << 8) | r) >>> 0;
 
 /** One Scale2x step of a row-major RGBA8 picture (transparent outside). */
-export function scale2x(pixels: Uint32Array, width: number, height: number): Uint32Array {
+export function scale2x(pixels: Uint32Array<ArrayBufferLike>, width: number, height: number): Uint32Array<ArrayBuffer> {
   const out = new Uint32Array(width * height * 4);
   const at = (x: number, y: number) => (x < 0 || y < 0 || x >= width || y >= height ? 0 : pixels[y * width + x]!);
   for (let y = 0; y < height; y++)
@@ -118,24 +122,35 @@ export function parseMarkArt(value: unknown): MarkArt | null {
         }
       }
       if (!pixels.some((pixel) => pixel)) frames.push(null);
-      else
+      else {
+        let perimeterOpaque = true;
+        for (let py = 0; py < frame.height && perimeterOpaque; py++)
+          for (let px = 0; px < frame.width; px++)
+            if (
+              (px === 0 || px === frame.width - 1 || py === 0 || py === frame.height - 1) &&
+              pixels[py * frame.width + px] === 0
+            ) {
+              perimeterOpaque = false;
+              break;
+            }
         frames.push({
           x: frame.x,
           y: frame.y,
           width: frame.width,
           height: frame.height,
           pixels,
-          rectilinear: pixels.every((pixel) => pixel !== 0),
+          rectilinear: perimeterOpaque,
         });
+      }
     }
     shapes.push({ width: shape.width, height: shape.height, frames });
   }
   return { shapes };
 }
 
-/** Whether every mark has art, so the game's own drawing of them can be replaced. */
+/** Whether every non-waypoint mark has art, so the game's own drawing of them can be replaced. */
 export function marksDrawable(marks: readonly CommandMark[], art: MarkArt | null): boolean {
-  return !!art && marks.every((mark) => !!art.shapes[mark.shape]?.frames[mark.frame]);
+  return !!art && marks.every((mark) => mark.group === 'waypoint' || !!art.shapes[mark.shape]?.frames[mark.frame]);
 }
 
 /** Frame-pixel rectangle the game writes for a mark (its crop inside the canvas placed by the flags). */
@@ -234,7 +249,16 @@ export interface MarkSprite {
   originY: number;
 }
 
-const css = (pixel: number) => `rgb(${pixel & 255},${(pixel >>> 8) & 255},${(pixel >>> 16) & 255})`;
+const css = (pixel: number, light = 1) =>
+  `rgb(${Math.round((pixel & 255) * light)},${Math.round(((pixel >>> 8) & 255) * light)},${Math.round(((pixel >>> 16) & 255) * light)})`;
+const scaleRgb = (pixel: number, light: number) =>
+  pixel === 0 || light >= 1
+    ? pixel
+    : (((255 << 24) |
+        (Math.round(((pixel >>> 16) & 255) * light) << 16) |
+        (Math.round(((pixel >>> 8) & 255) * light) << 8) |
+        Math.round((pixel & 255) * light)) >>>
+      0);
 /** Scale2x steps for diagonal frames: 8x the source, resampled down to the device size. */
 const SMOOTH_STEPS = 3;
 
@@ -243,6 +267,7 @@ export function composeMarks(
   placed: readonly PlacedMark[],
   scale: number,
   createCanvas: (width: number, height: number) => MarkCanvas | null,
+  light = 1,
 ): MarkSprite {
   const blocks = placed.filter((mark) => mark.frame.rectilinear);
   const latticeX = blocks.length ? markLattice(blocks.map((m) => [m.left, m.frame.width] as const), scale) : null;
@@ -288,7 +313,7 @@ export function composeMarks(
           while (end < frame.width && frame.pixels[y * frame.width + end] === pixel) end++;
           if (pixel) {
             const x0 = latticeAt(latticeX, mark.left + x) - dx;
-            ctx.fillStyle = css(pixel);
+            ctx.fillStyle = css(pixel, light);
             ctx.fillRect(x0, y0, latticeAt(latticeX, mark.left + end) - dx - x0, y1 - y0);
           }
           x = end;
@@ -296,7 +321,10 @@ export function composeMarks(
       }
       return;
     }
-    let pixels = frame.pixels,
+    let pixels =
+        light < 1
+          ? Uint32Array.from(frame.pixels, (pixel) => scaleRgb(pixel, light))
+          : frame.pixels,
       w = frame.width,
       h = frame.height;
     for (let step = 0; step < SMOOTH_STEPS; step++) {
@@ -331,6 +359,7 @@ const SPRITE_LIMIT = 768;
 /** Where a group of marks was drawn, device pixels (diagnostics and measurements). */
 export interface DrawnMarkGroup {
   owner: number;
+  group?: string;
   x: number;
   y: number;
   width: number;
@@ -340,15 +369,26 @@ export interface DrawnMarkGroup {
   moveY: number;
 }
 
+function markAlpha(flags: number): number {
+  const trans = flags & 0x6;
+  if (trans === 0x6) return 0.25;
+  if (trans === 0x4) return 0.5;
+  if (trans === 0x2 || flags & 0x1) return 0.75;
+  return 1;
+}
+
 /**
- * Draws the journalled marks. Consecutive marks of one owner are one group. `presented(owner, anchor)` gives the
- * frame-pixel point at which the host presents that object now; the group is moved by its distance from the
+ * Draws the journalled marks. Consecutive marks of one owner and group are one sprite. `presented(owner, anchor)`
+ * gives the frame-pixel point at which the host presents that object now; the group is moved by its distance from the
  * `anchor` the game drew the marks around, so marks stay attached to the object exactly as in the game's own picture
  * (null or no anchor: drawn where the game drew them). The group lands on whole device pixels, so its picture is
  * never resampled. `drawn` receives one entry per group.
  */
 export function drawCommandMarks(
-  ctx: { drawImage(image: never, x: number, y: number): void },
+  ctx: {
+    globalAlpha?: number;
+    drawImage(image: never, x: number, y: number): void;
+  },
   marks: readonly CommandMark[],
   art: MarkArt,
   scale: number,
@@ -356,6 +396,7 @@ export function drawCommandMarks(
   createCanvas: (width: number, height: number) => MarkCanvas | null,
   presented?: ((owner: number, anchor: { x: number; y: number }) => { x: number; y: number } | null) | null,
   drawn?: DrawnMarkGroup[],
+  markLight?: ((x: number, y: number) => number) | null,
 ): void {
   if (!(scale > 0)) return;
   if (cache.scale !== scale || cache.art !== art) {
@@ -364,11 +405,21 @@ export function drawCommandMarks(
     cache.sprites.clear();
   }
   for (let start = 0; start < marks.length; ) {
-    let end = start + 1;
-    while (end < marks.length && marks[end]!.owner === marks[start]!.owner) end++;
     const first = marks[start]!;
+    if (first.group === 'waypoint') {
+      start++;
+      continue;
+    }
+    const firstGroup = first.group ?? '';
+    let end = start + 1;
+    while (
+      end < marks.length &&
+      marks[end]!.owner === first.owner &&
+      (marks[end]!.group ?? '') === firstGroup
+    )
+      end++;
     const placed: PlacedMark[] = [];
-    let key = '';
+    let key = firstGroup ? `${firstGroup}:` : '';
     let baseX = 0,
       baseY = 0;
     const seen = new Set<string>();
@@ -389,21 +440,41 @@ export function drawCommandMarks(
     }
     start = end;
     if (!placed.length) continue;
+    const at = first.anchor && presented ? presented(first.owner, first.anchor) : null;
+    const moveX = at && first.anchor ? at.x - first.anchor.x : 0,
+      moveY = at && first.anchor ? at.y - first.anchor.y : 0;
+    let light = 1;
+    if (markLight && (first.flags & MARK_FLAG_SHROUD_LIT) !== 0) {
+      const sample = markLight(baseX + moveX + placed[0]!.frame.width / 2, baseY + moveY + placed[0]!.frame.height / 2);
+      const steps = Math.round(Math.max(0, Math.min(1, sample)) * 16);
+      light = steps / 16;
+      if (steps < 16) key += `@${steps}`;
+    }
     let sprite = cache.sprites.get(key);
     if (!sprite) {
       if (cache.sprites.size >= SPRITE_LIMIT) cache.sprites.clear();
-      const composed = composeMarks(placed, scale, createCanvas);
+      const composed = composeMarks(placed, scale, createCanvas, light);
       // Keep the origin relative to the first mark, so the picture serves every position of this content.
       sprite = { ...composed, originX: composed.originX - baseX, originY: composed.originY - baseY };
       cache.sprites.set(key, sprite);
     }
     if (!sprite.canvas) continue;
-    const at = first.anchor && presented ? presented(first.owner, first.anchor) : null;
-    const moveX = at && first.anchor ? at.x - first.anchor.x : 0,
-      moveY = at && first.anchor ? at.y - first.anchor.y : 0;
     const x = Math.round((baseX + sprite.originX + moveX) * scale) + sprite.dx,
       y = Math.round((baseY + sprite.originY + moveY) * scale) + sprite.dy;
+    const alpha = markAlpha(first.flags);
+    const prevAlpha = ctx.globalAlpha ?? 1;
+    if (alpha < 1) ctx.globalAlpha = prevAlpha * alpha;
     ctx.drawImage(sprite.canvas as never, x, y);
-    drawn?.push({ owner: first.owner, x, y, width: sprite.canvas.width, height: sprite.canvas.height, moveX, moveY });
+    if (alpha < 1) ctx.globalAlpha = prevAlpha;
+    drawn?.push({
+      owner: first.owner,
+      ...(first.group ? { group: first.group } : {}),
+      x,
+      y,
+      width: sprite.canvas.width,
+      height: sprite.canvas.height,
+      moveX,
+      moveY,
+    });
   }
 }
