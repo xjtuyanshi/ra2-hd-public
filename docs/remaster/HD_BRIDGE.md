@@ -1057,9 +1057,12 @@ second and the 1 %-low (rate of the 99th-percentile frame gap over 10 s), logic 
 (10th-percentile animation-frame interval, measured continuously) and the worst gap of the last 5 s. The rate is red in a
 battle when it is more than 15 % below min(logic target, refresh). F8 shows or hides it (reserved from the game only
 while the readout exists). Per frame it costs two typed-array stores; percentiles are computed at 2 Hz.
-Every 5 s one `"kind":"hud"` line (window, mode, map, objects, logic and target rate, render fps, 1 %-low,
-p95/p99/max gap, stalls over 50 and 100 ms, refresh; texture memory is always null: the HD view does not expose it
-cheaply) is posted to `POST /__perf/hud`, which appends to `hud-<server start>.jsonl` in the folder of `RA2_PERF_LOG`
+Every second one `"kind":"hud"` line (window, mode, map, objects, logic and target rate, render fps, 1 %-low,
+p95/p99/max gap, stalls over 50 and 100 ms, refresh from rAF; plus, from `page.ts` `hudSessionFields`: logic frame,
+objects on screen, pacer level / rate / stride, the page's measured display refresh `displayHz`, `focused`, mean
+main-thread ms of the shown view's renders `renderMainMs` (`__hdBridge.renderCost`), JS heap MB; texture memory is
+always null: the HD view does not expose it cheaply) is posted to `POST /__perf/hud` (records waiting while a post
+is in flight go with the next one), which appends to `hud-<server start>.jsonl` in the folder of `RA2_PERF_LOG`
 (the launcher's run folder, beside `session-feel.jsonl`). The last 10 minutes stay in memory (`__hdHud.records()`); one
 summary line is printed to the page console when the page goes away.
 

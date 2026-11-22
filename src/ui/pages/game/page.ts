@@ -1203,7 +1203,19 @@ export async function startVmPage(canvas: HTMLCanvasElement, resumedSource?: Gam
         if (generation !== pageGeneration || runtimeReleased) return;
         let hud: ReturnType<NonNullable<typeof hudModule>['startHdHud']> | null = null;
         try {
-          hud = hudModule?.startHdHud({ screen: canvas, frameWidth: () => presenter.frame?.width ?? null }) ?? null;
+          let lastCost: { ms: number; frames: number } | null = null;
+          hud =
+            hudModule?.startHdHud({
+              screen: canvas,
+              frameWidth: () => presenter.frame?.width ?? null,
+              // Once a second, reads only: what the play-session summary needs beside the frame statistics.
+              extra: () =>
+                hudSessionFields(displayRefresh.snapshot(), presenter.frame, (cost) => {
+                  const previous = lastCost;
+                  lastCost = cost;
+                  return previous;
+                }),
+            }) ?? null;
         } catch (error) {
           console.warn('[hud] readout unavailable', error);
         }
@@ -1419,4 +1431,51 @@ function appendCall(lines: string[], call: Win32Call, ordinal: number, suffix = 
   const args = call.args.map((v) => `0x${v.toString(16)}`).join(', ');
   lines.push(`${String(ordinal).padStart(3, '0')}  ${call.imported.key}(${args}) ${suffix}`.trimEnd());
   if (lines.length > 36) lines.splice(0, lines.length - 36);
+}
+
+/** Fields the frame-rate log adds once a second (hd-hud=1): cheap reads of state the page and HD bridge keep. */
+function hudSessionFields(
+  display: { refreshHz: number | null },
+  frame: { width: number; height: number } | null | undefined,
+  swapCost: (cost: { ms: number; frames: number } | null) => { ms: number; frames: number } | null,
+): Record<string, unknown> {
+  type Obj = { x: number; y: number; z?: number };
+  const bridge = (
+    window as unknown as {
+      __hdBridge?: {
+        live?: { current?: { snapshot?: { frame: number; view?: { x: number; y: number }; objects?: Obj[] } } };
+        pace?: { level: number; rate: number; stride: number } | null;
+        renderCost?: { ms: number; frames: number };
+      };
+    }
+  ).__hdBridge;
+  const snapshot = bridge?.live?.current?.snapshot;
+  const valid = snapshot && typeof snapshot.frame === 'number' && snapshot.frame < 1e12 ? snapshot : null;
+  let onScreen: number | null = null;
+  if (valid?.objects && valid.view && frame) {
+    // RA2 projection (30/15 px per cell, 15 px per 104 leptons of height); the 168 px sidebar is not tactical view.
+    const right = frame.width - 168;
+    onScreen = 0;
+    for (const o of valid.objects) {
+      const x = Math.trunc((30 * (o.x - o.y)) / 256) - valid.view.x;
+      const y = Math.trunc((15 * (o.x + o.y)) / 256) - Math.trunc(((o.z ?? 0) * 15) / 104 + 0.5) - valid.view.y;
+      if (x >= 0 && x < right && y >= 0 && y < frame.height) onScreen++;
+    }
+  }
+  const cost = bridge?.renderCost ?? null;
+  const previous = swapCost(cost ? { ms: cost.ms, frames: cost.frames } : null);
+  const renders = cost && previous ? cost.frames - previous.frames : 0;
+  const memory = (performance as unknown as { memory?: { usedJSHeapSize: number } }).memory;
+  const pace = bridge?.pace ?? null;
+  return {
+    logicFrame: valid ? valid.frame : null,
+    objectsOnScreen: onScreen,
+    paceLevel: pace ? pace.level : null,
+    paceRate: pace ? pace.rate : null,
+    paceStride: pace ? pace.stride : null,
+    displayHz: display.refreshHz === null ? null : Math.round(display.refreshHz * 100) / 100,
+    focused: document.hasFocus(),
+    renderMainMs: renders > 0 && cost && previous ? Math.round(((cost.ms - previous.ms) / renders) * 100) / 100 : null,
+    heapMB: memory ? Math.round(memory.usedJSHeapSize / 1048576) : null,
+  };
 }

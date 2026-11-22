@@ -8,7 +8,7 @@
  * recorder (`POST /__perf/hud`, src/server/perfStallLog.ts, written beside the launcher's other session logs).
  *
  * Cost: a presented frame is two typed-array stores; the display refresh is one more such store per animation frame.
- * Percentiles, the one DOM write and the log record are produced at most twice a second / every five seconds, never
+ * Percentiles, the one DOM write and the log record are produced at most twice a second / once a second, never
  * per frame.
  */
 
@@ -17,9 +17,9 @@ const SIDEBAR_WIDTH = 168;
 /** Page shortcut that shows or hides the readout (the page reserves it from the game while the readout exists). */
 export const HUD_KEY = 'F8';
 export const HUD_UPDATE_MS = 500;
-export const HUD_LOG_MS = 5000;
+export const HUD_LOG_MS = 1000;
 /** Five-second records kept for the one-line summary on quit: ten minutes. */
-export const HUD_HISTORY = 120;
+export const HUD_HISTORY = 600;
 /** Frame-gap capacity: ten seconds of presented frames at up to 800 per second. */
 const FRAME_CAPACITY = 8192;
 const REFRESH_CAPACITY = 120;
@@ -126,7 +126,7 @@ export function hudIsRed(fps: number, target: number | null, refresh: number | n
   return Number.isFinite(reference) && fps < reference * HUD_RED_SHARE;
 }
 
-/** One log record: the five-second window ending now. */
+/** One log record: the window since the previous record (about one second) ending now. */
 export interface HudRecord {
   kind: 'hud';
   time: string;
@@ -147,6 +147,8 @@ export interface HudRecord {
   textureMemoryBytes: number | null;
   refreshHz: number | null;
   visible: boolean;
+  /** Session context the page adds (HdHudHost.extra): logic frame, pacer, display, focus, objects, costs. */
+  [field: string]: unknown;
 }
 
 /** One line for the page console when the page goes away. */
@@ -177,6 +179,11 @@ export interface HdHudHost {
   screen: HTMLCanvasElement;
   /** Game-frame width in pixels, null before the first frame. */
   frameWidth(): number | null;
+  /**
+   * Extra fields for each log record (once a second): cheap reads of state the page already keeps. Errors are
+   * ignored so the readout never breaks the page.
+   */
+  extra?(): Record<string, unknown> | null;
   /** Where records go; default '/__perf/hud'. Null keeps the in-memory history only. */
   endpoint?: string | null;
 }
@@ -205,6 +212,8 @@ export function startHdHud(host: HdHudHost): HdHud {
   const history: HudRecord[] = [];
   let gone = false;
   let posting = false;
+  // Records wait here while a post is in flight and go out together with the next one (none lost at 1 Hz).
+  const pending: HudRecord[] = [];
   let shown = true;
   let disposed = false;
   let lastText = '';
@@ -313,14 +322,24 @@ export function startHdHud(host: HdHudHost): HdHud {
       })(),
       visible: true,
     };
+    try {
+      const extra = host.extra?.();
+      if (extra) Object.assign(record, extra);
+    } catch {
+      // Extra context is best effort.
+    }
     history.push(record);
     if (history.length > HUD_HISTORY) history.shift();
-    if (gone || posting || endpoint === null) return;
+    if (gone || endpoint === null) return;
+    pending.push(record);
+    if (pending.length > HUD_HISTORY) pending.shift();
+    if (posting) return;
     posting = true;
+    const batch = pending.splice(0);
     void fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify([record]),
+      body: JSON.stringify(batch),
       keepalive: true,
     })
       .then((response) => {

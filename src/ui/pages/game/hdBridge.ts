@@ -1023,6 +1023,8 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
       .catch((error) => console.warn('[HD] stall recorder unavailable', error));
   }
   let frame = 0;
+  // Main-thread cost of the shown view's renders (cumulative; the frame-rate log reads differences once a second).
+  const renderCost = { ms: 0, frames: 0 };
   let lastLayout = '';
   let appliedBuffer: HdShownLayout | null = null;
   let pendingBuffer: { key: string; since: number } | null = null;
@@ -1203,7 +1205,9 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
     objectShift: markFollow ? presentedObjectShift : null,
     pointShift: markFollow ? presentedPointShift : null,
     markLight: markLightAt,
-    ghostSprite: live ? (type: string, frame: number, colorIndex: number) => live!.buildingGhostSprite(type, frame, colorIndex) : null,
+    ghostSprite: live
+      ? (type: string, frame: number, colorIndex: number) => live!.buildingGhostSprite(type, frame, colorIndex)
+      : null,
     ghostRevision: live?.ghostRevision ?? 0,
   });
   const updateMarkShift = (redraw: boolean) => {
@@ -2394,7 +2398,10 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
             }
           }
         }
+        const renderStart = performance.now();
         live.render();
+        renderCost.ms += performance.now() - renderStart;
+        renderCost.frames++;
         updateMarkShift(true);
         commandLayer?.present(commandPresentation());
         diagnostics?.draw(enabled && revealed && !!hole);
@@ -2600,6 +2607,10 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
      * Frame pacing of the shown view: the mode asked for, the level in use (0 = fastest), the rate it holds the view
      * to and how many display frames lie between two drawn ones; null with ?hd-pace=off.
      */
+    /** Cumulative main-thread milliseconds and count of shown-view renders since the bridge started. */
+    get renderCost() {
+      return { ms: renderCost.ms, frames: renderCost.frames };
+    },
     get pace() {
       return pacer
         ? { mode: paceMode.kind, level: pacer.level, levels: pacer.levels, rate: pacer.rate, stride: pacer.stride }
