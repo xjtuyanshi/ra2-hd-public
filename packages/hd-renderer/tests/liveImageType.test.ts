@@ -131,6 +131,76 @@ describe('live engine-selected draw images', () => {
     expect(h.object).toMatchObject({ uid: 1, type: 'HARV', owner: 0 });
   });
 
+  it('switches a Spy infantry disguise sprite and palette and projects airborne infantry shadows to the ground', () => {
+    const h = visualView();
+    const spyFrame: SpriteFrame = { rect: [0, 0, 20, 28], offset: [-10, -24], page: 3 };
+    const e2Frame: SpriteFrame = { rect: [0, 0, 22, 28], offset: [-11, -24], page: 4 };
+    const e2Shadow: SpriteFrame = { rect: [0, 0, 18, 10], offset: [-9, -6], page: 5 };
+    const infShdw: SpriteFrame = { rect: [0, 0, 9, 5], offset: [-4, -2], page: 6 };
+    for (const [id, sp, fr, sh] of [
+      ['SPY', 'infantry:SPY', spyFrame, e2Shadow],
+      ['E2', 'infantry:CONS', e2Frame, e2Shadow],
+    ] as const) {
+      h.types.set(id, {
+        kind: 'infantry',
+        image: id,
+        sprite: sp,
+        drawOffset: [0, 0],
+        lighting: 'full',
+        remap: true,
+        infantry: { sequences: { Ready: { start: 0, count: 1, facingMultiplier: 0 } } },
+      });
+      h.state.library.library.sprites[sp] = { palette: 'unit', remap: true, frames: [fr], shadows: [sh] };
+    }
+    h.state.library.library.sprites['infantry:__INFSHDW'] = { palette: 'unit', remap: false, frames: [infShdw] };
+    Object.assign(h.state.library, {
+      typePages: (t: LibraryType) => (t.sprite === 'infantry:CONS' ? [4, 5] : [3, 5]),
+      page: () => ({ width: 64, height: 64 }),
+      hasHdPage: () => true,
+    });
+    Object.assign(h.view, {
+      world: { terrain: { heightAt: () => 0, surfaceHeightAt: () => 0 } },
+      picture: null,
+    });
+    const spy: LiveObject = {
+      id: 2,
+      uid: 2,
+      kind: 'infantry',
+      type: 'SPY',
+      disguise: { kind: 'infantry', type: 'E2', owner: 1, active: true },
+      owner: 0,
+      x: 256,
+      y: 512,
+      z: 0,
+      facingRaw: 0,
+      health: 1,
+      isSelected: false,
+    };
+    const disVisual = h.view.visualFor(spy, 1, 20);
+    expect(disVisual).toMatchObject({ type: 'E2', paletteKey: 'house1', mode: 'library-sprite' });
+    expect([...h.state.aheadPages]).toEqual([4, 5]);
+    // Airborne infantry (z = 208 leptons = 2 levels above ground 0) casts INFSHDW on ground (y=0), not at flight height.
+    spy.z = 208;
+    const batch = new Map<number, { anchor: Vector3; frame: SpriteFrame; shadow: boolean }[]>();
+    (
+      h.view as unknown as {
+        libraryInfantrySprites(
+          o: LiveObject,
+          p: { x: number; y: number; z: number; facing: number },
+          v: TestVisual,
+          b: typeof batch,
+          f: number,
+        ): void;
+      }
+    ).libraryInfantrySprites(spy, { x: 256, y: 512, z: 208, facing: 0 }, disVisual, batch, 20);
+    const groundShadow = batch.get(-1 - 6)?.[0];
+    const airBody = batch.get(4)?.[0];
+    expect(groundShadow?.frame).toBe(infShdw);
+    expect(groundShadow?.anchor.y).toBe(0);
+    expect(airBody?.frame).toBe(e2Frame);
+    expect(airBody?.anchor.y).toBeCloseTo(2 * LEVEL_HEIGHT);
+  });
+
   it.each([
     ['TREE03', 'iso', 'full', true],
     ['TIBTRE01', 'unit', 'none', true],

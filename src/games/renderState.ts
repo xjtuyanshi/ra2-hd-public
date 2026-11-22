@@ -323,8 +323,10 @@ export interface GameRenderObject extends GameRenderPoint {
   type: string;
   /** Engine-selected draw image when it differs from the rules type. */
   imageType?: string;
-  /** Player-dependent alternate terrain art selected by the native draw routine, not an idle-unit heuristic. */
-  disguise?: { kind: 'terrain'; type: string; active: boolean };
+  /** Player-dependent alternate art selected by the native draw routine, not an idle-unit heuristic. */
+  disguise?:
+    | { kind: 'terrain'; type: string; active: boolean }
+    | { kind: 'infantry'; type: string; owner?: number; active: boolean };
   /** Native annotation ownership sites relative to the projected object point; not a native draw list. */
   markSites?: readonly { x: number; y: number; width?: number; height?: number }[];
   /** Native whole-object draw gate, including shadows and attached presentation. */

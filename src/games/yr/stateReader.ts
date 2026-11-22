@@ -5,7 +5,13 @@ import { readYrInfantryRenderState } from './infantryRenderState';
 import { readYrUnitGatherState, type YrUnitGatherState } from './unitGatherState';
 import { readYrUnitCargo, type YrUnitCargo } from './unitCargoState';
 import { readYrRocketTilt, readYrUnitShadowTilt, readYrUnitTilt, type YrUnitTilt } from './unitTilt';
-import { readYrUnitDisguise, yrUnitDisguiseSignaturesMatch, type YrTerrainDisguise } from './unitDisguise';
+import {
+  readYrInfantryDisguise,
+  readYrUnitDisguise,
+  yrInfantryDisguiseSignaturesMatch,
+  yrUnitDisguiseSignaturesMatch,
+  type YrDisguise,
+} from './unitDisguise';
 import { readYrTechnoTint, yrTechnoTintSignaturesMatch, type YrTechnoTint } from './technoTint';
 import {
   readYrTechnoVisual,
@@ -271,8 +277,8 @@ export interface YrObjectState {
    * `type` stays the rules type for selection, health and ownership.
    */
   imageType?: string;
-  /** Native player-dependent terrain draw selector; rules identity and ownership remain unchanged. */
-  disguise?: YrTerrainDisguise;
+  /** Native player-dependent terrain or Spy infantry draw selector; rules identity and ownership remain unchanged. */
+  disguise?: YrDisguise;
   markSites?: readonly { x: number; y: number; width?: number; height?: number }[];
   /** Native whole-object draw gate; suppresses body, shadow and attached presentation. */
   nativeHidden?: boolean;
@@ -753,6 +759,7 @@ export function readYrState(memory: GuestMemoryAccessor, options: ReadYrStateOpt
     tint: yrTechnoTintSignaturesMatch(memory),
     visibility: yrTechnoVisibilitySignaturesMatch(memory),
     disguise: yrUnitDisguiseSignaturesMatch(memory),
+    infantryDisguise: yrInfantryDisguiseSignaturesMatch(memory),
   });
 }
 
@@ -763,6 +770,7 @@ interface YrStateHistory {
   /** The same for technoVisibility.ts (cloak). */
   visibility: boolean;
   disguise: boolean;
+  infantryDisguise: boolean;
 }
 
 function readYrStateSnapshot(
@@ -940,7 +948,13 @@ function readYrStateSnapshot(
       }
       // The image/hash gate belongs to this reader; optional H2 observers validate their extra spans and fields.
       if (spec.kind === 'building') Object.assign(object, readYrBuildingRenderState(memory, pointer));
-      else if (spec.kind === 'infantry') Object.assign(object, readYrInfantryRenderState(memory, pointer));
+      else if (spec.kind === 'infantry') {
+        Object.assign(object, readYrInfantryRenderState(memory, pointer));
+        if (history.infantryDisguise) {
+          const disguise = readYrInfantryDisguise(memory, pointer, frame, houseIndex);
+          if (disguise) object.disguise = disguise;
+        }
+      }
       const renderOrder = renderOrders.get(pointer);
       if (
         renderOrder &&
@@ -1046,6 +1060,7 @@ export function createYrStateReader(
     tint: yrTechnoTintSignaturesMatch(memory()),
     visibility: yrTechnoVisibilitySignaturesMatch(memory()),
     disguise: yrUnitDisguiseSignaturesMatch(memory()),
+    infantryDisguise: yrInfantryDisguiseSignaturesMatch(memory()),
   };
   return (options) => {
     try {

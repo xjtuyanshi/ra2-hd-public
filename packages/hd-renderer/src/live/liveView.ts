@@ -144,8 +144,10 @@ export interface LiveObject {
   type: string;
   /** Engine-selected draw image when it differs from `type`, e.g. a harvester's UnloadingClass while it unloads. */
   imageType?: string;
-  /** Engine-selected terrain disguise, including its player-dependent draw decision. */
-  disguise?: { kind: 'terrain'; type: string; active: boolean };
+  /** Engine-selected terrain or Spy infantry disguise, including its player-dependent draw decision. */
+  disguise?:
+    | { kind: 'terrain'; type: string; active: boolean }
+    | { kind: 'infantry'; type: string; owner?: number; active: boolean };
   /** Index into LiveSnapshot.houses (by `index`), -1 when unknown. */
   owner: number;
   x: number;
@@ -2593,7 +2595,9 @@ export class LiveView {
 
     const libType = this.library?.type(typeId);
     const libSprite = libType?.sprite ? this.library?.library.sprites[libType.sprite] : undefined;
-    const mapSprite = !libSprite ? this.cache.manifest.sprites[`building:${typeId}`] ?? this.cache.manifest.sprites[typeId] : undefined;
+    const mapSprite = !libSprite
+      ? (this.cache.manifest.sprites[`building:${typeId}`] ?? this.cache.manifest.sprites[typeId])
+      : undefined;
     const sprite = libSprite ?? mapSprite;
     const frameArt = sprite?.frames[frame];
     if (!sprite || !frameArt) return null;
@@ -2788,7 +2792,11 @@ export class LiveView {
       const last = retained?.get(object.uid);
       const snapshot = last?.snapshot ?? current.snapshot;
       const frame = snapshot.frame;
-      const colorIndex = this.houseColour.get(object.owner) ?? -1;
+      const drawOwner =
+        object.disguise?.kind === 'infantry' && object.disguise.active && object.disguise.owner !== undefined
+          ? object.disguise.owner
+          : object.owner;
+      const colorIndex = this.houseColour.get(drawOwner) ?? -1;
       const visual = this.visualFor(object, colorIndex, frame);
       // Native techno rendering does not reject the anchor's shroud cell. The common per-pixel mask covers the
       // whole sprite/voxel, including tall art crossing the edge. InvisibleInGame types still never draw.
@@ -3872,19 +3880,51 @@ export class LiveView {
       entry.remap && type.remap,
       visual.paletteKey || undefined,
     );
+    const grounded = this.groundCard(object);
     const shadow = entry.shadows?.[index];
-    if (shadow && shadow.rect[2] > 0 && shadow.rect[3] > 0) {
-      const instance = this.spritePool.take(anchor, shadow, palette, 0, true, true);
-      instance.infantryShadow = true;
-      instance.infantryBare = hdInfantryPageIsBare(type.image) || undefined;
-      this.queue(batch, instance);
+    if (grounded) {
+      if (shadow && shadow.rect[2] > 0 && shadow.rect[3] > 0) {
+        const instance = this.spritePool.take(anchor, shadow, palette, 0, true, true);
+        instance.infantryShadow = true;
+        instance.infantryBare = hdInfantryPageIsBare(type.image) || undefined;
+        this.queue(batch, instance);
+      }
+    } else {
+      // YR InfantryClass::DrawIt (0x51945D..0x519589): when GetHeight() > 0 (flying Rocketeer, Paradrop, airborne
+      // tumble), the engine does not draw the body SHP's shadow at flight altitude; instead it blits INFSHDW.SHP frame 1
+      // on the ground directly below (x, y) with BF_TRANS (50 % shadow, dy - 5). Fall back to standing shadow[0] when
+      // a library lacks infantry:__INFSHDW.
+      const cx = pose.x / LEPTONS_PER_CELL;
+      const cy = pose.y / LEPTONS_PER_CELL;
+      const terrain = this.world?.terrain;
+      const groundY = terrain
+        ? terrain.surfaceHeightAt
+          ? terrain.surfaceHeightAt(cx, cy)
+          : terrain.heightAt(cx, cy)
+        : 0;
+      if (Number.isFinite(groundY)) {
+        const infShdw = this.library!.library.sprites['infantry:__INFSHDW']?.frames[0];
+        const airShadow = infShdw && infShdw.rect[2] > 0 ? infShdw : entry.shadows?.[0];
+        if (airShadow && airShadow.rect[2] > 0 && airShadow.rect[3] > 0) {
+          const groundZ = (groundY / LEVEL_HEIGHT) * LEPTONS_PER_LEVEL;
+          const groundAnchor = leptonAnchor(
+            pose.x,
+            pose.y,
+            groundZ,
+            type.drawOffset[0],
+            type.drawOffset[1] - (infShdw && infShdw.rect[2] > 0 ? 5 : 0),
+            this.spritePool.anchor(),
+          );
+          this.queue(batch, this.spritePool.take(groundAnchor, airShadow, palette, 0, true, true), true);
+        }
+      }
     }
     const light = objectLight('infantry');
     const card = this.spritePool.take(anchor, spriteFrame, palette, cardPush(spriteFrame), false, undefined, light);
     card.opacity = object.translucent;
     // Infantry, SHP vehicles and aircraft draw through DrawObject with the house converter (vtable 0x50C = 0x41C090).
     card.houseConverter = true;
-    if (this.groundCard(object))
+    if (grounded)
       card.nativeDepth = { mode: 'card', bottom: spriteFrame.offset[1] + spriteFrame.rect[3] - 1, bonus: 12 };
     this.queue(batch, card);
   }
@@ -4083,12 +4123,17 @@ export class LiveView {
   private visualFor(object: LiveObject, colorIndex: number, frame: number): Visual {
     const paletteKey = this.housePaletteKeys.get(colorIndex) ?? '';
     const disguise = object.disguise;
-    if (disguise && !this.cache.manifest.sprites[`tree:${disguise.type}`]?.frames[0]) {
+    if (disguise?.kind === 'terrain' && !this.cache.manifest.sprites[`tree:${disguise.type}`]?.frames[0]) {
       const sprite = this.library?.library.terrains?.[disguise.type]?.sprite;
       const entry = sprite && this.library?.library.sprites[sprite];
       if (entry) {
         for (const frame of [...entry.frames, ...(entry.shadows ?? [])])
           if (frame.page !== undefined) this.aheadPages?.add(frame.page);
+      }
+    } else if (disguise?.kind === 'infantry') {
+      const altType = this.library?.type(disguise.type);
+      if (altType && this.library?.typePages) {
+        for (const page of this.library.typePages(altType)) this.aheadPages?.add(page);
       }
     }
     const artType = this.drawArt(object, paletteKey);
@@ -4155,7 +4200,11 @@ export class LiveView {
    * a match) or has failed, the object keeps the rules type's picture instead of vanishing or changing look twice.
    */
   private drawArt(object: LiveObject, paletteKey: string): string {
-    if (object.disguise?.active) return `tree:${object.disguise.type}`;
+    if (object.disguise?.active) {
+      if (object.disguise.kind === 'terrain') return `tree:${object.disguise.type}`;
+      if (object.disguise.kind === 'infantry' && this.library?.type(object.disguise.type)?.sprite)
+        return object.disguise.type;
+    }
     const artType = this.artType(object);
     if (artType === object.type || this.imageReady(object, artType, paletteKey)) return artType;
     return object.type;
@@ -4281,7 +4330,7 @@ export class LiveView {
     const artType = this.drawArt(object, paletteKey);
     const libraryType = this.library?.type(artType);
     const base = { type: artType, paletteKey, firstFrame, builtAt: this.lastRender };
-    if (object.disguise?.active)
+    if (object.disguise?.active && object.disguise.kind === 'terrain')
       return { ...base, root: new Group(), mode: 'terrain-sprite', sprite: `tree:${object.disguise.type}` };
     // What this object deploys into is prepared like a type in production (see prepare).
     const target = DEPLOY_TARGETS.get(object.type);

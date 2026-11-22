@@ -152,6 +152,7 @@ export const YR_NATIVE_FOLLOW_RULES: readonly NativeHostFollowRule[] = Object.fr
   ...[0xa83c68, 0xa8e348, 0xa83ce0, 0xa8b218].map((source) => pointerList(source, 4096)),
   memberPointer(G.buildings, O.buildingType, 0x1800, L.objectsPerKind),
   memberPointer(G.infantry, O.infantryType, 0x1000, L.objectsPerKind),
+  memberPointer(G.infantry, 0x518, 0x40, L.objectsPerKind), // Spy disguise InfantryTypeClass vtable and rules ID.
   memberPointer(G.units, O.unitType, 0x1000, L.objectsPerKind),
   memberPointer(G.units, 0x518, 0x40, L.objectsPerKind), // Engine-selected disguise type: vtable and rules ID.
   memberPointer(G.aircraft, O.aircraftType, 0x1000, L.objectsPerKind),

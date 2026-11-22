@@ -39,7 +39,7 @@ import { createYrCommandOverlayReader, type YrCommandOverlayRead, type YrJournal
 import { YR_UNIT_CARGO } from './unitCargoState';
 import { YR_TECHNO_TINT } from './technoTint';
 import { YR_TECHNO_VISIBILITY } from './technoVisibility';
-import { readYrUnitDisguise } from './unitDisguise';
+import { readYrInfantryDisguise, readYrUnitDisguise } from './unitDisguise';
 import { readYrUnitGatherKey } from './unitGatherState';
 import { createYrSmudgeReader, type ReadYrSmudgeOptions, type YrSmudges } from './smudgeReader';
 import { createYrShroudReader, type ReadYrShroudOptions, type YrShroud } from './shroudReader';
@@ -427,6 +427,11 @@ function readChangeKey(
         word(readYrUnitGatherKey(m, pointer, m.i32(YR_STATE_GLOBALS.frame)));
         // What a harvester carries selects the look of its bin; it changes while the unit stands still.
         span(pointer, YR_UNIT_CARGO.storage, YR_UNIT_CARGO.storage + YR_UNIT_CARGO.types * 4);
+      }
+      if (vtable === YR_STATE_VTABLES.infantry) {
+        const disguise = readYrInfantryDisguise(m, pointer, m.i32(YR_STATE_GLOBALS.frame));
+        word(disguise === undefined ? -1 : Number(disguise.active));
+        word(disguise?.owner ?? -1);
       }
       if (vtable === YR_STATE_VTABLES.building) {
         const b = YR_BUILDING_RENDER_OFFSETS;
