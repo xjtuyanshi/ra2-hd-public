@@ -5,6 +5,7 @@ import {
   YR_INFANTRY_DISGUISE_SIGNATURES,
   YR_UNIT_DISGUISE as D,
   YR_UNIT_DISGUISE_SIGNATURES,
+  readYrDisguiseBlend,
   readYrInfantryDisguise,
   readYrUnitDisguise,
   yrInfantryDisguiseSignaturesMatch,
@@ -43,6 +44,33 @@ function fixture() {
 }
 
 describe('YR native terrain disguise selector', () => {
+  it("fades the controlled owner's own disguise around the blink (0x70ED80) and never an enemy's", () => {
+    const f = fixture();
+    const blend = (offset: number) => readYrDisguiseBlend(f.memory, UNIT, START + offset);
+    expect(blend(0)).toBeUndefined(); // Enemy view: opaque.
+    f.bytes[OWNER + D.human] = 1;
+    // Phase = offset + 64: 64..67 25 %, 68..75 50 %, 76..79 25 %, opaque, 112..115 25 %, 116..123 50 %, 124..127 25 %.
+    expect([-1, 0, 3, 4, 11, 12, 15, 16, 47, 48, 52, 59, 60, 63, 64].map(blend)).toEqual([
+      undefined,
+      0.75,
+      0.75,
+      0.5,
+      0.5,
+      0.75,
+      0.75,
+      undefined,
+      undefined,
+      0.75,
+      0.5,
+      0.5,
+      0.75,
+      0.75,
+      undefined,
+    ]);
+    f.bytes[UNIT + D.flag] = 0; // Not disguised: the callers do not ask.
+    expect(blend(4)).toBeUndefined();
+  });
+
   it('uses the selected tree and engine flag, never guesses from vehicle type or motion', () => {
     const f = fixture();
     const before = f.bytes.slice(UNIT, UNIT + 0x520);

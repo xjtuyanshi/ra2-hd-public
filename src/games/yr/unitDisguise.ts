@@ -66,6 +66,10 @@ export const YR_UNIT_DISGUISE_SIGNATURES: readonly { address: number; bytes: rea
   // TerrainTypeClass primary vtable's WhatAmI (+0x2C), and its constant result.
   { address: 0x7f5484, bytes: [0x30, 0xe3, 0x71, 0x00] },
   { address: 0x71e330, bytes: [0xb8, 0x25, 0x00, 0x00, 0x00, 0xc3] },
+  // TechnoClass +0x43C blend flags (0x70ED80): the phase add/mask and its first and last window bounds.
+  { address: 0x70edc7, bytes: [0x83, 0xc0, 0x40, 0x25, 0xff, 0x00, 0x00, 0x80] },
+  { address: 0x70edd8, bytes: [0x83, 0xf8, 0x40, 0x7c, 0x3e, 0x83, 0xf8, 0x44] },
+  { address: 0x70ee11, bytes: [0x3d, 0x80, 0x00, 0x00, 0x00, 0x7d, 0x03, 0x83, 0xce, 0x02] },
 ];
 
 /**
@@ -131,6 +135,37 @@ function readDisguiseActive(memory: GuestMemoryAccessor, techno: number, local: 
   if (!isPlausiblePointer(memory, cell, d.cellSensors + (index + 1) * 2)) return null;
   const count = (memory.u16(cell + d.cellSensors + index * 2) << 16) >> 16;
   return count <= 0;
+}
+
+/**
+ * Draw opacity the engine gives a disguised techno around its owner's blink, or undefined when drawn opaque.
+ * YR 1.001 TechnoClass virtual +0x43C (0x70ED80) ORs translucency blitter flags into the body draw from the same phase
+ * as ShouldDrawAsNormal, `(frame - start + 64) mod 256`: 64..67 and 76..79 TransLucent25 (0x2), 68..75 TransLucent50
+ * (0x4), and again 112..115 / 116..123 / 124..127 — so the tank fades into the tree and back. Every caller (DrawSHP
+ * 0x706317 / 0x706741, 0x707096, UnitClass 0x73B29A) asks only when the owner is controlled (0x50B6F0) and
+ * IsDisguised (+0xC4 = byte +0x1D8): enemies never see the fade.
+ */
+export function readYrDisguiseBlend(memory: GuestMemoryAccessor, techno: number, frame: number): number | undefined {
+  const d = YR_UNIT_DISGUISE;
+  if (!isPlausiblePointer(memory, techno, d.owner + 4) || memory.u8(techno + d.flag) !== 1) return undefined;
+  const owner = memory.u32(techno + d.owner);
+  const local = memory.u32(YR_STATE_GLOBALS.localHouse);
+  if (!isPlausiblePointer(memory, owner, d.playerControl + 1)) return undefined;
+  const controlled =
+    memory.u32(d.session) !== 0
+      ? owner === local
+      : memory.u8(owner + d.human) !== 0 || memory.u8(owner + d.playerControl) !== 0;
+  if (!controlled) return undefined;
+  return yrDisguiseBlendAt(((frame - memory.i32(techno + d.startFrame) + 64) | 0) % 256);
+}
+
+/** Opacity for a blink phase (see readYrDisguiseBlend); a negative signed remainder, like the engine's, is opaque. */
+export function yrDisguiseBlendAt(phase: number): number | undefined {
+  if ((phase >= 64 && phase < 68) || (phase >= 76 && phase < 80)) return 0.75;
+  if (phase >= 68 && phase < 76) return 0.5;
+  if ((phase >= 112 && phase < 116) || (phase >= 124 && phase < 128)) return 0.75;
+  if (phase >= 116 && phase < 124) return 0.5;
+  return undefined;
 }
 
 /** Terrain alternate types for UnitClass (Mirage Tank); Spy/infantry disguises use readYrInfantryDisguise. */

@@ -7,6 +7,7 @@ import { readYrUnitCargo, type YrUnitCargo } from './unitCargoState';
 import { readYrRocketTilt, readYrUnitShadowTilt, readYrUnitTilt, type YrUnitTilt } from './unitTilt';
 import {
   readYrInfantryDisguise,
+  readYrDisguiseBlend,
   readYrUnitDisguise,
   yrInfantryDisguiseSignaturesMatch,
   yrUnitDisguiseSignaturesMatch,
@@ -985,6 +986,11 @@ function readYrStateSnapshot(
     if (object.kind !== 'building') {
       const translucent = readChronoTranslucency(memory, object.id);
       if (translucent !== undefined) object.translucent = translucent;
+      // The owner's own disguised Mirage/Spy fades between its two pictures (TechnoClass +0x43C, unitDisguise.ts).
+      if (object.disguise) {
+        const blend = readYrDisguiseBlend(memory, object.id, frame);
+        if (blend !== undefined) object.translucent = Math.min(object.translucent ?? 1, blend);
+      }
       if (history.visibility) {
         // The cloak decides before anything else is drawn: an object the local player cannot see is not drawn at
         // all, one he sees through its cloak is translucent (the stronger of this and the chrono blend).
