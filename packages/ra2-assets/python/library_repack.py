@@ -180,7 +180,14 @@ def repack(source, output, max_side=1024, bundle_below=0, keep_single_family=Tru
                 kept_pages.append(old_page)
                 continue
             families = [(f'page:{old_page}', [record for _, records in families for record in records])]
-            page_side = -(-max(native_ref['width'], native_ref['height']) // MIP_ALIGN) * MIP_ALIGN
+            # As large as the GPU allows at this density (16,384 texels), so the page never splits in two (one more
+            # sprite layer); compacted only when one smaller page results, else the page stays as it is.
+            hd_scale = (library['spriteAtlasesHd'][old_page] or {}).get('scale', 1)
+            page_side = min(4096, 16384 // max(1, hd_scale)) // MIP_ALIGN * MIP_ALIGN
+            _, trial = aligned_pack(list(unique), 4, page_side)
+            if len(trial) > 1 or trial[0][0] * trial[0][1] >= native_ref['width'] * native_ref['height']:
+                kept_pages.append(old_page)
+                continue
         # A page that already holds one type family is as residency-efficient as it can be: its frames and files stay
         # exactly as they are. Moving them would only shift their texels against the page's mip grid (an odd-density
         # page, minified on screen, then shows different edge texels than the source did).
