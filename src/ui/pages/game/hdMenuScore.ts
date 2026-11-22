@@ -153,6 +153,17 @@ interface LoadedSide {
   bars?: ImageBitmap;
 }
 
+/** A drawn text: its main colour, horizontal ink extent (game px) and the ink colour of each column of its control. */
+export interface ScoreInk {
+  colour: string;
+  left: number;
+  right: number;
+  /** Per control column (from rect.x): the ink colour drawn there, or null. */
+  columns: (string | null)[];
+}
+
+const hex = (key: number) => `#${key.toString(16).padStart(6, '0')}`;
+
 /** What a verified native picture shows: the side, which rows carry a bar, and each drawn text's ink colour. */
 export interface ScorePlan {
   side: string;
@@ -160,7 +171,7 @@ export interface ScorePlan {
   /** All-digit texts read glyph by glyph from the picture (the counters while they count up). */
   numbers: Map<number, string>;
   /** Drawn texts: ink colour and the horizontal ink extent (game pixels) the game painted inside the control. */
-  ink: Map<number, { colour: string; left: number; right: number }>;
+  ink: Map<number, ScoreInk>;
 }
 
 export interface HdMenuScoreRenderer {
@@ -169,6 +180,8 @@ export interface HdMenuScoreRenderer {
    * An unverified picture (a held stand-in) reuses the last plan read from a verified one.
    */
   plan(view: MenuSnapshot, frame: VmFrame | null | undefined, verified: boolean): ScorePlan | null | undefined;
+  /** Why the last read was not certain (diagnostics only). */
+  readonly reason: string | undefined;
   /** Paint backdrop and drawn row bars in game coordinates; false until the side's device art is loaded. */
   drawBackground(ctx: CanvasRenderingContext2D, plan: ScorePlan): boolean;
   /** Another page is on screen: free the device-resolution art (the small 1x art stays for the next score page). */
@@ -190,7 +203,12 @@ export function readScorePlan(
   spec: Pick<ScoreArtManifest, 'size' | 'row'>,
   sides: Iterable<{ key: string; plain1x: Uint8ClampedArray; bars1x: Uint8ClampedArray }>,
   digits?: ScoreDigits | null,
+  why?: { reason?: string },
 ): ScorePlan | null {
+  const fail = (reason: string) => {
+    if (why) why.reason = reason;
+    return null;
+  };
   const [artW, artH] = spec.size;
   const [rowX, rowY, rowW, rowH] = spec.row;
   if (frame.width !== view.width || frame.height !== view.height || frame.width < artW || frame.height < artH)
@@ -218,7 +236,7 @@ export function readScorePlan(
       side = candidate;
     }
   }
-  if (!side) return null;
+  if (!side) return fail('side');
   const bars = side.bars1x;
   const plainArt = side.plain1x;
   const region = extractFrameRgbRegion(frame, {
@@ -249,12 +267,12 @@ export function readScorePlan(
         if (near(bars, art, region.rgb, p)) bar++;
         else if (near(plainArt, art, region.rgb, p)) plain++;
       }
-    if (total < 200) return null;
+    if (total < 200) return fail(`row${row}:evidence`);
     if (bar >= total * 0.75) rows.push(true);
     else if (plain >= total * 0.75) rows.push(false);
-    else return null;
+    else return fail(`row${row}:${bar}/${plain}/${total}`);
   }
-  const ink = new Map<number, { colour: string; left: number; right: number }>();
+  const ink = new Map<number, ScoreInk>();
   const numbers = new Map<number, string>();
   for (const control of view.controls) {
     if (!control.visible || !yrScoreTextControl(control.id) || !control.text) continue;
@@ -284,30 +302,52 @@ export function readScorePlan(
         keys[y * r.width + x] = key;
         if (diff >= INK_DIFFERENCE) counts.set(key, (counts.get(key) ?? 0) + 1);
       }
+    // Text colours: every colour the game used for clearly visible ink (the page types new characters in a lighter
+    // colour that settles to the player's colour, and pulses some rows), each with at least a few pixels.
+    const colours = new Set<number>();
     let best = -1;
     let most = 0;
-    for (const [key, count] of counts)
+    for (const [key, count] of counts) {
+      if (count >= 3) colours.add(key);
       if (count > most) {
         most = count;
         best = key;
       }
+    }
     // No ink: the game has not drawn this text (yet); the HD page leaves it absent as well.
-    if (most < 3) continue;
+    if (!colours.size) continue;
+    const mask = new Uint8Array(keys.length);
     let left = r.width;
     let right = -1;
+    const columnCounts: Map<number, number>[] = Array.from({ length: r.width }, () => new Map());
     for (let i = 0; i < keys.length; i++)
-      if (keys[i] === best) {
+      if (colours.has(keys[i]!)) {
+        mask[i] = 1;
         const x = i % r.width;
         if (x < left) left = x;
         if (x > right) right = x;
+        columnCounts[x]!.set(keys[i]!, (columnCounts[x]!.get(keys[i]!) ?? 0) + 1);
       }
-    ink.set(control.id, { colour: `#${best.toString(16).padStart(6, '0')}`, left: r.x + left, right: r.x + right + 1 });
+    const columns = columnCounts.map((m) => {
+      let key = -1;
+      let n = 0;
+      for (const [k, c] of m)
+        if (c > n) {
+          n = c;
+          key = k;
+        }
+      return key;
+    });
+    ink.set(control.id, {
+      colour: hex(best),
+      left: r.x + left,
+      right: r.x + right + 1,
+      columns: columns.map((key) => (key < 0 ? null : hex(key))),
+    });
     if (/^\d+$/.test(control.text)) {
       if (!digits) return null;
-      const mask = new Uint8Array(keys.length);
-      for (let i = 0; i < keys.length; i++) mask[i] = keys[i] === best ? 1 : 0;
       const value = readScoreDigits(mask, r.width, r.height, digits);
-      if (value === null) return null;
+      if (value === null) return fail(`digits:${control.id}`);
       numbers.set(control.id, value);
     }
   }
@@ -336,6 +376,7 @@ export function createHdMenuScoreRenderer(
   let last: { frame: VmFrame; generation: number | undefined; plan: ScorePlan | null } | null = null;
   let held: ScorePlan | null = null;
   let digits: ScoreDigits | null = null;
+  const why: { reason?: string } = {};
 
   const pixels = async (file: string) => {
     const bitmap = await load(file);
@@ -401,6 +442,9 @@ export function createHdMenuScoreRenderer(
   };
 
   return {
+    get reason() {
+      return why.reason;
+    },
     plan(view, frame, verified) {
       if (failed) return null;
       if (sides.size === 0) {
@@ -409,7 +453,8 @@ export function createHdMenuScoreRenderer(
       }
       if (!verified || !frame) return held;
       if (last && last.frame === frame && last.generation === view.generation) return last.plan;
-      const plan = readScorePlan(view, frame, spec, sides.values(), digits);
+      why.reason = undefined;
+      const plan = readScorePlan(view, frame, spec, sides.values(), digits, why);
       last = { frame, generation: view.generation, plan };
       held = plan;
       if (plan) loadLarge(sides.get(plan.side)!);

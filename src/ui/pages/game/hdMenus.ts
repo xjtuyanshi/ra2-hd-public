@@ -37,6 +37,7 @@ import {
   validScoreArtManifest,
   type HdMenuScoreRenderer,
   type ScoreArtManifest,
+  type ScoreInk,
 } from './hdMenuScore';
 
 interface ButtonArt {
@@ -370,34 +371,97 @@ function retainOriginalControl(ctx: CanvasRenderingContext2D, r: Rect): void {
   // YR paints its outer bevel three pixels outside the logical input rectangle.
   ctx.clearRect(r.x - 3, r.y - 3, r.width + 6, r.height + 6);
 }
+/** Where a score text starts (game x): the game lays out the whole string by its alignment, then reveals it. */
+function scoreTextOrigin(text: string, control: Pick<MenuControlSnapshot, 'rect' | 'style'>, font: YrMenuFont) {
+  const line = layoutYrMenuText(text, font)?.[0];
+  if (!line) return null;
+  const r = control.rect;
+  const align = scoreTextAlign(control);
+  return align === 'center' ? r.x + (r.width - line.width) / 2 : align === 'right' ? r.x + r.width - line.width : r.x;
+}
+
+function inkSpan(text: string, font: YrMenuFont): [number, number] | null {
+  const lines = layoutYrMenuText(text, font);
+  if (!lines || lines.length !== 1) return null;
+  const inked = lines[0]!.glyphs.filter((glyph) => glyph.ink.width && glyph.ink.height);
+  if (!inked.length) return null;
+  return [
+    Math.min(...inked.map((glyph) => glyph.x + glyph.ink.x)),
+    Math.max(...inked.map((glyph) => glyph.x + glyph.ink.x + glyph.ink.width)),
+  ];
+}
+
 /**
- * The part of a score text the game has painted so far. The page types its captions and names in character by
- * character; the snapshot holds the whole string, the picture the typed prefix. The prefix whose laid-out ink spans
- * the ink found in the picture (within a pixel or two) is drawn; none matching means uncertain (null).
+ * The part of a score text the game has painted so far, and where it starts. The page types every text in character
+ * by character at the place of the whole string (a right-aligned value grows to the right from its final start); the
+ * snapshot holds the whole string, the picture the typed prefix. The prefix whose ink spans the ink found in the
+ * picture (within two pixels) is drawn; a value read glyph by glyph (`read`) must be such a prefix, or else a whole
+ * value of its own aligned like the control. Nothing matching means uncertain (null).
  */
 export function scoreVisibleText(
   text: string,
   control: Pick<MenuControlSnapshot, 'rect' | 'style'>,
   drawn: { left: number; right: number },
   font: YrMenuFont,
-): string | null {
+  read?: string,
+): { text: string; x: number } | null {
+  const fullOrigin = scoreTextOrigin(text, control, font);
+  if (fullOrigin === null) return null;
+  const fits = (candidate: string, origin: number) => {
+    const span = inkSpan(candidate, font);
+    return !!span && Math.abs(origin + span[0] - drawn.left) <= 2 && Math.abs(origin + span[1] - drawn.right) <= 2;
+  };
+  if (read !== undefined) {
+    if (text.startsWith(read) && fits(read, fullOrigin)) return { text: read, x: fullOrigin };
+    const own = scoreTextOrigin(read, control, font);
+    return own !== null && fits(read, own) ? { text: read, x: own } : null;
+  }
   const chars = Array.from(text);
-  const align = scoreTextAlign(control);
   for (let count = chars.length; count > 0; count--) {
     const prefix = chars.slice(0, count).join('');
-    const lines = layoutYrMenuText(prefix, font);
-    const line = lines?.[0];
-    if (!line || lines!.length !== 1) return null;
-    const inked = line.glyphs.filter((glyph) => glyph.ink.width && glyph.ink.height);
-    if (!inked.length) continue;
-    const inkLeft = Math.min(...inked.map((glyph) => glyph.x + glyph.ink.x));
-    const inkRight = Math.max(...inked.map((glyph) => glyph.x + glyph.ink.x + glyph.ink.width));
-    const r = control.rect;
-    const origin =
-      align === 'center' ? r.x + (r.width - line.width) / 2 : align === 'right' ? r.x + r.width - line.width : r.x;
-    if (Math.abs(origin + inkLeft - drawn.left) <= 2 && Math.abs(origin + inkRight - drawn.right) <= 2) return prefix;
+    if (fits(prefix, fullOrigin)) return { text: prefix, x: fullOrigin };
   }
   return null;
+}
+
+/** Horizontal runs (game x) of a drawn score text that share one ink colour, split between glyphs. */
+export function scoreColourRuns(
+  shown: { text: string; x: number },
+  control: Pick<MenuControlSnapshot, 'rect'>,
+  ink: ScoreInk,
+  font: YrMenuFont,
+): { left: number; right: number; colour: string }[] {
+  const line = layoutYrMenuText(shown.text, font)?.[0];
+  const r = control.rect;
+  if (!line) return [{ left: r.x, right: r.x + r.width, colour: ink.colour }];
+  const glyphs = line.glyphs
+    .filter((g) => g.ink.width && g.ink.height)
+    .map((g) => {
+      const left = shown.x + g.x + g.ink.x;
+      const right = left + g.ink.width;
+      const counts = new Map<string, number>();
+      for (let x = Math.floor(left); x < Math.ceil(right); x++) {
+        const colour = ink.columns[x - r.x];
+        if (colour) counts.set(colour, (counts.get(colour) ?? 0) + 1);
+      }
+      let colour = ink.colour;
+      let most = 0;
+      for (const [c, n] of counts)
+        if (n > most) {
+          most = n;
+          colour = c;
+        }
+      return { left, right, colour };
+    });
+  const runs: { left: number; right: number; colour: string }[] = [];
+  glyphs.forEach((g, index) => {
+    const next = glyphs[index + 1];
+    const split = next ? (g.right + next.left) / 2 : r.x + r.width;
+    const last = runs.at(-1);
+    if (last && last.colour === g.colour) last.right = split;
+    else runs.push({ left: last ? last.right : r.x, right: split, colour: g.colour });
+  });
+  return runs.length ? runs : [{ left: r.x, right: r.x + r.width, colour: ink.colour }];
 }
 
 export interface HdMenus {
@@ -671,7 +735,7 @@ export async function startHdMenus(
         return;
       }
       let scorePlan: ReturnType<HdMenuScoreRenderer['plan']> = null;
-      const scoreTexts = new Map<number, string>();
+      const scoreTexts = new Map<number, { text: string; x: number }>();
       if (screen !== 'score') scoreRenderer?.release();
       else {
         if (!font) {
@@ -684,16 +748,18 @@ export async function startHdMenus(
         scorePlan = scoreRenderer ? scoreRenderer.plan(view, liveFrame, verifiedFrame) : null;
         if (!scorePlan) {
           hide(scorePlan === undefined ? 'score-art-loading' : 'score-uncertain');
+          if (scorePlan === null && scoreRenderer?.reason) canvas.dataset.fallbackDetail = scoreRenderer.reason;
           return;
         }
         for (const [index, control] of controls.entries()) {
           const drawn = scorePlan.ink.get(control.id);
           if (!drawn) continue;
           // Counters are read digit by digit; captions and names are typed prefixes.
-          const shown = scorePlan.numbers.get(control.id) ?? scoreVisibleText(texts[index] ?? '', control, drawn, font);
+          const shown = scoreVisibleText(texts[index] ?? '', control, drawn, font, scorePlan.numbers.get(control.id));
           if (shown === null) {
             // The picture shows ink this text cannot explain: keep the original page.
             hide('score-text-uncertain');
+            canvas.dataset.fallbackDetail = `${control.id}:${drawn.left}-${drawn.right}`;
             return;
           }
           scoreTexts.set(control.id, shown);
@@ -764,8 +830,32 @@ export async function startHdMenus(
           // Only texts the game has drawn, in the colour it drew them; top-aligned like the source painter.
           const drawn = scorePlan?.ink.get(control.id);
           const shown = scoreTexts.get(control.id);
-          if (shown && drawn)
-            drawControlText(ctx, shown, r, true, scoreTextAlign(control), false, font, true, 0, drawn.colour);
+          if (shown && drawn && font) {
+            // Each glyph in the colour the game drew it (new characters flash lighter while typing).
+            for (const run of scoreColourRuns(shown, control, drawn, font)) {
+              ctx.save();
+              ctx.beginPath();
+              ctx.rect(run.left, r.y, run.right - run.left, r.height);
+              ctx.clip();
+              // Left-aligned at the start the game used for the whole string; the control still clips it.
+              ctx.beginPath();
+              ctx.rect(r.x, r.y, r.width, r.height);
+              ctx.clip();
+              drawControlText(
+                ctx,
+                shown.text,
+                { x: shown.x, y: r.y, width: r.x + r.width - shown.x, height: r.height },
+                true,
+                'left',
+                false,
+                font,
+                true,
+                0,
+                run.colour,
+              );
+              ctx.restore();
+            }
+          }
           return;
         }
         if (screen === 'setup' && control.id === 1696) {
@@ -976,6 +1066,7 @@ export async function startHdMenus(
         delete canvas.dataset.held;
       }
       delete canvas.dataset.fallback;
+      delete canvas.dataset.fallbackDetail;
     };
     const schedule = () => {
       if (!disposed && request === null) request = requestAnimationFrame(render);

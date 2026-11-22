@@ -195,7 +195,9 @@ describe('score page read-back at the real geometry', () => {
     )!;
     expect(plan.side).toBe('0');
     expect(plan.rows).toEqual([true, true, true, true, false, false, false, false, false, false]);
-    expect(plan.ink.get(1041)).toEqual({ colour: '#2169d6', left: 99, right: 167 });
+    expect(plan.ink.get(1041)).toMatchObject({ colour: '#2169d6', left: 99, right: 167 });
+    expect(plan.ink.get(1041)!.columns[0]).toBe('#2169d6');
+    expect(plan.ink.get(1041)!.columns[100]).toBeNull();
   });
   it('treats an undrawn text as absent and a half-painted row as uncertain', () => {
     expect(readScorePlan(snapshot([name]), frameOf(2), { size, row }, sides)!.ink.has(1041)).toBe(false);
@@ -212,11 +214,16 @@ describe('typed score text', () => {
   })!;
   const left = { rect: { x: 100, y: 0, width: 60, height: 17 }, style: 0x50000000 };
   it('draws the prefix whose ink matches the picture, and refuses ink it cannot explain', () => {
-    expect(scoreVisibleText('AB', left, { left: 100, right: 107 }, font)).toBe('A');
-    expect(scoreVisibleText('AB', left, { left: 100, right: 114 }, font)).toBe('AB');
+    expect(scoreVisibleText('AB', left, { left: 100, right: 107 }, font)).toEqual({ text: 'A', x: 100 });
+    expect(scoreVisibleText('AB', left, { left: 100, right: 114 }, font)).toEqual({ text: 'AB', x: 100 });
     expect(scoreVisibleText('AB', left, { left: 100, right: 130 }, font)).toBeNull();
     const right = { rect: { x: 100, y: 0, width: 60, height: 17 }, style: 0x50000002 };
-    expect(scoreVisibleText('11', right, { left: 149, right: 159 }, font)).toBe('11');
+    // '111' is 18 wide: it starts at 142; a typed '1' and '11' grow from there.
+    expect(scoreVisibleText('111', right, { left: 143, right: 146 }, font)).toEqual({ text: '1', x: 142 });
+    expect(scoreVisibleText('111', right, { left: 143, right: 152 }, font, '11')).toEqual({ text: '11', x: 142 });
+    // A value that is no prefix stands on its own, aligned like the control.
+    expect(scoreVisibleText('111', right, { left: 120, right: 123 }, font, '1')).toBeNull();
+    expect(scoreVisibleText('2', right, { left: 155, right: 158 }, font, '1')).toEqual({ text: '1', x: 154 });
   });
 });
 
