@@ -704,6 +704,15 @@ In native play the fastest level draws at least 60 frames a second where the dis
 120 and 240 Hz displays draw 60 either way and a slower display every refresh. The emulator backend keeps the "at most
 60" rule, because its frames cost the game speed. The lower levels are unchanged.
 
+**Main-thread cost of a big on-screen battle** (perf8, staged 600-unit clash). Three's per-draw work is most of the
+frame, so draws are kept down without changing pixels: the four penumbra twins of a part's ground shadow draw as one
+4-instance draw (`VoxelShadowBatch` in `packages/hd-renderer/src/ra2/voxelShadow.ts`: each instance carries its twin's
+world matrix and depth plane, twin order kept); the water mirror is not rendered while no water is in view and leaves out
+units whose mirrored box (plus a 0.3 NDC ripple margin) reaches no water cell on screen (`mirrorCull.ts`); the frame copy
+of translucent effects keeps one texture per drawing size (`viewportBackdrop.ts`, three's shared copy was reallocated on
+every copy at the mirror's size). `globalThis.__hdShadowBatch = false` and `globalThis.__hdMirrorCull = false` switch the
+first two off for same-frame comparisons.
+
 `?hd-scale=<0.5..1>` draws the HD scene at that share of the device pixels per axis and lets the compositor scale the
 canvas up; the default 1 is one buffer pixel per device pixel. It is an opt-in quality trade for GPUs that cannot fill
 a high-density display in time, never applied by the page itself.
