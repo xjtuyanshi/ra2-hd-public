@@ -1045,6 +1045,7 @@ export async function startVmPage(canvas: HTMLCanvasElement, resumedSource?: Gam
       // the score screen (and other end-of-match pages) is also 800×600, and a restart there would discard it.
       (vm.runtimeInfo.backend === 'native' &&
         shell !== null &&
+        shell !== 'score' &&
         requestedResolution !== null &&
         (requestedResolution.width > 800 || requestedResolution.height > 600) &&
         menu.width === 800 &&
