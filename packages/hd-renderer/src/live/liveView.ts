@@ -98,7 +98,7 @@ import { LiveBeams } from './beams';
 import { CAPTURABLE_BUILDINGS, EXTRA_LIGHT, NORMALIZED_BUILDINGS, SMOKE_SYSTEMS } from './effectTable';
 import { BuildingLightGate, buildingLightOverlay, buildingLightSources } from './buildingLights';
 import { BuildingVisualHistory } from './buildingVisualHistory';
-import { DEPLOY_TARGETS, cellArtPages, overlayTypePages } from './artAhead';
+import { DEPLOY_TARGETS, FACTORY_TYPES, cellArtPages, factorySide, overlayTypePages } from './artAhead';
 import { HeldPicture } from './heldPicture';
 import { PageGate, PageUploader, type PageUpload } from '../pageUpload';
 import { countCompilations } from '../compileCounter';
@@ -448,6 +448,12 @@ const LEPTONS_PER_LEVEL = 104;
  * outside the view in the picture.
  */
 const OFF_VIEW_MARGIN_PX = 360;
+/**
+ * Extra engine pixels for buildings (and what stands in for one): their anchor is the top cell of the foundation and
+ * their art reaches up to six cells across and as high again (the largest stock foundations, tall civilian blocks),
+ * so a building is dropped only when even its far corner cannot reach the widened view.
+ */
+const BUILDING_OFF_VIEW_EXTRA_PX = 480;
 
 interface ViewBounds {
   left: number;
@@ -457,10 +463,12 @@ interface ViewBounds {
 }
 
 /** Whether an object's anchor (engine pixel of its cell position and height) lies inside `bounds`. */
-export function insideBounds(bounds: ViewBounds, object: { x: number; y: number; z: number }): boolean {
+export function insideBounds(bounds: ViewBounds, object: { x: number; y: number; z: number }, extra = 0): boolean {
   const px = ((object.x - object.y) * 30) / LEPTONS_PER_CELL;
   const py = ((object.x + object.y) * 15) / LEPTONS_PER_CELL - (object.z * 15) / LEPTONS_PER_LEVEL;
-  return px >= bounds.left && px <= bounds.right && py >= bounds.top && py <= bounds.bottom;
+  return (
+    px >= bounds.left - extra && px <= bounds.right + extra && py >= bounds.top - extra && py <= bounds.bottom + extra
+  );
 }
 
 /** Cells of the map's own tiberium overlays (the static map cache's self-lit overlays), ascending. */
@@ -923,6 +931,12 @@ export class LiveView {
   private readonly preparedTypes = new Set<string>();
   private readonly aheadPages = new Set<number>();
   private readonly aheadVoxels = new Set<string>();
+  /** Houses whose side is known (prepareFactoryTypes); cleared with the match's timeline. */
+  private readonly factoryHouses = new Set<number>();
+  /** Units the match's houses can build, per owner colour, still to prepare (stepAhead): `type:colorIndex`. */
+  private readonly aheadUnits = new Map<string, { type: string; colorIndex: number }>();
+  /** Redraw textures whose pages are in and that may not be on the GPU yet (stepAhead uploads a few per frame). */
+  private readonly aheadTextures: Texture[] = [];
   /** Set while applyObjects draws a sprite object whose type still waits for pages (see beginPicture). */
   private picture: Picture | null = null;
   private readonly pictureScratch: Picture = { sprites: [], indexed: [], keys: [], count: 0, incomplete: false };
@@ -1130,6 +1144,9 @@ export class LiveView {
     this.root.name = 'live-objects';
     hd.scene.add(this.root);
     this.voxelUnits = new VoxelUnits(hd, world, cache, options.libraryBase, options);
+    this.voxelUnits.setProjectionTextureSink((textures) => {
+      for (const texture of textures) this.aheadTextures.push(texture);
+    });
     // Atlas pages go to the GPU as decoded bitmaps (no main-thread repack of their 16.7 M pixels), in strips over
     // the following frames (render() steps the uploader).
     this.pageUploads = new PageUploader(hd.renderer);
@@ -1644,6 +1661,7 @@ export class LiveView {
     if (current && snapshot.frame < current.snapshot.frame) {
       // Loading an earlier save or starting another match establishes a new appearance timeline.
       this.appearances.clear();
+      this.factoryHouses?.clear();
       this.firstFrame = null;
       this.firstMissingCellsAt = undefined;
       this.publishedCells = this.warnedCells = false;
@@ -1697,6 +1715,7 @@ export class LiveView {
     for (const house of snapshot.houses) this.houseColour.set(house.index, house.colorIndex);
     const library = this.library;
     this.civilian = civilianHouses(snapshot, library ? (type) => !!library.type(type)?.building?.buildup : null);
+    if (!this.warming) this.prepareFactoryTypes(snapshot);
     const effects = visibleObjectEffects(snapshot);
     this.buildingAnims = indexBuildingAnims(effects?.anims);
     this.buildingAnimMatches.clear();
@@ -1872,7 +1891,20 @@ export class LiveView {
       light.fade = this.hd.lightField.sourceFade(light.key, now);
     }
     this.hd.lightField.retainSources(this.activeSourceKeys);
-    const overlay = buildingLightOverlay(lights, snapshot?.frame ?? 0, now, {
+    // The lit windows' discs and the plasma arcs are drawn on screen only: building them for every lit building on
+    // the map (Tesla coils' arc search included) was a per-frame cost that grew with the map, not with the view.
+    const near =
+      this.outOfSight || this.hd.warming || !this.current ? null : this.nearViewBounds(this.previous, this.current);
+    const drawn = near
+      ? lights.filter((light) =>
+          insideBounds(
+            near,
+            { x: (light.headX ?? light.x) * LEPTONS_PER_CELL, y: (light.headZ ?? light.z) * LEPTONS_PER_CELL, z: 0 },
+            BUILDING_OFF_VIEW_EXTRA_PX,
+          ),
+        )
+      : lights;
+    const overlay = buildingLightOverlay(drawn, snapshot?.frame ?? 0, now, {
       right: this.hd.emissiveOverlay.cameraRight.value,
       up: this.hd.emissiveOverlay.cameraUp.value,
       toCamera: this.hd.emissiveOverlay.toCamera.value,
@@ -2467,6 +2499,10 @@ export class LiveView {
     if (this.standInWarmHd) for (const texture of Object.values(this.standInWarmHd)) texture.dispose();
     this.standInWarmHd = null;
     for (const visual of this.visuals.values()) this.removeVisual(visual);
+    // Test presentations replace VoxelUnits and skip the constructor.
+    this.voxelUnits.setProjectionTextureSink?.(null);
+    if (this.aheadTextures) this.aheadTextures.length = 0;
+    this.aheadUnits?.clear();
     this.voxelUnits.disposeAll();
     this.pageUploads.dispose();
     this.volumetricBlasts.dispose();
@@ -2593,7 +2629,9 @@ export class LiveView {
 
     const libType = this.library?.type(typeId);
     const libSprite = libType?.sprite ? this.library?.library.sprites[libType.sprite] : undefined;
-    const mapSprite = !libSprite ? this.cache.manifest.sprites[`building:${typeId}`] ?? this.cache.manifest.sprites[typeId] : undefined;
+    const mapSprite = !libSprite
+      ? (this.cache.manifest.sprites[`building:${typeId}`] ?? this.cache.manifest.sprites[typeId])
+      : undefined;
     const sprite = libSprite ?? mapSprite;
     const frameArt = sprite?.frames[frame];
     if (!sprite || !frameArt) return null;
@@ -2794,8 +2832,12 @@ export class LiveView {
       // whole sprite/voxel, including tall art crossing the edge. InvisibleInGame types still never draw.
       const hidden =
         !!object.nativeHidden || !!visual.libraryType?.invisible || !!this.cache.lights?.types[object.type]?.invisible;
+      // Off the view (widened, see OFF_VIEW_MARGIN_PX) nothing of an object is posed, queued or drawn, whatever
+      // draws it: voxel units, SHP units and infantry, buildings. Before this only voxel units were left out, and the
+      // frame's main-thread time grew with the map's population at the same objects on screen (10.5 to 16.9 ms from
+      // about 250 to 590 objects on the map with 15 to 28 on screen: stress run of 2026-11-21).
       const offView =
-        !hidden && !!near && visual.mode === 'voxel' && object.kind !== 'building' && !insideBounds(near, object);
+        !hidden && !!near && !insideBounds(near, object, object.kind === 'building' ? BUILDING_OFF_VIEW_EXTRA_PX : 0);
       const shown = !hidden && !offView;
       if (visual.root.visible !== shown) this.painterDirty = true;
       visual.root.visible = shown;
@@ -4375,8 +4417,9 @@ export class LiveView {
    * that waits its turn). A page stays listed until its layer exists with everything the look wants.
    */
   private stepAhead(): void {
+    this.uploadAheadTextures();
     const library = this.library;
-    if (!library || (!this.aheadPages.size && !this.aheadVoxels.size)) return;
+    if (!library || (!this.aheadPages.size && !this.aheadVoxels.size && !this.aheadUnits?.size)) return;
     const windowsWanted = this.hd.windowsWanted();
     const materialsWanted = this.hd.materialsWanted();
     let built = 0;
@@ -4398,7 +4441,14 @@ export class LiveView {
       this.aheadPages.delete(page);
     }
     // A model's mesh is built off this thread and counts as art on its way: not before the view is shown.
-    if (!this.aheadVoxels.size || this.outOfSight) return;
+    if (this.outOfSight) return;
+    this.stepLocalVoxels(library);
+    this.stepFactoryTypes(library);
+  }
+
+  /** The local player's upcoming voxel types (prepare), in the local house's colours. */
+  private stepLocalVoxels(library: LiveLibrary): void {
+    if (!this.aheadVoxels.size) return;
     const local = this.current?.snapshot.localHouse;
     const colorIndex = local === undefined ? undefined : this.houseColour.get(local);
     const paletteKey = colorIndex === undefined ? undefined : this.housePaletteKeys.get(colorIndex);
@@ -4413,6 +4463,81 @@ export class LiveView {
           : !voxel || library.voxelFailed(voxel)
       )
         this.aheadVoxels.delete(id);
+    }
+  }
+
+  /**
+   * Note the side of every house that shows one (its construction yard or MCV, see factorySide) and list the
+   * vehicles and aircraft that side builds (FACTORY_TYPES) in that house's colours, for stepFactoryTypes. Cheap once
+   * every house is known: the objects are only looked at while a playing house has no side yet.
+   */
+  private prepareFactoryTypes(snapshot: LiveSnapshot): void {
+    if (!this.factoryHouses) return;
+    let open = false;
+    for (const house of snapshot.houses)
+      if (!this.factoryHouses.has(house.index) && !this.civilian.has(house.index) && !house.civilian) open = true;
+    if (!open) return;
+    for (const object of snapshot.objects) {
+      if (this.factoryHouses.has(object.owner) || this.civilian.has(object.owner)) continue;
+      const side = factorySide(object.type);
+      if (!side) continue;
+      this.factoryHouses.add(object.owner);
+      const colorIndex = this.houseColour.get(object.owner);
+      if (colorIndex === undefined || colorIndex < 0) continue;
+      for (const type of FACTORY_TYPES[side]) this.aheadUnits.set(`${type}:${colorIndex}`, { type, colorIndex });
+    }
+  }
+
+  /**
+   * One unit kind of aheadUnits per frame, and only while nothing else is being meshed or fetched for voxel units
+   * (a unit on screen always goes first): its model mesh is built in the smoothing Workers, its redraw pages are
+   * fetched and decoded off this thread, and its parts are made in the owner's colours, so the frame a factory first
+   * delivers it only draws. SHP units get their pages through prepare(). Nothing here holds up the match start: it
+   * begins once the view is shown and its opening art is in.
+   */
+  private stepFactoryTypes(library: LiveLibrary): void {
+    if (!this.aheadUnits?.size || this.settled < 1 || this.voxelUnits.loading > 0) return;
+    for (const [key, entry] of this.aheadUnits) {
+      const type = library.type(entry.type);
+      const paletteKey = this.housePaletteKeys.get(entry.colorIndex);
+      if (!type || paletteKey === undefined || (!type.voxel && !type.sprite)) {
+        this.aheadUnits.delete(key);
+        continue;
+      }
+      if (!type.voxel) {
+        this.prepare([entry.type], false);
+        this.aheadUnits.delete(key);
+        continue;
+      }
+      if (library.voxelFailed(type.voxel)) {
+        this.aheadUnits.delete(key);
+        continue;
+      }
+      const source = this.voxelSource(entry.type, paletteKey);
+      // The model file is still on its way (fetched ahead, LiveLibrary.preloadVoxels): the next frame asks again.
+      if (!source) return;
+      if (this.voxelUnits.prepare(source.model, source.key, source.cacheKey)) {
+        this.aheadUnits.delete(key);
+        continue;
+      }
+      return;
+    }
+  }
+
+  /**
+   * Put redraw textures whose pages are in on the GPU before a unit draws them, one per frame (each is at most a few
+   * million pixels: about a millisecond), through the page uploader so a large one goes in strips. A texture a unit
+   * drew first is already up to date and costs nothing here.
+   */
+  private uploadAheadTextures(): void {
+    // Test presentations build the view without its constructor: no queue, nothing to upload.
+    const texture = this.aheadTextures?.shift();
+    if (!texture) return;
+    try {
+      void Promise.resolve(this.pageUploads.upload(texture, () => true)).catch(() => {});
+    } catch {
+      // A disposed uploader (the view is going): nothing to put on the GPU any more.
+      this.aheadTextures.length = 0;
     }
   }
 

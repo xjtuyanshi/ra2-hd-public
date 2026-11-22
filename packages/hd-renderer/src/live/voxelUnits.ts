@@ -131,6 +131,14 @@ export class VoxelUnits {
           : createSmoothVoxelPool();
   }
 
+  /**
+   * Where a redraw's textures go once its pages are in, before a unit draws them (VoxelProjectionLibrary.onLoaded);
+   * null detaches. The owning view uploads them a few per frame.
+   */
+  setProjectionTextureSink(sink: VoxelProjectionLibrary['onLoaded']): void {
+    if (this.projections) this.projections.onLoaded = sink;
+  }
+
   /** Meshes being built and redraw projections being fetched: art that was asked for and is not on screen yet. */
   get loading(): number {
     return this.meshing.size + this.pending.size;

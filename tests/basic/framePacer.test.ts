@@ -74,17 +74,42 @@ describe('which display frames a paced view draws', () => {
     expect(pacer.due(8)).toBe(false);
   });
 
-  it('estimates the display interval from the shortest of the last frames and ignores pauses', () => {
+  it('estimates the display interval from the period the last frames show and ignores pauses', () => {
     const pacer = new FramePacer();
     expect(pacer.refreshMs).toBeNull();
     expect(pacer.stride).toBe(1);
     expect(pacer.pacedIntervalMs).toBeNull();
     let at = 0;
     for (const interval of [8.3, 16.7, 8.4, 4000, 8.3, 25, 0.2]) pacer.due((at += interval));
-    expect(pacer.refreshMs).toBeCloseTo(8.3, 6);
+    // Too few intervals for a period yet.
+    expect(pacer.refreshMs).toBeNull();
+    for (let i = 0; i < 12; i++) pacer.due((at += i % 3 ? 8.3 : 16.6));
+    expect(pacer.refreshMs).toBeCloseTo(8.3, 1);
     // Older intervals leave the window: a display switched to 60 Hz is noticed.
     for (let i = 0; i < 40; i++) pacer.due((at += 16.7));
     expect(pacer.refreshMs).toBeCloseTo(16.7, 6);
+  });
+
+  it('does not take the period from jitter: an unfocused 165 Hz page with stray short callbacks', () => {
+    const pacer = new FramePacer({ displayRefreshMs: () => null, fastestAtLeast: true, sharedDrawingScheduler: false });
+    let at = 0;
+    for (let i = 0; i < 64; i++) pacer.due((at += i % 11 === 3 ? 4.8 : i % 2 ? 6.3 : 5.8));
+    expect(pacer.refreshMs! > 5.7 && pacer.refreshMs! < 6.4).toBe(true);
+    expect(pacer.stride).toBe(2);
+  });
+
+  it('follows the display reference from the frame it arrives (the tier is chosen again)', () => {
+    let reference: number | null = null;
+    const pacer = new FramePacer({
+      displayRefreshMs: () => reference,
+      fastestAtLeast: true,
+      sharedDrawingScheduler: false,
+    });
+    // No reference and no callbacks yet: the level's own cap.
+    expect(pacer.rate).toBe(60);
+    reference = 1000 / 165;
+    expect(pacer.stride).toBe(2);
+    expect(pacer.rate).toBe(82.5);
   });
 
   it('holds a fixed rate when that is all it is given', () => {

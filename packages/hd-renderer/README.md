@@ -231,8 +231,9 @@ antenna or barrel shortens) are locked. A silhouette probe over every vehicle wi
 draws far fewer projected-mesh triangles (see perf measurements). `vsmooth=lodError:0` keeps every lattice triangle. Mesh
 cache version 4.
 
-**Units off the shown view cost nothing (`live/liveView.ts` `OFF_VIEW_MARGIN_PX`).** While the view is shown, a voxel
-unit whose anchor lies outside the views the frame interpolates between, widened by 360 engine pixels (shadows,
+**Objects off the shown view cost nothing (`live/liveView.ts` `OFF_VIEW_MARGIN_PX`).** While the view is shown, an
+object of any kind (voxel and SHP units, infantry, and buildings with `BUILDING_OFF_VIEW_EXTRA_PX` more for their
+foundation and height; until 2026-11-21 only voxel units) whose anchor lies outside the views the frame interpolates between, widened by 360 engine pixels (shadows,
 reflections and lights of units just outside stay in the picture), is hidden with its whole subtree and its matrices
 are not updated (`matrixWorldAutoUpdate = false`): no pose, no shadow-copy or contact placement, no draw. It comes back
 posed at its current place. Out of sight (preparation, warm frames) nothing is culled, so the warm-up still builds
@@ -246,6 +247,14 @@ view (3036x2150 buffer, perf benchmark of 2026-11-19): render objects per frame 
 once more into its mirror tile. Objects that lie flat on the ground or on the water (a voxel unit's shadow copies,
 its waterline foam and reflection decal) set their layers to this one: the scene's own camera enables it, the mirror
 cameras do not. With four water levels in view most of the mirror draws were such twins.
+
+**Factory types warmed during the match (`live/artAhead.ts` `FACTORY_TYPES`, `LiveView.stepFactoryTypes`).** Each
+house's side is read from its construction yard or MCV; the vehicles and aircraft that side builds (YR 1.001 rules,
+as a hint) are prepared one per frame in that house's colours while no other voxel art is loading: mesh in the
+smoothing Workers (kept for the whole session), redraw pages fetched and decoded off the page thread (the shadow
+layers in `ra2/projectionShadowWorker.ts`), parts made, and the redraw textures put on the GPU one per frame
+(`VoxelProjectionLibrary.onLoaded`). The first unit of a type out of a factory then only draws; in a 23-minute
+8-house match 11 of 13 hitches over 50 ms had come with a type's first appearance.
 
 **Pipelines compiled off the frame (`src/asyncPipelines.ts`, `HdRenderer.enableAsyncPipelines`).** For views that
 are watched live. The draw loop's pipeline requests take three's asynchronous path; an object is drawn from the
@@ -1640,8 +1649,9 @@ Use `?vlook=remaster&vproj=vehicles-hd` for [projected vehicle redraws](#project
   The thin `voxelSmoothGeometry.ts` wrapper merges sections in `buildSmoothPartGeometry`. Original bounds,
   section transforms, normal tables, voxel scale, turret pivots and flattened shadow geometry are retained.
 - A live view builds these meshes off the thread that presents frames: `VoxelUnits` owns a `SmoothVoxelPool`
-  (`src/ra2/voxelSmoothPool.ts`, up to four `voxelSmoothWorker.ts` Workers, closed after 20 idle seconds and when
-  the view is disposed). `VoxelUnits.geometryReady(model)` starts the build and answers false until
+  (`src/ra2/voxelSmoothPool.ts`, up to four `voxelSmoothWorker.ts` Workers started on demand and kept for
+  the whole session, closed when the view is disposed: an idle close made every later new type reload the
+  Worker's module graph inside its first-appearance hitch). `VoxelUnits.geometryReady(model)` starts the build and answers false until
   `prepareSmoothVoxelGeometry` has filled the same per-model cache `buildSmoothVoxelGeometry` reads;
   `VoxelUnits.revision` changes when it has. Without Workers (tests, other hosts, `smoothBuilder: null`) and in
   static worlds (`loadRa2World`) the mesh is built in place as before; a Worker that fails falls back to that once,

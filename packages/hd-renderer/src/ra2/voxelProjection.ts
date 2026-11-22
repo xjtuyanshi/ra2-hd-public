@@ -17,6 +17,8 @@ import {
   Vector4,
 } from 'three/webgpu';
 import { uniform } from 'three/tsl';
+import { decodeShadowLayers } from './projectionShadowDecode';
+import type { ShadowDecodeReply, ShadowDecodeRequest } from './projectionShadowWorker';
 import { DEFAULT_ATMOSPHERE_NODES, type AtmosphereNodes } from '../atmosphere';
 import { textureSlot } from '../materialSlots';
 import {
@@ -294,6 +296,24 @@ async function loadAtlas(
   return texture;
 }
 
+/** Every distinct texture of an asset and its variants, in part order. */
+export function projectionTextures(asset: VoxelProjectionAsset): Texture[] {
+  const textures = new Set<Texture>();
+  const add = (parts: VoxelProjectionAsset['parts']) => {
+    for (const part of Object.values(parts)) {
+      if (!part) continue;
+      textures.add(part.colour);
+      textures.add(part.paint);
+      if (part.shadow) textures.add(part.shadow);
+      if (part.emission) textures.add(part.emission);
+      textures.add(part.frameTable);
+    }
+  };
+  add(asset.parts);
+  for (const variant of asset.variants?.values() ?? []) add(variant.parts);
+  return [...textures];
+}
+
 /** Array binding type is identical for absent and enabled assets; white preserves the old look exactly. */
 let neutralShadow: DataArrayTexture | undefined;
 function emptyShadow(): DataArrayTexture {
@@ -329,44 +349,84 @@ function shadowTexture(data: Uint8Array, width: number, height: number): DataArr
   return texture;
 }
 
-/** Decode atomically, retaining CPU pixels for context reuploads and releasing every temporary bitmap. */
+/** Decode a shadow layer set (off this thread where a decoder Worker exists) into one array texture. */
 async function loadShadow(
   directory: string,
   size: readonly [number, number],
   layers: readonly string[],
   signal: AbortSignal,
+  decoder: ShadowDecoder,
 ): Promise<DataArrayTexture> {
-  const results = await Promise.allSettled(
-    layers.map(async (file) => {
-      const response = await fetch(directory + file, { signal });
-      if (!response.ok) throw new Error(`${file}: HTTP ${response.status}`);
-      return createImageBitmap(await response.blob(), {
-        colorSpaceConversion: 'none',
-        premultiplyAlpha: 'none',
-        imageOrientation: 'none',
-      });
-    }),
+  const [width, height] = size;
+  const data = await decoder.decode(
+    layers.map((file) => directory + file),
+    width,
+    height,
+    signal,
   );
-  const bitmaps = results.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []));
-  try {
-    const failure = results.find((result) => result.status === 'rejected');
-    if (failure) throw failure.reason;
-    if (signal.aborted || bitmaps.some((bitmap) => bitmap.width !== size[0] || bitmap.height !== size[1]))
-      throw new Error('cancelled or shadow atlas dimensions differ from manifest');
-    const [width, height] = size;
-    const canvas = new OffscreenCanvas(width, height);
-    const context = canvas.getContext('2d', { willReadFrequently: true });
-    if (!context) throw new Error('Cannot decode projection shadow pixels');
-    const data = new Uint8Array(width * height * 8);
-    bitmaps.forEach((bitmap, layer) => {
-      context.clearRect(0, 0, width, height);
-      context.drawImage(bitmap, 0, 0);
-      const rgba = context.getImageData(0, 0, width, height).data;
-      for (let pixel = 0; pixel < width * height; pixel++) data[layer * width * height + pixel] = rgba[pixel * 4]!;
+  if (signal.aborted) throw new Error('cancelled');
+  return shadowTexture(data, width, height);
+}
+
+/**
+ * One Worker (projectionShadowWorker.ts) that decodes shadow layer sets in arrival order, started at the first set
+ * and kept until the owning library is disposed; without Workers (tests, other hosts) or after the Worker failed the
+ * sets are decoded on the calling thread, as before.
+ */
+class ShadowDecoder {
+  private worker: Worker | null = null;
+  private failed = typeof Worker === 'undefined';
+  private nextId = 1;
+  private readonly waiting = new Map<number, { resolve(data: Uint8Array): void; reject(error: Error): void }>();
+
+  decode(urls: string[], width: number, height: number, signal: AbortSignal): Promise<Uint8Array> {
+    const worker = this.start();
+    if (!worker) return decodeShadowLayers(urls, width, height, signal);
+    const id = this.nextId++;
+    const base = typeof location === 'undefined' ? undefined : location.href;
+    const absolute = urls.map((url) => (base ? new URL(url, base).href : url));
+    return new Promise<Uint8Array>((resolve, reject) => {
+      this.waiting.set(id, { resolve, reject });
+      worker.postMessage({ id, urls: absolute, width, height } satisfies ShadowDecodeRequest);
     });
-    return shadowTexture(data, width, height);
-  } finally {
-    for (const bitmap of bitmaps) bitmap.close();
+  }
+
+  dispose(): void {
+    this.failed = true;
+    this.worker?.terminate();
+    this.worker = null;
+    const error = new Error('projection library disposed');
+    for (const entry of this.waiting.values()) entry.reject(error);
+    this.waiting.clear();
+  }
+
+  private start(): Worker | null {
+    if (this.worker || this.failed) return this.worker;
+    try {
+      const worker = new Worker(new URL('./projectionShadowWorker.ts', import.meta.url), { type: 'module' });
+      worker.onmessage = (event: MessageEvent<ShadowDecodeReply>) => {
+        const reply = event.data;
+        const entry = this.waiting.get(reply.id);
+        if (!entry) return;
+        this.waiting.delete(reply.id);
+        if ('data' in reply) entry.resolve(reply.data);
+        else entry.reject(new Error(reply.error));
+      };
+      worker.onerror = (event) => {
+        // A Worker that cannot run (script error, policy) fails what it held; later sets decode in place.
+        event.preventDefault?.();
+        this.failed = true;
+        worker.terminate();
+        if (this.worker === worker) this.worker = null;
+        const error = new Error(event.message || 'projection shadow Worker failed');
+        for (const entry of this.waiting.values()) entry.reject(error);
+        this.waiting.clear();
+      };
+      this.worker = worker;
+    } catch {
+      this.failed = true;
+    }
+    return this.worker;
   }
 }
 
@@ -378,10 +438,17 @@ export class VoxelProjectionLibrary {
   private readonly loaded = new Map<string, VoxelProjectionAsset>();
   private readonly settled = new Set<string>();
   private readonly textures = new Set<Texture>();
+  private readonly shadows = new ShadowDecoder();
   private disposed = false;
   private readonly index: Promise<Record<string, string> | null>;
 
   formats: readonly BlockFormat[] = [];
+  /**
+   * Called with every texture of a type when its pages are in, before any unit draws them: the owner may put them on
+   * the GPU ahead of the first draw, a few per frame (LiveView), instead of all at once in the frame that first
+   * shows the type.
+   */
+  onLoaded: ((textures: readonly Texture[]) => void) | null = null;
   private variants: Record<string, CompressedSource[]> = {};
   private singleChannelPaint = false;
 
@@ -514,7 +581,9 @@ export class VoxelProjectionLibrary {
           name,
           colour: this.atlas(directory, part.colour, part.size),
           paint: this.atlas(directory, part.paint, part.size, this.singleChannelPaint && manifest.house === null),
-          shadow: part.shadow ? loadShadow(directory, part.size, part.shadow.layers, this.abort.signal) : undefined,
+          shadow: part.shadow
+            ? loadShadow(directory, part.size, part.shadow.layers, this.abort.signal, this.shadows)
+            : undefined,
           emission: part.emission ? this.atlas(directory, part.emission.mask, part.size, true) : undefined,
         };
       });
@@ -559,6 +628,7 @@ export class VoxelProjectionLibrary {
       if (this.disposed) return null;
       if (variants.size) asset.variants = variants;
       this.loaded.set(type, asset);
+      this.onLoaded?.(projectionTextures(asset));
       return asset;
     } catch (error) {
       this.warn(type, error);
@@ -607,7 +677,9 @@ export class VoxelProjectionLibrary {
           paintFile
             ? this.atlas(directory, paintFile, size, this.singleChannelPaint && base.manifest.house === null)
             : Promise.resolve(undefined),
-          shadowLayers ? loadShadow(directory, size, shadowLayers, this.abort.signal) : Promise.resolve(undefined),
+          shadowLayers
+            ? loadShadow(directory, size, shadowLayers, this.abort.signal, this.shadows)
+            : Promise.resolve(undefined),
         ]);
         const failure = settled.find((item) => item.status === 'rejected');
         if (failure) {
@@ -655,6 +727,7 @@ export class VoxelProjectionLibrary {
     if (this.disposed) return;
     this.disposed = true;
     this.abort.abort();
+    this.shadows.dispose();
     for (const texture of this.textures) texture.dispose();
     this.textures.clear();
     this.loaded.clear();
