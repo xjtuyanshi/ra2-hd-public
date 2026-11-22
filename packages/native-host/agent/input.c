@@ -1219,6 +1219,7 @@ int nh_input_message(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, LRES
      * Consumption and cursor/key state precede ACK; callback return does not.
      * This bounds queued tickets while allowing the next real release to reach
      * the modal loop instead of waiting for that loop to finish. */
+    nh_menu_input_consumed(event.kind == 2 || (event.kind == 1 && event.a != WM_MOUSEMOVE));
     input_consumed(&event);
     if (!activated)
     {

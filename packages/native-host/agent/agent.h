@@ -106,6 +106,12 @@ void nh_menu_prepare(void);
 uint32_t nh_menu_complete(void);
 /* GUI-thread cost of one dialog capture (describe before, genuine control paint, describe after), microseconds. */
 void nh_menu_capture_timing(uint32_t prepare_us, uint32_t paint_us, uint32_t complete_us);
+/* Whether this dialog capture repaints and describes the controls (1) or presents the primary with the last
+ * committed identity (0, *held_generation set). See picture.c. GUI thread only. */
+int nh_menu_capture_gate(uint32_t *held_generation);
+void nh_menu_capture_done(uint32_t cost_us, uint32_t generation);
+/* The GUI thread consumed a page input (pointer button/key: pressed = 1). */
+void nh_menu_input_consumed(int pressed);
 void nh_dispatch_input(uint16_t type, uint32_t id, const uint8_t *payload, uint32_t length);
 void nh_input_disconnect(void);
 void nh_cursor_snapshot(uint32_t id, int x, int y);
@@ -179,6 +185,9 @@ int nh_picture_message(HWND window, UINT message, WPARAM wparam);
 #define nh_menu_prepare() ((void)0)
 #define nh_menu_complete() 0
 #define nh_menu_capture_timing(...) ((void)0)
+#define nh_menu_capture_gate(held) 1
+#define nh_menu_capture_done(...) ((void)0)
+#define nh_menu_input_consumed(...) ((void)0)
 #define nh_input_active() 0
 #define nh_input_cursor(point) 0
 #define nh_input_set_cursor(x, y) 0
