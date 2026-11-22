@@ -10,6 +10,9 @@ import {
   yrMenuCheckControl,
   yrMenuControlId,
   YR_HD_DIALOG_ART_SIZE,
+  yrShellMenu,
+  yrScoreTextControl,
+  YR_SCORE_ROW_FRAMES,
 } from '../../../games/yr/hdMenus';
 import { devicePixelBox } from './devicePixelBox';
 import {
@@ -28,6 +31,13 @@ import {
 import { drawMenuSlider, menuSliderParts } from './hdMenuSlider';
 import { createHdMenuPreviewRenderer, validSetupFlagsManifest, type SetupFlagsManifest } from './hdMenuPreview';
 import { MenuHold } from './hdMenuHold';
+import {
+  createHdMenuScoreRenderer,
+  scoreTextAlign,
+  validScoreArtManifest,
+  type HdMenuScoreRenderer,
+  type ScoreArtManifest,
+} from './hdMenuScore';
 
 interface ButtonArt {
   normal: string;
@@ -48,6 +58,8 @@ interface MenuArt {
   setup?: { background: string; buttons: ButtonArt };
   chooseMap?: { background: string; buttons: ButtonArt };
   setupFlags?: SetupFlagsManifest;
+  /** Optional skirmish score art; without it the score page keeps the original picture. */
+  score?: ScoreArtManifest;
   toneRegions?: { file: string; rect: [number, number, number, number]; gain: [number, number, number] }[];
 }
 
@@ -233,7 +245,7 @@ function drawControlText(
   text: string,
   r: Rect,
   enabled: boolean,
-  align: CanvasTextAlign = 'left',
+  align: 'left' | 'center' | 'right' = 'left',
   fit = false,
   font?: YrMenuFont,
   topAligned = false,
@@ -253,7 +265,12 @@ function drawControlText(
       const inkWidth = Math.max(0, ...line.glyphs.map((glyph) => glyph.x + glyph.ink.x + glyph.ink.width));
       const available = r.width - (align === 'center' ? 6 : leftInset);
       const scale = fit && inkWidth > available ? Math.max(0, available / inkWidth) : 1;
-      const left = align === 'center' ? r.x + (r.width - line.width * scale) / 2 : r.x + leftInset;
+      const left =
+        align === 'center'
+          ? r.x + (r.width - line.width * scale) / 2
+          : align === 'right'
+            ? r.x + r.width - line.width * scale - leftInset
+            : r.x + leftInset;
       for (const glyph of line.glyphs) {
         if (!glyph.ink.width || !glyph.ink.height) continue;
         const target = glyphTarget(glyph);
@@ -306,7 +323,11 @@ function drawControlText(
   }
   ctx.textAlign = align;
   ctx.textBaseline = 'middle';
-  ctx.fillText(text, align === 'center' ? r.x + r.width / 2 : r.x + 3, r.y + r.height / 2);
+  ctx.fillText(
+    text,
+    align === 'center' ? r.x + r.width / 2 : align === 'right' ? r.x + r.width - 3 : r.x + 3,
+    r.y + r.height / 2,
+  );
   ctx.restore();
 }
 
@@ -349,6 +370,36 @@ function retainOriginalControl(ctx: CanvasRenderingContext2D, r: Rect): void {
   // YR paints its outer bevel three pixels outside the logical input rectangle.
   ctx.clearRect(r.x - 3, r.y - 3, r.width + 6, r.height + 6);
 }
+/**
+ * The part of a score text the game has painted so far. The page types its captions and names in character by
+ * character; the snapshot holds the whole string, the picture the typed prefix. The prefix whose laid-out ink spans
+ * the ink found in the picture (within a pixel or two) is drawn; none matching means uncertain (null).
+ */
+export function scoreVisibleText(
+  text: string,
+  control: Pick<MenuControlSnapshot, 'rect' | 'style'>,
+  drawn: { left: number; right: number },
+  font: YrMenuFont,
+): string | null {
+  const chars = Array.from(text);
+  const align = scoreTextAlign(control);
+  for (let count = chars.length; count > 0; count--) {
+    const prefix = chars.slice(0, count).join('');
+    const lines = layoutYrMenuText(prefix, font);
+    const line = lines?.[0];
+    if (!line || lines!.length !== 1) return null;
+    const inked = line.glyphs.filter((glyph) => glyph.ink.width && glyph.ink.height);
+    if (!inked.length) continue;
+    const inkLeft = Math.min(...inked.map((glyph) => glyph.x + glyph.ink.x));
+    const inkRight = Math.max(...inked.map((glyph) => glyph.x + glyph.ink.x + glyph.ink.width));
+    const r = control.rect;
+    const origin =
+      align === 'center' ? r.x + (r.width - line.width) / 2 : align === 'right' ? r.x + r.width - line.width : r.x;
+    if (Math.abs(origin + inkLeft - drawn.left) <= 2 && Math.abs(origin + inkRight - drawn.right) <= 2) return prefix;
+  }
+  return null;
+}
+
 export interface HdMenus {
   setEnabled(enabled: boolean): void;
   dispose(): void;
@@ -484,6 +535,22 @@ export async function startHdMenus(
     const previewRenderer = createHdMenuPreviewRenderer(
       setupFlags && images.get(setupFlags.file) ? { spec: setupFlags, bitmap: images.get(setupFlags.file)! } : null,
     );
+    const scoreRenderer: HdMenuScoreRenderer | null = validScoreArtManifest(art.score, validFile)
+      ? createHdMenuScoreRenderer(
+          art.score,
+          async (file) => {
+            const imageResponse = await fetch(`${base}/${file}`, { signal });
+            if (!imageResponse.ok) throw new Error(`Score art unavailable: ${file}`);
+            return createImageBitmap(await imageResponse.blob());
+          },
+          () => schedule(),
+          async (file) => {
+            const jsonResponse = await fetch(`${base}/${file}`, { signal });
+            if (!jsonResponse.ok) throw new Error(`Score data unavailable: ${file}`);
+            return jsonResponse.json();
+          },
+        )
+      : null;
     let snapshot: MenuSnapshot | null = null;
     let disposed = false;
     let enabled = true;
@@ -512,6 +579,7 @@ export async function startHdMenus(
       request = null;
       if (disposed || !enabled || host.battleActive?.()) {
         hold.clear();
+        if (!disposed) scoreRenderer?.release();
         hide('inactive');
         return;
       }
@@ -584,6 +652,8 @@ export async function startHdMenus(
       const fontLayouts = font
         ? [
             ...texts,
+            // A counting score shows digits its final values do not contain.
+            ...(screen === 'score' ? ['0123456789'] : []),
             ...controls.flatMap((control) => [
               ...(control.items ?? []),
               ...(control.slider?.valueText ? [control.slider.valueText] : []),
@@ -600,12 +670,41 @@ export async function startHdMenus(
         hide('screen-art-unavailable');
         return;
       }
+      let scorePlan: ReturnType<HdMenuScoreRenderer['plan']> = null;
+      const scoreTexts = new Map<number, string>();
+      if (screen !== 'score') scoreRenderer?.release();
+      else {
+        if (!font) {
+          hide('score-font-unavailable');
+          return;
+        }
+        // The page's rows, side and ink colours are read back from the verified picture (hdMenuScore.ts).
+        const liveFrame = host.displayedFrame?.();
+        const verifiedFrame = reason === null && !!liveFrame && liveFrame.menuGeneration === view.generation;
+        scorePlan = scoreRenderer ? scoreRenderer.plan(view, liveFrame, verifiedFrame) : null;
+        if (!scorePlan) {
+          hide(scorePlan === undefined ? 'score-art-loading' : 'score-uncertain');
+          return;
+        }
+        for (const [index, control] of controls.entries()) {
+          const drawn = scorePlan.ink.get(control.id);
+          if (!drawn) continue;
+          // Counters are read digit by digit; captions and names are typed prefixes.
+          const shown = scorePlan.numbers.get(control.id) ?? scoreVisibleText(texts[index] ?? '', control, drawn, font);
+          if (shown === null) {
+            // The picture shows ink this text cannot explain: keep the original page.
+            hide('score-text-uncertain');
+            return;
+          }
+          scoreTexts.set(control.id, shown);
+        }
+      }
       const theme = art.themes[String(host.side())];
-      if (screen !== 'main' && !pregame && !theme) {
+      if (!yrShellMenu(screen) && !pregame && !theme) {
         hide('unknown-theme');
         return;
       }
-      const buttons = screenArt?.buttons ?? (screen === 'main' ? art.main.buttons : theme.buttons);
+      const buttons = screenArt?.buttons ?? (yrShellMenu(screen) ? art.main.buttons : theme.buttons);
       const box = devicePixelBox(host.screen, size, window.devicePixelRatio || 1);
       Object.assign(canvas.style, box.style);
       if (canvas.width !== box.width) canvas.width = box.width;
@@ -636,8 +735,15 @@ export async function startHdMenus(
       ctx.imageSmoothingQuality = 'low';
       ctx.scale(canvas.width / size.width, canvas.height / size.height);
       if (screenArt) ctx.drawImage(images.get(screenArt.background)!, 0, 0, 800, 600);
-      else if (screen === 'main') ctx.drawImage(images.get(art.main.shell)!, 0, 0, 800, 600);
-      else {
+      else if (yrShellMenu(screen)) {
+        if (scorePlan && !scoreRenderer!.drawBackground(ctx, scorePlan)) {
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          hide('score-art-loading');
+          return;
+        }
+        ctx.drawImage(images.get(art.main.shell)!, 0, 0, 800, 600);
+      } else {
         ctx.drawImage(images.get(theme.background)!, 0, 0, YR_HD_DIALOG_ART_SIZE.width, YR_HD_DIALOG_ART_SIZE.height);
         const shade = theme.backgroundShade;
         if (typeof shade === 'number' && Number.isFinite(shade) && shade >= 0 && shade <= 1) {
@@ -653,6 +759,15 @@ export async function startHdMenus(
         const className = control.className.toLowerCase();
         let pressedCaptionHidden = false;
         if (control.popupOwner !== undefined) return;
+        if (screen === 'score' && (YR_SCORE_ROW_FRAMES as readonly number[]).includes(control.id)) return;
+        if (screen === 'score' && yrScoreTextControl(control.id)) {
+          // Only texts the game has drawn, in the colour it drew them; top-aligned like the source painter.
+          const drawn = scorePlan?.ink.get(control.id);
+          const shown = scoreTexts.get(control.id);
+          if (shown && drawn)
+            drawControlText(ctx, shown, r, true, scoreTextAlign(control), false, font, true, 0, drawn.colour);
+          return;
+        }
         if (screen === 'setup' && control.id === 1696) {
           // Only the verified caret-only editor is represented. Composition
           // or unknown edit state retains the whole original control.
@@ -737,7 +852,7 @@ export async function startHdMenus(
           !control.enabled &&
           art.disabledButtonSkin === 'caption-v1' &&
           !!font &&
-          (screen === 'main' || pregame);
+          (yrShellMenu(screen) || pregame);
         if (className === 'button') {
           if (!control.enabled && !disabledCaption) {
             retainOriginalControl(ctx, r);
@@ -752,7 +867,7 @@ export async function startHdMenus(
                 ? 'hover'
                 : 'normal';
           // The frontend repaints the pressed plate over its caption until release.
-          pressedCaptionHidden = state === 'pressed' && (pregame || screen === 'main');
+          pressedCaptionHidden = state === 'pressed' && (pregame || yrShellMenu(screen));
           ctx.save();
           // Optional art may share a plate between states. Preserve the real
           // control state visibly without inventing a new interaction target.
@@ -766,12 +881,12 @@ export async function startHdMenus(
             ctx.fillRect(r.x + 12, r.y + 10, r.width - 31, r.height - 21);
           }
           ctx.restore();
-          if (control.focused && !pregame && screen !== 'main') {
+          if (control.focused && !pregame && !yrShellMenu(screen)) {
             ctx.strokeStyle = '#f1d970';
             ctx.lineWidth = 0.6;
             ctx.strokeRect(r.x + 4, r.y + 4, r.width - 8, r.height - 8);
           }
-        } else if (text && screen !== 'main' && !pregame && yrMenuControlId(control) !== 65535) {
+        } else if (text && !yrShellMenu(screen) && !pregame && yrMenuControlId(control) !== 65535) {
           // The redrawn background already clears the prompt. Only labels over
           // retained chrome need a backing, inset so metal borders remain intact.
           ctx.fillStyle = '#030404';
@@ -1030,6 +1145,7 @@ export async function startHdMenus(
         host.screen.removeEventListener('pointerup', invalidate);
         window.removeEventListener('keydown', invalidate);
         previewRenderer.dispose();
+        scoreRenderer?.dispose();
         canvas.remove();
         images.forEach((image) => image.close());
       },
