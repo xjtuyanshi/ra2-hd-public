@@ -162,7 +162,7 @@ export const YR_NATIVE_FOLLOW_RULES: readonly NativeHostFollowRule[] = Object.fr
   vector(0xa8e330, 0xe8, 4096), // SuperWeaponTypeClass::Array resolved by the sidebar.
   ...Object.values(YR_NATIVE_EFFECT_TYPE_ARRAYS).map((source) => pointerList(source, 4096)),
   memberPointer(YR_EFFECTS_GLOBALS.anims, YR_EFFECTS_OFFSETS.animType, 0x36c, 8192),
-  memberPointer(YR_EFFECTS_GLOBALS.bullets, YR_EFFECTS_OFFSETS.bulletType, 0x2ac, 4096),
+  memberPointer(YR_EFFECTS_GLOBALS.bullets, YR_EFFECTS_OFFSETS.bulletType, 0x2fc, 4096),
   memberPointer(YR_EFFECTS_GLOBALS.bullets, YR_EFFECTS_OFFSETS.bulletWeapon, 0x40, 4096),
   memberPointer(YR_EFFECTS_GLOBALS.bullets, YR_EFFECTS_OFFSETS.bulletWarhead, 0x40, 4096),
   memberPointer(YR_EFFECTS_GLOBALS.particleSystems, YR_EFFECTS_OFFSETS.particleSystemType, 0x2b8, 2048),

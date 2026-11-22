@@ -2751,7 +2751,7 @@ function toSnapshot(state: GameRenderState): LiveSnapshot {
         : {}),
       bullets: state.effects.bullets
         .filter((bullet) => !bullet.inviso)
-        .map(({ id, uid, x, y, z, type, frame, velocity, owner, ownerPalette, palette }) => ({
+        .map(({ id, uid, x, y, z, type, frame, velocity, owner, ownerPalette, palette, colorScheme }) => ({
           id,
           uid,
           x,
@@ -2763,6 +2763,7 @@ function toSnapshot(state: GameRenderState): LiveSnapshot {
           ...(owner !== undefined ? { owner } : {}),
           ...(ownerPalette ? { ownerPalette } : {}),
           ...(palette ? { palette } : {}),
+          ...(colorScheme !== undefined ? { colorScheme } : {}),
         })),
       lineTrails: state.effects.lineTrails,
       beams: [

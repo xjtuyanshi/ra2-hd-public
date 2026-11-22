@@ -35,12 +35,13 @@ export function bulletFrame(bullet: LiveBullet, frames: number, rotates: boolean
 }
 
 const UP = new Vector3(0, 1, 0);
+const Y_AXIS = new Vector3(0, 1, 0);
+const Z_AXIS = new Vector3(0, 0, 1);
+const PITCH_QUAT = new Quaternion();
 
 export class Projectiles {
   private readonly meshes = new Map<string, { root: Group; type: string; painter: PainterObject }>();
   private readonly alive = new Set<string>();
-  private readonly direction = new Vector3();
-  private readonly nose = new Vector3(1, 0, 0);
 
   constructor(
     private readonly art: EffectArt,
@@ -48,6 +49,8 @@ export class Projectiles {
     private readonly parent: Group,
     /** Unit palette row key (house-remapped when the owner is known): voxel art and owner-coloured SHP projectiles. */
     private readonly voxelPalette: (owner: number | undefined) => string,
+    /** Unit palette row key for an explicit ColorSchemeIndex (BulletClass::Draw_Voxel 0x46B1EC, BulletType +0x2D4). */
+    private readonly schemePalette?: (colorIndex: number) => string,
   ) {}
 
   /** Voxel effects participate in the same scene-wide depth slots as live units, without changing their poses. */
@@ -69,25 +72,21 @@ export class Projectiles {
       const found = this.art.bullet(bullet.type);
       if (!found) continue;
       if (found.art.voxel) {
-        const key = `b${bullet.uid}`;
-        const owner = bullet.owner !== undefined && bullet.owner >= 0 ? bullet.owner : undefined;
-        const mesh = this.mesh(key, found.art.voxel, owner);
+        const key = `b${bullet.uid}:${found.art.voxel}`;
+        const mesh = this.mesh(key, found.art.voxel, undefined, bullet.colorScheme);
         if (!mesh) continue;
         alive.add(key);
         mesh.painter.ySort = bullet.x + bullet.y;
         mesh.root.position.set(bullet.x / 256, (bullet.z / 104) * LEVEL_HEIGHT, bullet.y / 256);
         const v = bullet.velocity;
-        if (v && (v.x || v.y || v.z)) {
-          // The model's nose is local +x; aim it along the flight direction in world space.
-          this.direction.set(v.x / 256, (v.z / 104) * LEVEL_HEIGHT, v.y / 256).normalize();
-          mesh.root.quaternion.setFromUnitVectors(this.nose, this.direction);
-        }
+        voxelBulletQuaternion(v?.x ?? 0, v?.y ?? 0, v?.z ?? 0, mesh.root.quaternion);
         continue;
       }
       const sprite = found.sprite;
       if (!sprite?.frames.length) continue;
       const frame = sprite.frames[bulletFrame(bullet, sprite.frames.length, !!found.art.rotates)];
       if (!frame || frame.rect[2] <= 0) continue;
+      const scale = found.art.scale && found.art.scale > 1 ? found.art.scale : 1;
       // FirersPalette projectiles (the nuclear missiles) are painted objects in the firing house's unit colours: a
       // solid body like a unit's, never a glowing effect. In the effect palette they came out as coloured noise.
       const owned = !!bullet.ownerPalette && bullet.palette !== 'anim';
@@ -108,12 +107,13 @@ export class Projectiles {
         frame,
         palette,
         alpha: found.art.translucent ? 0.5 : 1,
-        push: cardPush(frame),
+        push: cardPush(frame, scale),
         draw: 'card',
         pass: 'air',
         depth: engineDepth(bullet.x, bullet.y, bullet.z),
         // Translucent shells mix like the engine's; only opaque ones may glow.
         glow: !found.art.translucent && !owned && palette === 'fx:anim',
+        ...(scale > 1 ? { scale } : {}),
       });
     }
     for (const piece of debris) {
@@ -139,6 +139,7 @@ export class Projectiles {
     key: string,
     voxel: string,
     owner: number | undefined,
+    colorScheme?: number,
   ): { root: Group; type: string; painter: PainterObject } | null {
     const known = this.meshes.get(key);
     if (known) return known;
@@ -146,7 +147,10 @@ export class Projectiles {
     // Not drawn until its model file has loaded. Its mesh may still be being built off this thread: a shell in
     // flight cannot wait for that, so VoxelUnits.build draws the stand-in mesh meanwhile.
     if (!model) return null;
-    const palette = this.voxelPalette(owner);
+    const palette =
+      colorScheme !== undefined && colorScheme >= 0 && this.schemePalette
+        ? this.schemePalette(colorScheme)
+        : this.voxelPalette(owner);
     const unit = this.voxels.build(model, palette, `fx:${voxel}@${palette}`);
     // Keep exact BounceClass / flight orientation even when bouncing on sloped terrain (VoxelUnit.updateMatrix ON_GROUND).
     (unit.root as { setSurfaceUp?: (up: Vector3 | null) => void }).setSurfaceUp?.(UP);
@@ -157,6 +161,25 @@ export class Projectiles {
     this.meshes.set(key, entry);
     return entry;
   }
+}
+
+/**
+ * YR 1.001 BulletClass::DrawIt (0x468112..0x468205) 32-step quantized yaw * pitch rotation for voxel projectiles
+ * (BLIMPBOMBP, CHEMMISSILE, TORPEDO), mapped into Three.js via B * Rz(yaw) * Ry(pitch) * B^T (det(B) = +1):
+ *   - Rz(yaw) in VXL maps to rotation around +Y by +yaw;
+ *   - Ry(pitch) in VXL maps to rotation around +Z by -pitch.
+ * Preserves both horizontal missiles (+vx nose) and vertical bombs (BLIMPBOMBP 5x5x15 with -vz nose).
+ */
+export function voxelBulletQuaternion(vx: number, vy: number, vz: number, out = new Quaternion()): Quaternion {
+  const dirStep = (y: number, x: number): number => {
+    const raw = Math.trunc((Math.atan2(y, x) - Math.PI / 2) * (-32768 / Math.PI)) & 0xffff;
+    return (((raw >>> 10) + 1) >>> 1) & 0x1f;
+  };
+  const yaw = (dirStep(-vy, vx) - 8) * (-Math.PI / 16);
+  const pitch = (dirStep(vz, Math.hypot(vx, vy)) - 8) * (Math.PI / 16);
+  out.setFromAxisAngle(Y_AXIS, yaw);
+  PITCH_QUAT.setFromAxisAngle(Z_AXIS, -pitch);
+  return out.multiply(PITCH_QUAT);
 }
 
 /**

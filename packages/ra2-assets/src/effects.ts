@@ -157,6 +157,8 @@ export interface EffectBullet {
   /** Native converter: PALETTE.PAL by default, ANIM.PAL when requested, or the firer's unit palette. */
   palette: 'palette' | 'anim' | 'unit';
   translucent?: boolean;
+  /** Atlas texels per native pixel when SHP frames are cleanly upscaled (default 1, e.g. 4 for 4x projectiles). */
+  scale?: number;
 }
 
 export interface EffectCellArt {

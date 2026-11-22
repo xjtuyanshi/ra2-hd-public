@@ -4,9 +4,10 @@ import type { VoxelModel } from '../../ra2-assets/src/manifest';
 import type { EffectArt } from '../src/live/effectArt';
 import type { LiveBullet, LiveVoxelAnim } from '../src/live/effects';
 import type { EffectInstance } from '../src/live/effectSprites';
-import { engineQuaternion, Projectiles } from '../src/live/projectiles';
+import { engineQuaternion, Projectiles, voxelBulletQuaternion } from '../src/live/projectiles';
 import type { VoxelUnits } from '../src/live/voxelUnits';
 import { assignPainterBias, painterObject } from '../src/ra2/painterOrder';
+import { cardPush } from '../src/ra2/sprites';
 import { LEVEL_HEIGHT } from '../src/world';
 
 function fixture() {
@@ -201,5 +202,52 @@ describe('engineQuaternion basis conversion', () => {
         expect(actual[r]![c]!).toBeCloseTo(expected[r]![c]!, 6);
       }
     }
+  });
+});
+
+describe('voxelBulletQuaternion and 4x SHP projectile scaling', () => {
+  it('orients falling BlimpBombP (-vz nose in ZBOMB.VXL) towards -X and selects BulletType ColorSchemeIndex', () => {
+    const model = { palette: 'unit' } as VoxelModel;
+    const art = {
+      bullet: (type: string) =>
+        type === 'BLIMPBOMBP'
+          ? { art: { voxel: 'zbomb' } }
+          : {
+              art: { scale: 4, rotates: true, palette: 'palette' },
+              sprite: { frames: [{ rect: [0, 0, 32, 32], offset: [-4, -4] }] },
+            },
+      voxel: (type: string) => (type === 'zbomb' ? model : null),
+    } as unknown as EffectArt;
+    const build = vi.fn(() => ({ root: new Group() }));
+    const voxels = { build, dispose: vi.fn(), geometryReady: () => true } as unknown as VoxelUnits;
+    const parent = new Group();
+    const housePal = vi.fn((owner: number | undefined) => `unit:${owner ?? 'neutral'}`);
+    const schemePal = vi.fn((idx: number) => `scheme:${idx}`);
+    const projectiles = new Projectiles(art, voxels, parent, housePal, schemePal);
+
+    const cards: EffectInstance[] = [];
+    projectiles.update(
+      [
+        bullet({ uid: 10, type: 'BLIMPBOMBP', velocity: { x: 0, y: 0, z: -20 }, colorScheme: 0, owner: 3 }),
+        bullet({ uid: 11, type: 'DRAGON', velocity: { x: 256, y: 0, z: 0 } }),
+      ],
+      [],
+      () => false,
+      cards,
+    );
+    expect(schemePal).toHaveBeenCalledWith(0);
+    expect(housePal).not.toHaveBeenCalled();
+
+    // ZBOMB.VXL has its coloured warhead nose at -vz, which maps to -Y in Three.js; YR 0x468112..0x468205 pitches it to -X.
+    const q = voxelBulletQuaternion(0, 0, -20);
+    const nose = new Vector3(0, -1, 0).applyQuaternion(q);
+    expect(nose.x).toBeCloseTo(-1, 5);
+    expect(nose.y).toBeCloseTo(0, 5);
+    expect(nose.z).toBeCloseTo(0, 5);
+
+    // 4x SHP projectile keeps 1x camera push (rect 32x32 at scale 4 == 8x8 at scale 1) and carries scale: 4.
+    expect(cards).toHaveLength(1);
+    expect(cards[0]!.scale).toBe(4);
+    expect(cards[0]!.push).toBeCloseTo(cardPush({ rect: [0, 0, 8, 8], offset: [-4, -4] }, 1), 6);
   });
 });

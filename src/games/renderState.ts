@@ -485,6 +485,8 @@ export interface GameRenderBullet extends GameRenderPoint {
   ownerPalette?: boolean;
   /** Native unowned SHP converter: PALETTE.PAL by default, ANIM.PAL only when the engine selects it. */
   palette?: 'default' | 'anim';
+  /** BulletTypeClass::ColorSchemeIndex (+0x2D4) used by voxel projectiles (e.g. 0 = Gold for BlimpBombP). */
+  colorScheme?: number;
 }
 
 export interface GameRenderLaser {

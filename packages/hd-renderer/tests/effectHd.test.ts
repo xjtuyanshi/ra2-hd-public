@@ -320,9 +320,22 @@ describe('live HD flipbook selection', () => {
     const nativeCards = native.cards().out.filter((c) => c.draw !== 'shadow');
     expect(nativeCards.length).toBeGreaterThan(0);
     expect(nativeCards.every((c) => !c.hd && c.sceneLit === true)).toBe(true);
-    expect(unpackNativeStyleFlags(packNativeStyleFlags(true, true))).toEqual({ glow: true, sceneLit: true });
-    expect(unpackNativeStyleFlags(packNativeStyleFlags(false, true))).toEqual({ glow: false, sceneLit: true });
-    expect(unpackNativeStyleFlags(packNativeStyleFlags(true, false))).toEqual({ glow: true, sceneLit: false });
+    expect(unpackNativeStyleFlags(packNativeStyleFlags(true, true))).toEqual({ glow: true, sceneLit: true, scale: 1 });
+    expect(unpackNativeStyleFlags(packNativeStyleFlags(false, true))).toEqual({
+      glow: false,
+      sceneLit: true,
+      scale: 1,
+    });
+    expect(unpackNativeStyleFlags(packNativeStyleFlags(true, false))).toEqual({
+      glow: true,
+      sceneLit: false,
+      scale: 1,
+    });
+    expect(unpackNativeStyleFlags(packNativeStyleFlags(false, true, 4))).toEqual({
+      glow: false,
+      sceneLit: true,
+      scale: 4,
+    });
     expect(packNativeStyleFlags(false, false)).toBe(0);
     expect(packNativeStyleFlags(true, false)).toBe(1);
     // The scale attribute carries the flag in its sign.

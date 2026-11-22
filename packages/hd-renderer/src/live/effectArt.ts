@@ -321,6 +321,10 @@ export class EffectArt {
     };
     for (const [id, anim] of Object.entries(library.anims)) if (anims.test(id)) add(this.sprite(anim.sprite));
     for (const id of particles) add(this.sprite(library.particles[id]?.sprite));
+    for (const bullet of Object.values(library.bullets)) {
+      if (typeof bullet.sprite === 'string') add(this.sprite(bullet.sprite));
+      else if (bullet.sprite) add(this.sprite(bullet.sprite));
+    }
     for (const page of pages) {
       this.pinned.add(page);
       this.page(page);

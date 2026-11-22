@@ -83,6 +83,8 @@ export interface EffectInstance {
   depth: number;
   /** Fire-coloured pixels may glow slightly (anim palette art). */
   glow: boolean;
+  /** Atlas texels per native pixel for indexed cards (default 1, e.g. 4 for 4x upscaled SHP projectiles). */
+  scale?: number;
   /** Tracked anim classification, independent of whether native or HD art supplies its frame. */
   category?: EffectCategory;
   /**
@@ -166,15 +168,18 @@ export function unpackHdSize(packed: number): { size: number; asPainted: boolean
   return { size: Math.abs(packed), asPainted: packed < 0 };
 }
 
-/** The third component of a native card's style attribute: 1 when it may glow, plus 2 when it is lit like the engine. */
-export function packNativeStyleFlags(glow: boolean, sceneLit: boolean): number {
-  return (glow ? 1 : 0) + (sceneLit ? 2 : 0);
+/** The third component of a native card's style attribute: 1 when it may glow, plus 2 when sceneLit, plus 4*(scale-1). */
+export function packNativeStyleFlags(glow: boolean, sceneLit: boolean, scale = 1): number {
+  const s = scale > 1 ? Math.round(scale) : 1;
+  return (glow ? 1 : 0) + (sceneLit ? 2 : 0) + (s - 1) * 4;
 }
 
 /** CPU twin of the shader's read of packNativeStyleFlags. */
-export function unpackNativeStyleFlags(packed: number): { glow: boolean; sceneLit: boolean } {
-  const sceneLit = packed > 1.5;
-  return { glow: packed - (sceneLit ? 2 : 0) > 0.5, sceneLit };
+export function unpackNativeStyleFlags(packed: number): { glow: boolean; sceneLit: boolean; scale: number } {
+  const scaleMinus1 = Math.max(0, Math.floor(packed / 4));
+  const rem = packed - scaleMinus1 * 4;
+  const sceneLit = rem > 1.5;
+  return { glow: rem - (sceneLit ? 2 : 0) > 0.5, sceneLit, scale: scaleMinus1 + 1 };
 }
 
 /**
@@ -313,7 +318,7 @@ export function effectDisplayBounds(instance: EffectInstance, out: EffectDisplay
   const hd = instance.hd;
   const frame = hd?.frame ?? instance.frame;
   const next = hd && hd.next && hd.next.page === frame.page ? hd.next : frame;
-  const scale = hd?.scale ?? 1;
+  const scale = hd?.scale ?? instance.scale ?? 1;
   const display = (hd?.size ?? 1) / PIXELS_PER_CELL_EDGE;
   const x = Math.min(frame.offset[0], next.offset[0]);
   const y = Math.min(frame.offset[1], next.offset[1]);
@@ -331,8 +336,13 @@ export function effectSphereRadius(instance: EffectInstance): number {
   )
     return 0;
   const hd = instance.hd;
-  if (!hd)
-    return fireballRadius(instance.frame.rect[2] / PIXELS_PER_CELL_EDGE, instance.frame.rect[3] / PIXELS_PER_CELL_EDGE);
+  if (!hd) {
+    const scale = instance.scale ?? 1;
+    return fireballRadius(
+      instance.frame.rect[2] / scale / PIXELS_PER_CELL_EDGE,
+      instance.frame.rect[3] / scale / PIXELS_PER_CELL_EDGE,
+    );
+  }
   const frame = hd.frame;
   const next = hd.next?.page === frame.page ? hd.next : frame;
   const width =
@@ -770,11 +780,14 @@ class PageMesh {
     material.blending = NormalBlending;
     const u: ShaderNode = uv().x;
     const v: ShaderNode = float(1).sub(uv().y);
-    const px = aParams.x.sub(margin).add(u.mul(aRect.z.add(margin.mul(2))));
-    const py = aParams.y.sub(margin).add(v.mul(aRect.w.add(margin.mul(2))));
+    const cardScale: ShaderNode = floor(aStyle.z.div(4)).add(1);
+    const gameSize: ShaderNode = aRect.zw.div(cardScale);
+    const gameMargin: ShaderNode = margin.div(cardScale);
+    const px = aParams.x.sub(gameMargin).add(u.mul(gameSize.x.add(gameMargin.mul(2))));
+    const py = aParams.y.sub(gameMargin).add(v.mul(gameSize.y.add(gameMargin.mul(2))));
     const r = length(
       vec2(px, py)
-        .sub(aParams.xy.add(aRect.zw.mul(0.5)))
+        .sub(aParams.xy.add(gameSize.mul(0.5)))
         .div(ppu),
     );
     material.depthNode = cardDepthNode(
@@ -796,8 +809,8 @@ class PageMesh {
     const gu: ShaderNode = positionGeometry.x.add(0.5);
     const gv: ShaderNode = float(0.5).sub(positionGeometry.y);
     material.positionNode = Fn(() => {
-      const px = aParams.x.sub(margin).add(gu.mul(aRect.z.add(margin.mul(2))));
-      const py = aParams.y.sub(margin).add(gv.mul(aRect.w.add(margin.mul(2))));
+      const px = aParams.x.sub(gameMargin).add(gu.mul(gameSize.x.add(gameMargin.mul(2))));
+      const py = aParams.y.sub(gameMargin).add(gv.mul(gameSize.y.add(gameMargin.mul(2))));
       const card = aAnchor
         .add(layer.cameraRight.mul(px.div(ppu)))
         .sub(layer.cameraUp.mul(py.div(ppu)))
@@ -854,10 +867,11 @@ class PageMesh {
         .and(s.g.sub(lo).greaterThanEqual(s.r.sub(lo).mul(0.25)))
         .and(hi.greaterThan(0.7))
         .and(hi.sub(lo).greaterThan(hi.mul(0.2)));
-      // packNativeStyleFlags: z = glow + 2 x sceneLit.
-      const sceneLit: ShaderNode = step(1.5, aStyle.z);
+      // packNativeStyleFlags: z = glow + 2 x sceneLit + 4 x (scale - 1).
+      const flagsRem: ShaderNode = aStyle.z.sub(cardScale.sub(1).mul(4));
+      const sceneLit: ShaderNode = step(1.5, flagsRem);
       const fire: ShaderNode = warm
-        .and(aStyle.z.sub(sceneLit.mul(2)).greaterThan(0.5))
+        .and(flagsRem.sub(sceneLit.mul(2)).greaterThan(0.5))
         .select(float(1), float(0))
         .mul(float(1).sub(sceneLit));
       // A card lit like the engine's anim (sceneLit) takes its cell's object light through ANIM.PAL's rows first. A
@@ -909,7 +923,7 @@ class PageMesh {
         i,
         s.alpha,
         packEffectDrawRadius(s.draw === 'shadow' ? 2 : s.draw === 'flat' ? 1 : 0, effectSphereRadius(s), s.engineZ),
-        packNativeStyleFlags(s.glow, s.sceneLit === true),
+        packNativeStyleFlags(s.glow, s.sceneLit === true, s.scale),
         cardPainterBias(s) + (s.depthBias ?? 0),
       );
       if (s.alpha < 1 && s.draw !== 'shadow') translucent = true;

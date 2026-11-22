@@ -1223,7 +1223,13 @@ export class LiveView {
     });
     this.root.add(this.volumetricBlasts.root);
     this.projectiles = this.effectArt
-      ? new Projectiles(this.effectArt, this.voxelUnits, this.root, (owner) => this.unitPalette(owner))
+      ? new Projectiles(
+          this.effectArt,
+          this.voxelUnits,
+          this.root,
+          (owner) => this.unitPalette(owner),
+          (colorIndex) => this.unitColorSchemePalette(colorIndex),
+        )
       : null;
     this.effectDriver = new LiveEffectsDriver(
       hd.effects,
@@ -3382,6 +3388,13 @@ export class LiveView {
     const base = this.library ? `${LIBRARY_PALETTE_PREFIX}unit` : 'unit';
     const colorIndex = owner !== undefined && owner >= 0 ? this.houseColour.get(owner) : undefined;
     return paletteFor(this.cache, base, true, colorIndex !== undefined ? `live${colorIndex}` : undefined);
+  }
+
+  /** Voxel bullet ColorScheme palette (YR 0x46B1EC BulletTypeClass +0x2D4, e.g. 0 = Gold on BlimpBombP). */
+  private unitColorSchemePalette(colorIndex: number): string {
+    const base = this.library ? `${LIBRARY_PALETTE_PREFIX}unit` : 'unit';
+    const valid = Number.isInteger(colorIndex) && colorIndex >= 0 && colorIndex < HOUSE_COLORS.length;
+    return paletteFor(this.cache, base, true, valid ? `live${colorIndex}` : undefined);
   }
 
   /**

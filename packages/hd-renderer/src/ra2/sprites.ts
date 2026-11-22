@@ -507,8 +507,8 @@ const SHADOW_OPACITY = ENGINE_SHADOW_OPACITY;
  * units below the anchor on screen sees ground d * cot(30°) nearer to the camera than the anchor, so the card must come
  * forward at least that far for its lowest pixel.
  */
-export function cardPush(frame: SpriteFrame): number {
-  const below = Math.max(0, frame.offset[1] + frame.rect[3]) / PIXELS_PER_CELL_EDGE;
+export function cardPush(frame: SpriteFrame, scale = 1): number {
+  const below = Math.max(0, frame.offset[1] + frame.rect[3] / (scale > 0 ? scale : 1)) / PIXELS_PER_CELL_EDGE;
   return below * Math.sqrt(3) + 0.03;
 }
 

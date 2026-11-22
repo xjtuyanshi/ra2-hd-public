@@ -783,7 +783,7 @@ function projectEffects(effects: YrEffects): GameRenderEffects {
       invisible,
     })),
     bullets: effects.bullets.map(
-      ({ id, uid, x, y, z, inviso, type, frame, velocity, owner, firersPalette, animPalette }) => ({
+      ({ id, uid, x, y, z, inviso, type, frame, velocity, owner, firersPalette, animPalette, colorScheme }) => ({
         id,
         uid,
         x,
@@ -796,6 +796,7 @@ function projectEffects(effects: YrEffects): GameRenderEffects {
         velocity: point(velocity),
         owner,
         ...(firersPalette ? { ownerPalette: true } : {}),
+        ...(colorScheme !== undefined ? { colorScheme } : {}),
       }),
     ),
     lineTrails: effects.lineTrails,
