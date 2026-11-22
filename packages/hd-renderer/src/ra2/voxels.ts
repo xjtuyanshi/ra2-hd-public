@@ -1,3 +1,4 @@
+import { trackMirrorCullable } from '../mirrorCull';
 import { setObjectGroundAnchor } from '../objectGroundAnchor';
 import type { VoxelArticulation, VoxelSurfaceTilt } from './voxelArticulation';
 import {
@@ -691,6 +692,8 @@ export class VoxelUnit extends Group {
   constructor() {
     super();
     this.painterDepth.bias = VOXEL_CLEARANCE;
+    // Left out of water mirror renders whose water its reflection cannot reach (mirrorCull.ts).
+    trackMirrorCullable(this);
   }
 
   /** Real meshes share card state and painter bias; shadow twins retain ordinary ground depth. */

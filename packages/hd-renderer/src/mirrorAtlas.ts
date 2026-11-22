@@ -20,6 +20,7 @@ import {
   type NodeFrame,
   type Texture,
 } from 'three/webgpu';
+import { withMirrorCull } from './mirrorCull';
 import { screenUV, uniform, vec2 } from 'three/tsl';
 import type { ShaderNode } from './tsl';
 
@@ -404,7 +405,13 @@ export class MirrorAtlas {
         renderer.autoClear = first;
         if (!first) renderer.autoClearColor = renderer.autoClearDepth = renderer.autoClearStencil = false;
         first = false;
-        renderer.render(scene, tile.reflector.getVirtualCamera(camera));
+        const bounds = tile.plane.bounds;
+        const virtual = tile.reflector.getVirtualCamera(camera);
+        // Without the units whose reflections cannot reach this plane's water (mirrorCull.ts).
+        if (bounds) {
+          const planeY = planePoint.set(0, tile.plane.y, 0).applyMatrix4(this.target.matrixWorld).y;
+          withMirrorCull(camera, planeY, bounds, () => renderer.render(scene, virtual));
+        } else renderer.render(scene, virtual);
         tile.reflector.hasOutput = true;
         afterEach?.();
       }

@@ -1,3 +1,4 @@
+import { mirrorInView, withMirrorCull } from '../mirrorCull';
 import { uvPositionTexture } from '../uvPositions';
 import { LUSH2_SHORE, LUSH2_MEAN } from './lush2Tone';
 import { surfaceCloudFactor } from '../objectCloudTone';
@@ -33,6 +34,7 @@ import {
   type NodeBuilder,
   RGBAFormat,
 } from 'three/webgpu';
+import type { NodeFrame } from 'three/webgpu';
 import {
   BRDF_GGX,
   BRDF_Lambert,
@@ -1333,6 +1335,17 @@ function createMaterials(
       const mirror = reflector({ resolutionScale: 0.5, depth: true });
       // Like the mirror atlas, leave out flat shadows and decals on the water itself (see MIRROR_SKIP_LAYER).
       skipMirrorLayer((mirror as unknown as { reflector: Parameters<typeof skipMirrorLayer>[0] }).reflector);
+      // Rendered only while some water is in view, without the units whose reflections miss it (mirrorCull.ts).
+      const waterBox = new Box3();
+      for (const level of waterLevels) waterBox.union(waterLevelBounds(level));
+      const reflectorNode = (mirror as unknown as { reflector: { updateBefore(frame: NodeFrame): unknown } }).reflector;
+      const renderMirror = reflectorNode.updateBefore.bind(reflectorNode);
+      reflectorNode.updateBefore = (frame: NodeFrame) => {
+        const camera = frame.camera;
+        if (!camera) return renderMirror(frame);
+        if (!mirrorInView(camera, waterBox)) return false;
+        return withMirrorCull(camera, waterY, waterBox, () => renderMirror(frame));
+      };
       mirror.target.rotateX(-Math.PI / 2);
       mirror.target.position.y = waterY;
       if (waterPreset.style === 'clear') {
