@@ -34,6 +34,8 @@ export function bulletFrame(bullet: LiveBullet, frames: number, rotates: boolean
   return (((bullet.frame ?? 0) % frames) + frames) % frames;
 }
 
+const UP = new Vector3(0, 1, 0);
+
 export class Projectiles {
   private readonly meshes = new Map<string, { root: Group; type: string; painter: PainterObject }>();
   private readonly alive = new Set<string>();
@@ -68,7 +70,8 @@ export class Projectiles {
       if (!found) continue;
       if (found.art.voxel) {
         const key = `b${bullet.uid}`;
-        const mesh = this.mesh(key, found.art.voxel, undefined);
+        const owner = bullet.owner !== undefined && bullet.owner >= 0 ? bullet.owner : undefined;
+        const mesh = this.mesh(key, found.art.voxel, owner);
         if (!mesh) continue;
         alive.add(key);
         mesh.painter.ySort = bullet.x + bullet.y;
@@ -115,8 +118,10 @@ export class Projectiles {
     }
     for (const piece of debris) {
       if (hidden(piece.x, piece.y, piece.z)) continue;
-      const key = `d${piece.uid}`;
-      const mesh = this.mesh(key, piece.type, piece.owner);
+      const key = `d${piece.uid}:${piece.type}`;
+      // VoxelAnimClass::Draw_It 0x749E32..0x749E72 selects OwnerHouse's unit remap converter when non-null, else [0x87F6B4].
+      const owner = piece.owner !== undefined && piece.owner >= 0 ? piece.owner : undefined;
+      const mesh = this.mesh(key, piece.type, owner);
       if (!mesh) continue;
       alive.add(key);
       mesh.painter.ySort = piece.x + piece.y;
@@ -143,6 +148,8 @@ export class Projectiles {
     if (!model) return null;
     const palette = this.voxelPalette(owner);
     const unit = this.voxels.build(model, palette, `fx:${voxel}@${palette}`);
+    // Keep exact BounceClass / flight orientation even when bouncing on sloped terrain (VoxelUnit.updateMatrix ON_GROUND).
+    (unit.root as { setSurfaceUp?: (up: Vector3 | null) => void }).setSurfaceUp?.(UP);
     // The bridge does not report projectile/debris layer registrations. Use Air like the existing SHP shell pass;
     // native index order remains unknown rather than being guessed from a uid or the mesh's draw-call order.
     const entry = { root: unit.root, type: voxel, painter: painterObject(3, 0) };
@@ -153,13 +160,13 @@ export class Projectiles {
 }
 
 /**
- * The reader's debris orientation (engine world frame: X map x, Y map y, Z up) as a world quaternion (x = map x,
- * y = up, z = map y). Swapping Y and Z is a reflection, which reverses the rotation's sense. Not yet compared with a
- * live capture (the bridge does not pass VoxelAnims yet).
+ * Convert BounceClass::CurrentAngle (YR 0x646980 Matrix3D::FromQuaternion on voxel frame X=+Ex, Y=-Ey, Z=+Ez) into the
+ * Three.js world frame where voxels.ts maps (vx, vy, vz) -> (vx, vz, -vy). Since B = [[1,0,0],[0,0,1],[0,-1,0]] has
+ * det(B) = +1, B * R_engine(x, y, z, w) * B^T equals R(x, z, -y, w) identically.
  */
 export function engineQuaternion(
   [x, y, z, w]: readonly [number, number, number, number],
   out = new Quaternion(),
 ): Quaternion {
-  return out.set(-x, -z, -y, w).normalize();
+  return out.set(x, z, -y, w).normalize();
 }

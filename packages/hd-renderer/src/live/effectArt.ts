@@ -343,19 +343,20 @@ export class EffectArt {
 
   /** A voxel model of the sidecar (debris, voxel projectiles), or null while it loads. */
   voxel(id: string): VoxelModel | null {
-    const file = this.library?.voxels[id];
-    if (!file) return null;
-    const entry = this.voxels.get(id);
+    const key = this.library?.voxels[id] ? id : this.library?.voxels[id.toUpperCase()] ? id.toUpperCase() : null;
+    const file = key ? this.library?.voxels[key] : undefined;
+    if (!key || !file) return null;
+    const entry = this.voxels.get(key);
     if (entry === undefined) {
-      this.voxels.set(id, 'loading');
+      this.voxels.set(key, 'loading');
       fetch(`${this.base}/${file}`)
         .then((r) => (r.ok ? r.json() : Promise.reject(new Error(r.statusText))))
         .then((model: VoxelModel) => {
-          this.voxels.set(id, model);
+          this.voxels.set(key, model);
           this.settledRevision++;
         })
         .catch(() => {
-          this.voxels.set(id, 'failed');
+          this.voxels.set(key, 'failed');
           this.settledRevision++;
         });
       return null;

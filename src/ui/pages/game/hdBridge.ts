@@ -393,7 +393,7 @@ export interface HdBridgeCombatState extends Pick<GameRenderState, 'frame' | 'vi
   effects:
     | (Pick<
         GameRenderEffects,
-        'anims' | 'bullets' | 'lineTrails' | 'lasers' | 'electricBolts' | 'radBeams' | 'waves'
+        'anims' | 'voxelAnims' | 'bullets' | 'lineTrails' | 'lasers' | 'electricBolts' | 'radBeams' | 'waves'
       > & {
         /** Partial animation evidence must not establish complete combat observation. */
         animsTruncated: boolean;
@@ -439,6 +439,7 @@ const combatSnapshot = (state: GameRenderState | null): HdBridgeCombatState | nu
           // meaning to type IDs. A development observer owns that policy.
           anims: effects.anims.slice(0, MAX_COMBAT_DIAGNOSTIC_ANIMS),
           animsTruncated: effects.anims.length > MAX_COMBAT_DIAGNOSTIC_ANIMS,
+          voxelAnims: effects.voxelAnims,
           bullets: effects.bullets,
           lineTrails: effects.lineTrails,
           lasers: effects.lasers,
@@ -2732,6 +2733,22 @@ function toSnapshot(state: GameRenderState): LiveSnapshot {
     effects: state.effects && {
       // The view routes building layers separately; preserve native frame/alpha and attachment metadata.
       anims: state.effects.anims.filter((anim) => !anim.invisible && anim.frameCount > 0),
+      ...(state.effects.voxelAnims
+        ? {
+            voxelAnims: state.effects.voxelAnims
+              .filter((piece) => !piece.invisible)
+              .map(({ id, uid, type, x, y, z, rotation, owner }) => ({
+                id,
+                uid,
+                type,
+                x,
+                y,
+                z,
+                rotation: [...rotation] as [number, number, number, number],
+                ...(owner >= 0 ? { owner } : {}),
+              })),
+          }
+        : {}),
       bullets: state.effects.bullets
         .filter((bullet) => !bullet.inviso)
         .map(({ id, uid, x, y, z, type, frame, velocity, owner, ownerPalette, palette }) => ({

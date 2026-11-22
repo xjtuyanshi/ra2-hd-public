@@ -64,7 +64,7 @@ import {
 /**
  * YR 1.001 implementation of the game-neutral render-state contract (src/games/renderState.ts) for the HD bridge. It
  * combines the state, shroud, overlay, smudge and effects readers and projects their output onto the fields the external renderer
- * consumes; everything else the readers report (reader statistics, house names, weapon and warhead ids, voxel debris,
+ * consumes; everything else the readers report (reader statistics, house names, weapon and warhead ids,
  * fire events) stays here. HD bridge only: src/games/yr/runtimeHooks.ts loads this module on demand in development
  * builds.
  *
@@ -516,6 +516,7 @@ function readChangeKey(
     // type pointers, stages, visibility flags and attachment pointers. These spans match effectsReader's fields.
     for (const [kind, size] of [
       ['anims', 0x1a0],
+      ['voxelAnims', 0x144],
       ['bullets', 0x14c],
       ['particleSystems', 0x100],
       ['lasers', 0x58],
@@ -770,6 +771,17 @@ function projectEffects(effects: YrEffects): GameRenderEffects {
         ...(zAdjust ? { zAdjust } : {}),
       }),
     ),
+    voxelAnims: effects.voxelAnims.map(({ id, uid, type, x, y, z, rotation, owner, invisible }) => ({
+      id,
+      uid,
+      type,
+      x,
+      y,
+      z,
+      rotation: [...rotation] as [number, number, number, number],
+      owner,
+      invisible,
+    })),
     bullets: effects.bullets.map(
       ({ id, uid, x, y, z, inviso, type, frame, velocity, owner, firersPalette, animPalette }) => ({
         id,

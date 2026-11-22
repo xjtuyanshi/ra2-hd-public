@@ -194,7 +194,21 @@ function yrEffects(frame: number): YrEffects {
         zAdjust: -120,
       },
     ],
-    voxelAnims: [],
+    voxelAnims: [
+      {
+        id: 21,
+        uid: 22,
+        type: 'TIRE',
+        x: 300,
+        y: 400,
+        z: 120,
+        velocity: point,
+        rotation: [0.1, 0.2, 0.3, 0.9],
+        owner: -1,
+        duration: -1,
+        invisible: false,
+      },
+    ],
     bullets: [
       {
         id: 3,
@@ -855,6 +869,19 @@ describe('YR 1.001 render state for the HD bridge', () => {
           buildingAnim: false,
           invisible: false,
           zAdjust: -120,
+        },
+      ],
+      voxelAnims: [
+        {
+          id: 21,
+          uid: 22,
+          type: 'TIRE',
+          x: 300,
+          y: 400,
+          z: 120,
+          rotation: [0.1, 0.2, 0.3, 0.9],
+          owner: -1,
+          invisible: false,
         },
       ],
       bullets: [{ id: 3, uid: 4, x: 5, y: 6, z: 7, inviso: false, owner: 0 }],

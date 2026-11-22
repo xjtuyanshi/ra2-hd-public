@@ -1,10 +1,10 @@
-import { Group, Vector3 } from 'three/webgpu';
+import { Group, Matrix4, Vector3 } from 'three/webgpu';
 import { describe, expect, it, vi } from 'vitest';
 import type { VoxelModel } from '../../ra2-assets/src/manifest';
 import type { EffectArt } from '../src/live/effectArt';
 import type { LiveBullet, LiveVoxelAnim } from '../src/live/effects';
 import type { EffectInstance } from '../src/live/effectSprites';
-import { Projectiles } from '../src/live/projectiles';
+import { engineQuaternion, Projectiles } from '../src/live/projectiles';
 import type { VoxelUnits } from '../src/live/voxelUnits';
 import { assignPainterBias, painterObject } from '../src/ra2/painterOrder';
 import { LEVEL_HEIGHT } from '../src/world';
@@ -65,7 +65,7 @@ describe('voxel projectile painter entries', () => {
     expect(entries[0]!.root.position.toArray()).toEqual([1, LEVEL_HEIGHT, 2]);
     expect(entries[1]!.root.position.toArray()).toEqual([3, LEVEL_HEIGHT * 2, 4]);
     expect(new Vector3(1, 0, 0).applyQuaternion(entries[0]!.root.quaternion).toArray()).toEqual([1, 0, 0]);
-    expect(entries[1]!.root.quaternion.toArray()).toEqual([-0, -0, -0, 1]);
+    expect(entries[1]!.root.quaternion.toArray()).toEqual([0, 0, -0, 1]);
     const placement = entries.map((entry) => entry.root.position.toArray());
     const ground = painterObject(2, 100000);
     assignPainterBias([ground, ...entries.map((entry) => entry.painter)]);
@@ -163,5 +163,43 @@ describe('engine projectile converter selection', () => {
       cards,
     );
     expect(cards[0]).toMatchObject({ palette: 'unit:4', glow: false });
+  });
+});
+
+describe('engineQuaternion basis conversion', () => {
+  it('matches B * R_engine(x, y, z, w) * B^T for arbitrary tumbling BounceClass quaternions', () => {
+    const raw: [number, number, number, number] = [0.3, -0.4, 0.5, 0.70710678];
+    const len = Math.hypot(...raw);
+    const [qx, qy, qz, qw] = raw.map((v) => v / len) as [number, number, number, number];
+    // YR 0x646980 Matrix3D::FromQuaternion on voxel frame (vx, vy, vz)
+    const rEngine = [
+      [1 - 2 * (qy * qy + qz * qz), 2 * (qx * qy - qw * qz), 2 * (qx * qz + qw * qy)],
+      [2 * (qx * qy + qw * qz), 1 - 2 * (qx * qx + qz * qz), 2 * (qy * qz - qw * qx)],
+      [2 * (qx * qz - qw * qy), 2 * (qy * qz + qw * qx), 1 - 2 * (qx * qx + qy * qy)],
+    ];
+    // voxels.ts maps (vx, vy, vz) -> (vx, vz, -vy)
+    const B = [
+      [1, 0, 0],
+      [0, 0, 1],
+      [0, -1, 0],
+    ];
+    const mul = (A: number[][], C: number[][]) =>
+      A.map((row) => C[0]!.map((_, j) => row.reduce((sum, v, k) => sum + v * C[k]![j]!, 0)));
+    const BT = B[0]!.map((_, j) => B.map((row) => row[j]!));
+    const expected = mul(mul(B, rEngine), BT);
+
+    const q = engineQuaternion(raw);
+    const m4 = new Matrix4().makeRotationFromQuaternion(q).elements;
+    // Matrix4.elements is column-major
+    const actual = [
+      [m4[0]!, m4[4]!, m4[8]!],
+      [m4[1]!, m4[5]!, m4[9]!],
+      [m4[2]!, m4[6]!, m4[10]!],
+    ];
+    for (let r = 0; r < 3; r++) {
+      for (let c = 0; c < 3; c++) {
+        expect(actual[r]![c]!).toBeCloseTo(expected[r]![c]!, 6);
+      }
+    }
   });
 });

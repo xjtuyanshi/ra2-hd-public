@@ -572,8 +572,21 @@ export interface GameRenderLineTrail {
   segments: { source: GameRenderPoint; target: GameRenderPoint; intensity: number }[];
 }
 
+/** A tumbling debris voxel in flight (VoxelAnimClass, e.g. TIRE, PIECE, GASTANK). */
+export interface GameRenderVoxelAnim extends GameRenderPoint {
+  id: number;
+  uid: number;
+  type: string;
+  /** Tumbling orientation quaternion [x, y, z, w] from BounceClass::CurrentAngle (+0xE0). */
+  rotation: [number, number, number, number];
+  /** GameRenderHouse.index of OwnerHouse (+0x10C), or -1 when unowned. */
+  owner: number;
+  invisible: boolean;
+}
+
 export interface GameRenderEffects {
   anims: GameRenderAnim[];
+  voxelAnims?: GameRenderVoxelAnim[];
   bullets: GameRenderBullet[];
   lineTrails?: GameRenderLineTrail[];
   lasers: GameRenderLaser[];
