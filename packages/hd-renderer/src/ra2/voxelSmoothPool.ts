@@ -30,10 +30,13 @@ interface Slot {
 }
 
 /**
- * Workers left idle this long are closed; the next build starts new ones. A match needs the pool in bursts (its
- * start, a new unit type leaving a factory), and each idle Worker keeps its own copy of the mesh code and heap.
+ * Idle Workers are kept until the owner disposes the pool (the view, at the end of the session). A match needs the
+ * pool in bursts (its start, then every new unit type leaving a factory); a 20 s idle close made almost every new
+ * type start fresh Workers that loaded the whole mesh module graph again (stress run of 2026-11-21: 67 Worker
+ * starts in 8 minutes, inside first-appearance hitches). A finite value (tests, tools) closes Workers after that much
+ * idle time.
  */
-export const SMOOTH_POOL_IDLE_MS = 20_000;
+export const SMOOTH_POOL_IDLE_MS = Number.POSITIVE_INFINITY;
 
 /**
  * A small pool of voxelSmoothWorker.ts Workers. One section per Worker at a time, first come first served; Workers
@@ -106,7 +109,8 @@ export class SmoothVoxelPool implements SmoothSectionBuilder {
         job.reject(error instanceof Error ? error : new Error(String(error)));
       }
     }
-    if (!this.pending && this.slots.length) this.idleTimer = setTimeout(() => this.closeIdle(), this.idleMs);
+    if (!this.pending && this.slots.length && Number.isFinite(this.idleMs))
+      this.idleTimer = setTimeout(() => this.closeIdle(), this.idleMs);
   }
 
   private start(): Slot | undefined {

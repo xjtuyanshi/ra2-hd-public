@@ -249,6 +249,29 @@ describe('smooth voxel pool', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('keeps idle Workers for the whole session by default (the owner disposes them)', async () => {
+    vi.useFakeTimers();
+    const workers: FakeWorker[] = [];
+    const pool = new SmoothVoxelPool(() => {
+      const worker = new FakeWorker();
+      workers.push(worker);
+      return worker;
+    }, 2);
+    const first = pool.build(syntheticSection(2), OPTIONS);
+    workers[0]!.answer();
+    await first;
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(30 * 60_000);
+    expect(workers[0]!.terminated).toBe(false);
+    // A later type reuses the same Worker instead of starting a new one.
+    const second = pool.build(syntheticSection(2), OPTIONS);
+    expect(workers).toHaveLength(1);
+    workers[0]!.answer();
+    await second;
+    pool.dispose();
+    expect(workers[0]!.terminated).toBe(true);
+  });
+
   it('is absent where the host has no Workers', () => {
     expect(typeof Worker).toBe('undefined');
     expect(createSmoothVoxelPool()).toBeNull();

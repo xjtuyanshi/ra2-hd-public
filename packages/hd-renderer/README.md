@@ -1640,8 +1640,9 @@ Use `?vlook=remaster&vproj=vehicles-hd` for [projected vehicle redraws](#project
   The thin `voxelSmoothGeometry.ts` wrapper merges sections in `buildSmoothPartGeometry`. Original bounds,
   section transforms, normal tables, voxel scale, turret pivots and flattened shadow geometry are retained.
 - A live view builds these meshes off the thread that presents frames: `VoxelUnits` owns a `SmoothVoxelPool`
-  (`src/ra2/voxelSmoothPool.ts`, up to four `voxelSmoothWorker.ts` Workers, closed after 20 idle seconds and when
-  the view is disposed). `VoxelUnits.geometryReady(model)` starts the build and answers false until
+  (`src/ra2/voxelSmoothPool.ts`, up to four `voxelSmoothWorker.ts` Workers started on demand and kept for
+  the whole session, closed when the view is disposed: an idle close made every later new type reload the
+  Worker's module graph inside its first-appearance hitch). `VoxelUnits.geometryReady(model)` starts the build and answers false until
   `prepareSmoothVoxelGeometry` has filled the same per-model cache `buildSmoothVoxelGeometry` reads;
   `VoxelUnits.revision` changes when it has. Without Workers (tests, other hosts, `smoothBuilder: null`) and in
   static worlds (`loadRa2World`) the mesh is built in place as before; a Worker that fails falls back to that once,
