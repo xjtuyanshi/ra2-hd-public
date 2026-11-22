@@ -309,12 +309,21 @@ def make_esrgan_runner(
     gpurun: Path | None = None,
     slots_dir: Path | None = None,
 ) -> SrRunner:
-    """Create a GPU-locked 4x super-resolution runner around `realesrgan-ncnn-vulkan`."""
+    """Create a GPU-locked, content-cached 4x super-resolution runner around `realesrgan-ncnn-vulkan`."""
     scratch_dir.mkdir(parents=True, exist_ok=True)
     call_idx = 0
 
     def _run(sheet_rgb: np.ndarray) -> np.ndarray:
         nonlocal call_idx
+        digest = hashlib.blake2b(
+            sheet_rgb.tobytes() + f':{sheet_rgb.shape[1]}x{sheet_rgb.shape[0]}:{model}'.encode('ascii'),
+            digest_size=12,
+        ).hexdigest()
+        cached = scratch_dir / f'sr_cache_{digest}.png'
+        if cached.exists():
+            with Image.open(cached) as im:
+                return np.asarray(im.convert('RGB'))
+
         if slots_dir is not None:
             for lock in ('PAUSE', 'PERF_QUIET'):
                 if (slots_dir / lock).exists():
@@ -338,7 +347,8 @@ def make_esrgan_runner(
         ])
         try:
             subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-            with Image.open(out) as im:
+            out.replace(cached)
+            with Image.open(cached) as im:
                 return np.asarray(im.convert('RGB'))
         finally:
             inp.unlink(missing_ok=True)
@@ -567,7 +577,11 @@ def build_faithful_effects_hd(
     unique_by_digest: dict[str, CroppedHdFrame] = {}
     sprite_results: dict[tuple[str, str], tuple[int, list[tuple[str, tuple[float, float]] | None]]] = {}
 
-    mask_runner = sr_mask_runner or sr_runner
+    # Phase 1: Extract all non-empty 1x frames across all sprites and pack them onto <=1024x1024
+    # mega-sheets so Real-ESRGAN runs ~15 batched sheets instead of hundreds of tiny processes.
+    margin = 10
+    prepared_sprites: list[dict[str, Any]] = []
+    mega_cells: list[tuple[int, int, np.ndarray]] = []  # (prep_idx, seq_i, padded_rgb)
 
     for key, job in sorted(sprite_jobs.items()):
         sp = effects['sprites'][job['sprite_key']]
@@ -576,7 +590,6 @@ def build_faithful_effects_hd(
         cx0, cy0 = cw // 2, ch // 2
         frames_meta = sp['frames']
 
-        # Reconstruct 1x indexed frames on canvas & check per-frame deduplication within the sprite
         idx_frames: list[np.ndarray | None] = []
         union = np.zeros((ch, cw), dtype=bool)
         max_crop_dim = 1
@@ -609,62 +622,110 @@ def build_faithful_effects_hd(
         bx0, by0 = max(0, int(xs.min()) - pad), max(0, int(ys.min()) - pad)
         bx1, by1 = min(cw, int(xs.max()) + 1 + pad), min(ch, int(ys.max()) + 1 + pad)
         bw, bh = bx1 - bx0, by1 - by0
-
         non_empty_indices = [i for i, f in enumerate(idx_frames) if f is not None]
-        margin = 12
-        cell_w, cell_h = bw + 2 * margin, bh + 2 * margin
 
-        # Split large multi-frame sheets into chunks <= 1024x1024 input (<= 4096x4096 4x output)
-        max_cols = max(1, min(8, 960 // max(1, cell_w)))
-        max_rows = max(1, 960 // max(1, cell_h))
-        chunk_cap = max(1, max_cols * max_rows)
+        ext_crops: list[np.ndarray] = []
+        masks_1x: list[np.ndarray] = []
+        prep_idx = len(prepared_sprites)
+        for seq_i, fi in enumerate(non_empty_indices):
+            crop_idx = idx_frames[fi][by0:by1, bx0:bx1]  # type: ignore[index]
+            m = crop_idx > 0
+            rgb = pal[crop_idx]
+            ext = extend_rgb_voronoi(rgb, m)
+            ext_crops.append(ext)
+            masks_1x.append(m)
+            padded_rgb = np.pad(ext, ((margin, margin), (margin, margin), (0, 0)), mode='edge')
+            mega_cells.append((prep_idx, seq_i, padded_rgb))
+
+        prepared_sprites.append({
+            'key': key,
+            'job': job,
+            'scale': scale,
+            'total_len': len(frames_meta),
+            'non_empty_indices': non_empty_indices,
+            'bx0': bx0,
+            'by0': by0,
+            'bw': bw,
+            'bh': bh,
+            'cx0': cx0,
+            'cy0': cy0,
+            'ext_crops': ext_crops,
+            'masks_1x': masks_1x,
+            'sr_crops': [None] * len(non_empty_indices),
+        })
+
+    # Shelf-pack `mega_cells` onto <= 1024x1024 input sheets and run `sr_runner`
+    mega_limit = 1024
+    cur_sheet_items: list[tuple[int, int, np.ndarray, int, int]] = []
+    sx_cur, sy_cur, sh_cur = 0, 0, 0
+
+    def _flush_mega_sheet() -> None:
+        nonlocal cur_sheet_items, sx_cur, sy_cur, sh_cur
+        if not cur_sheet_items:
+            return
+        sw = max(x + cell.shape[1] for _, _, cell, x, _ in cur_sheet_items)
+        sh = max(y + cell.shape[0] for _, _, cell, _, y in cur_sheet_items)
+        sheet_rgb = np.zeros((sh, sw, 3), dtype=np.uint8)
+        for _, _, cell, x, y in cur_sheet_items:
+            ch_c, cw_c = cell.shape[:2]
+            sheet_rgb[y:y + ch_c, x:x + cw_c] = cell
+        sr_out = sr_runner(sheet_rgb)
+        for p_idx, seq_i, cell, x, y in cur_sheet_items:
+            ps = prepared_sprites[p_idx]
+            bw_p, bh_p = ps['bw'], ps['bh']
+            cx4 = (x + margin) * 4
+            cy4 = (y + margin) * 4
+            ps['sr_crops'][seq_i] = sr_out[cy4:cy4 + bh_p * 4, cx4:cx4 + bw_p * 4]
+        cur_sheet_items = []
+        sx_cur = 0
+        sy_cur = 0
+        sh_cur = 0
+
+    for p_idx, seq_i, cell in mega_cells:
+        ch_c, cw_c = cell.shape[:2]
+        if sx_cur + cw_c > mega_limit and sx_cur > 0:
+            sy_cur += sh_cur
+            sx_cur = 0
+            sh_cur = 0
+        if sy_cur + ch_c > mega_limit and cur_sheet_items:
+            _flush_mega_sheet()
+        cur_sheet_items.append((p_idx, seq_i, cell, sx_cur, sy_cur))
+        sx_cur += cw_c
+        sh_cur = max(sh_cur, ch_c)
+    _flush_mega_sheet()
+
+    # Phase 2: Colour lock, SDF+spark contour alpha, optical-flow stabilization, and deduplication
+    for ps in prepared_sprites:
+        key = ps['key']
+        job = ps['job']
+        scale = ps['scale']
+        bx0, by0, cx0, cy0 = ps['bx0'], ps['by0'], ps['cx0'], ps['cy0']
+        non_empty_indices = ps['non_empty_indices']
 
         c_hd_list: list[np.ndarray] = []
         a_hd_list: list[np.ndarray] = []
-
-        for start_k in range(0, len(non_empty_indices), chunk_cap):
-            chunk_ids = non_empty_indices[start_k:start_k + chunk_cap]
-            cols = min(max_cols, len(chunk_ids))
-            rows = (len(chunk_ids) + cols - 1) // cols
-            rgb_sheet = np.zeros((rows * cell_h, cols * cell_w, 3), dtype=np.uint8)
-            mask_sheet = np.zeros((rows * cell_h, cols * cell_w, 3), dtype=np.uint8)
-            ext_crops: list[np.ndarray] = []
-            masks_1x: list[np.ndarray] = []
-
-            for local_i, fi in enumerate(chunk_ids):
-                crop_idx = idx_frames[fi][by0:by1, bx0:bx1]  # type: ignore[index]
-                m = crop_idx > 0
-                rgb = pal[crop_idx]
-                ext = extend_rgb_voronoi(rgb, m)
-                ext_crops.append(ext)
-                masks_1x.append(m)
-                padded_rgb = np.pad(ext, ((margin, margin), (margin, margin), (0, 0)), mode='edge')
-                padded_m = np.pad(
-                    (m.astype(np.uint8) * 255)[..., None].repeat(3, axis=2),
-                    ((margin, margin), (margin, margin), (0, 0)),
-                    mode='constant',
-                )
-                cx_s, cy_s = (local_i % cols) * cell_w, (local_i // cols) * cell_h
-                rgb_sheet[cy_s:cy_s + cell_h, cx_s:cx_s + cell_w] = padded_rgb
-                mask_sheet[cy_s:cy_s + cell_h, cx_s:cx_s + cell_w] = padded_m
-
-            sr_rgb = sr_runner(rgb_sheet)
-            sr_mask = mask_runner(mask_sheet)
-
-            for local_i in range(len(chunk_ids)):
-                cx4 = ((local_i % cols) * cell_w + margin) * 4
-                cy4 = ((local_i // cols) * cell_h + margin) * 4
-                sr_crop = sr_rgb[cy4:cy4 + bh * 4, cx4:cx4 + bw * 4]
-                sm_crop = sr_mask[cy4:cy4 + bh * 4, cx4:cx4 + bw * 4, 0].astype(np.float32) / 255.0
-                c_hd_list.append(constrain_colour_faithful(sr_crop, ext_crops[local_i], scale))
-                a_hd_list.append(upscale_alpha_faithful(masks_1x[local_i], scale, sm_crop))
+        for seq_i in range(len(non_empty_indices)):
+            sr_crop = ps['sr_crops'][seq_i]
+            sm_crop = (
+                sr_mask_runner(
+                    np.pad(
+                        (ps['masks_1x'][seq_i].astype(np.uint8) * 255)[..., None].repeat(3, axis=2),
+                        ((margin, margin), (margin, margin), (0, 0)),
+                        mode='constant',
+                    )
+                )[margin * 4:(margin + ps['bh']) * 4, margin * 4:(margin + ps['bw']) * 4, 0].astype(np.float32) / 255.0
+                if sr_mask_runner is not None
+                else None
+            )
+            c_hd_list.append(constrain_colour_faithful(sr_crop, ps['ext_crops'][seq_i], scale))
+            a_hd_list.append(upscale_alpha_faithful(ps['masks_1x'][seq_i], scale, sm_crop))
 
         if job['temporal'] and temporal_strength > 0.0 and len(c_hd_list) >= 3:
             c_hd_list, a_hd_list = temporal_stabilize_flow(
                 c_hd_list, a_hd_list, loop=job['loop'], strength=temporal_strength
             )
 
-        out_refs: list[tuple[str, tuple[float, float]] | None] = [None] * len(frames_meta)
+        out_refs: list[tuple[str, tuple[float, float]] | None] = [None] * ps['total_len']
         for seq_i, fi in enumerate(non_empty_indices):
             rgba_full = encode_premultiplied_srgb_rgba(c_hd_list[seq_i], a_hd_list[seq_i])
             nz_y, nz_x = np.nonzero(rgba_full[..., 3] > 0)
