@@ -620,13 +620,18 @@ the shown view draws it:
 
 - It holds the view to a frame rate in whole display frames, by the time since the last drawn frame (within 10 %):
   at 60 a 120 Hz display draws every second frame and a 165 Hz display every third (55 a second); a 60 Hz display
-  draws every frame. Before gameplay the page measures 64 stable, visible, focused animation-frame intervals and
-  retains their median as the display-cadence reference. Below 55 Hz it gives one nonblocking Chinese notice with
+  draws every frame. Before gameplay the page measures 64 visible animation-frame intervals, at least three quarters
+  of them one display period apart (`src/graphics/refreshEstimate.ts`), and retains that period as the
+  display-cadence reference; it keeps trying until a window qualifies. A page without focus is measured as well
+  (a page started in the background had no reference before and its pacer drew 55 a second on a 165 Hz display);
+  that reference is provisional and the first focus measures again and replaces it. Below 55 Hz it gives one nonblocking Chinese notice with
   the measured rate and the macOS display-settings path. This is a browser cadence estimate, not a physical
   scan-out measurement; later workload stalls do not lower the reference. At 47.95 Hz the first pacing level draws
   every refresh and reports 47.95 frames/s. The quality governor uses that same reference, so an on-time refresh
   below 60 Hz does not reduce picture quality. Missed refreshes still count as rendering deficits. Before the
-  startup reference is available the pacer estimates from its own callbacks.
+  startup reference is available the pacer estimates the period its own last 32 callbacks clearly show (the
+  shortest interval value at least 15 % of them cluster around, never the shortest interval itself, which jitter
+  sets), and stride and rate follow the reference from the frame it arrives.
 - Once a second while the view is shown, the bridge asks the emulator for its counters (`getDiagnostics('usage')`,
   one request on its thread) and hands the pacer what the game reached: its logic rate against the rate its speed
   setting allows (`GameFrameCounters.targetFps`) and the share of its thread it spent in waits it asked for. Behind

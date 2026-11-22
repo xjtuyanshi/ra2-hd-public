@@ -1,3 +1,5 @@
+import { estimateRefreshMs } from './refreshEstimate';
+
 /**
  * Frame pacer: holds a view's frame rate so that it does not starve a workload it shares the machine with.
  *
@@ -102,6 +104,8 @@ export class FramePacer {
   /** The last intervals between display frames (ring), for `refreshMs`. */
   private readonly seen: number[] = [];
   private seenNext = 0;
+  /** `estimateRefreshMs` of `seen`, updated when it changes while there is no reference. */
+  private estimatedRefreshMs: number | null = null;
   private behindRun = 0;
   /** Time with slack since the last step or sample without it. */
   private calm = 0;
@@ -149,15 +153,20 @@ export class FramePacer {
 
   /** Frame rate the level can actually draw in whole refreshes, or its configured cap before refresh is known. */
   get rate(): number {
-    const interval = this.measuredRefreshMs === null ? null : this.pacedIntervalMs;
+    const interval = this.pacedIntervalMs;
     return interval === null ? this.rates[this.current]! : Math.round(100_000 / interval) / 100;
   }
 
-  /** Startup display reference, or the shortest recent callback interval while no reference is available. */
+  /**
+   * Startup display reference, or while there is none the period the recent callbacks clearly show
+   * (`estimateRefreshMs`: the shortest interval a real share of them cluster around), else null. Never the shortest
+   * interval itself: an unfocused page's jitter made that 4.8 ms on a 165 Hz display. Read on every frame, so
+   * stride and rate follow the reference from the frame it arrives.
+   */
   get refreshMs(): number | null {
     const measured = this.measuredRefreshMs;
     if (measured !== null) return measured;
-    return this.seen.length ? Math.min(...this.seen) : null;
+    return this.estimatedRefreshMs;
   }
 
   private get measuredRefreshMs(): number | null {
@@ -195,17 +204,14 @@ export class FramePacer {
       if (interval > 1 && interval < 100) {
         this.seen[this.seenNext] = interval;
         this.seenNext = (this.seenNext + 1) % REFRESH_WINDOW;
+        if (this.measuredRefreshMs === null) this.estimatedRefreshMs = estimateRefreshMs(this.seen);
       }
     }
     const drawnAt = this.drawnAt;
     if (
       drawnAt !== null &&
       frameTimeMs >= drawnAt &&
-      frameTimeMs - drawnAt <
-        (this.measuredRefreshMs === null
-          ? this.intervals[this.current]!
-          : (this.pacedIntervalMs ?? this.intervals[this.current]!)) /
-          this.tolerance
+      frameTimeMs - drawnAt < (this.pacedIntervalMs ?? this.intervals[this.current]!) / this.tolerance
     )
       return false;
     this.drawnAt = frameTimeMs;
