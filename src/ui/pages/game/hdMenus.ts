@@ -67,6 +67,29 @@ interface MenuArt {
 type Rect = MenuControlSnapshot['rect'];
 /** A disabled YR shell button's caption colour: the source pixel value (RGB565), the plate unchanged. */
 const DISABLED_CAPTION = '#4a0000';
+/**
+ * A shell dialog's title (control 1684) does not appear in its final yellow: the game draws it pale and fades it to
+ * yellow. Live ORIGINAL screencast of the single-player submenu (polish5, S5): glyph median (243,244,198) when it
+ * appears, blue 144 after 59 ms, 90 after 349 ms, 39 after 600 ms, (238,242,26) after 867 ms. [ms, r, g, b] keyframes.
+ */
+const TITLE_FLASH: readonly (readonly [number, number, number, number])[] = [
+  [0, 243, 244, 198],
+  [59, 242, 244, 144],
+  [349, 239, 243, 90],
+  [600, 239, 242, 39],
+  [867, 238, 242, 26],
+];
+/** Title colour `ms` after the title appeared; null once the fade is over (the normal yellow caption). */
+export function titleFlashColour(ms: number): string | null {
+  if (!(ms >= 0) || ms >= TITLE_FLASH[TITLE_FLASH.length - 1]![0]) return null;
+  let i = 0;
+  while (ms >= TITLE_FLASH[i + 1]![0]) i++;
+  const [t0, ...a] = TITLE_FLASH[i]!,
+    [t1, ...b] = TITLE_FLASH[i + 1]!;
+  const k = (ms - t0) / (t1 - t0);
+  const hex = (c: number) => Math.round(c).toString(16).padStart(2, '0');
+  return `#${a.map((v, j) => hex(v + (b[j]! - v) * k)).join('')}`;
+}
 // The font is session-owned; cached paths become collectable with that font.
 const outlinePaths = new WeakMap<YrMenuFont, Map<string, Path2D>>();
 // Ink-weight fits for fonts that supply source ink areas, with the output
@@ -635,6 +658,8 @@ export async function startHdMenus(
     const ACTIVATED_PRESS_MS = 2500;
     // The last verified picture stands in through native redraws and activations (hdMenuHold.ts).
     const hold = new MenuHold<MenuSnapshot>();
+    // When each dialog's title (dialog, control, text) was first drawn: its pale-to-yellow fade (titleFlashColour).
+    const titleSeen = new Map<string, number>();
     let holdTimer: ReturnType<typeof setTimeout> | undefined;
     // Label of the current hold for diagnostics (canvas.dataset.held); every unverified moment holds at most MENU_HOLD_MS.
     // The native query also reports no menu or an incomplete one for a few polls while controls redraw, so those hold too.
@@ -826,6 +851,7 @@ export async function startHdMenus(
       }
       const pointer =
         (document.pointerLockElement === host.screen ? host.pointerPosition?.() : null) ?? localPointer ?? view.pointer;
+      let titleFading = false;
       controls.forEach((control, index) => {
         const text = texts[index]!;
         const r = control.rect;
@@ -995,6 +1021,18 @@ export async function startHdMenus(
           ctx.fillRect(r.x + 10, r.y + 2, r.width - 20, r.height - 4);
         }
         if (!text || pressedCaptionHidden) return;
+        let titleColour: string | undefined;
+        if (screen !== 'score' && yrMenuControlId(control) === 1684) {
+          const key = `${view.dialogHwnd}:${control.hwnd}:${text}`;
+          let since = titleSeen.get(key);
+          if (since === undefined) {
+            since = now;
+            titleSeen.clear();
+            titleSeen.set(key, since);
+          }
+          titleColour = titleFlashColour(now - since) ?? undefined;
+          if (titleColour) titleFading = true;
+        }
         if (font) {
           drawControlText(
             ctx,
@@ -1006,7 +1044,7 @@ export async function startHdMenus(
             font,
             (screen === 'quit' && yrMenuControlId(control) === 65535) || (screen === 'setup' && control.id === 1448),
             0,
-            disabledCaption ? DISABLED_CAPTION : undefined,
+            disabledCaption ? DISABLED_CAPTION : titleColour,
           );
           return;
         }
@@ -1014,7 +1052,7 @@ export async function startHdMenus(
         ctx.beginPath();
         ctx.rect(r.x, r.y, r.width, r.height);
         ctx.clip();
-        ctx.fillStyle = control.enabled ? '#ffff00' : '#800000';
+        ctx.fillStyle = titleColour ?? (control.enabled ? '#ffff00' : '#800000');
         ctx.textAlign = pregame && className === 'static' && (control.style & 0x1f) === 0 ? 'left' : 'center';
         ctx.textBaseline = 'middle';
         let fontSize = 16;
@@ -1032,6 +1070,8 @@ export async function startHdMenus(
         ctx.fillText(text, ctx.textAlign === 'left' ? r.x : r.x + r.width / 2, y + (control.pressed ? 1 : 0));
         ctx.restore();
       });
+      // The title's pale-to-yellow fade needs frames of its own (the native picture may not change meanwhile).
+      if (titleFading) schedule();
       // Popup painting is last, exactly as the game's z-ordered child window.
       for (const control of controls) {
         if (control.popup?.dropped) {

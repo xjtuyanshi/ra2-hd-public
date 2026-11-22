@@ -8,7 +8,7 @@ import {
   validScoreArtManifest,
   validScoreDigits,
 } from '../../src/ui/pages/game/hdMenuScore';
-import { scoreVisibleText } from '../../src/ui/pages/game/hdMenus';
+import { scoreVisibleText, titleFlashColour } from '../../src/ui/pages/game/hdMenus';
 import { parseYrMenuFont } from '../../src/games/yr/menuTypography';
 import type { MenuControlSnapshot, MenuSnapshot } from '../../src/vm86/menuSnapshot';
 import type { VmFrame } from '../../src/vm86/win32';
@@ -324,5 +324,16 @@ describe('score art prefetch (polish5)', () => {
     } finally {
       g.OffscreenCanvas = saved;
     }
+  });
+});
+
+describe('shell title fade (polish5)', () => {
+  it('starts pale, follows the measured keyframes and ends in the normal caption colour', () => {
+    expect(titleFlashColour(0)).toBe('#f3f4c6');
+    expect(titleFlashColour(349)).toBe('#eff35a');
+    expect(titleFlashColour(200)).toMatch(/^#f[0-9a-f]f[34][0-9a-f]{2}$/);
+    expect(titleFlashColour(867)).toBeNull();
+    expect(titleFlashColour(5000)).toBeNull();
+    expect(titleFlashColour(-1)).toBeNull();
   });
 });
