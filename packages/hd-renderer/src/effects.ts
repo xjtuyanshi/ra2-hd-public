@@ -2443,6 +2443,10 @@ export class BeamLayer {
     // The quad's winding depends on the segment's direction on screen (the side vector is a cross product), so half of
     // all segments would face away from the camera: draw both sides.
     material.side = DoubleSide;
+    // YR draws LaserDrawClass::DrawAll and EBolt::DrawAll after all terrain and objects without Z-testing: a beam
+    // starts at the firer's FLH on the prism head or between the coils, inside the firing unit's projected volume, and
+    // ends at the target's centre. Depth-testing against voxel/building proxies hid the beam start and target entry.
+    material.depthTest = false;
     const a: ShaderNode = instancedBufferAttribute(this.buffer.from, 'vec3');
     const b: ShaderNode = instancedBufferAttribute(this.buffer.to, 'vec3');
     const tint: ShaderNode = instancedBufferAttribute(this.buffer.colour, 'vec3');
@@ -2467,7 +2471,9 @@ export class BeamLayer {
       const e = ENHANCED.bolts;
       const hotCore = smoothstep(e.core, 0, r).mul(e.coreGain);
       const inner = smoothstep(e.inner, 0, r).mul(e.innerGain);
-      const outer = mix(tint, vec3(...e.violet), e.violetMix)
+      // Keep the blue-violet fringe on blue/violet bolts while preserving warm yellow-gold AlternateColor fringes.
+      const violetMix = step(tint.y, tint.z).mul(e.violetMix);
+      const outer = mix(tint, vec3(...e.violet), violetMix)
         .mul(glow.mul(glow))
         .mul(e.outerGain);
       const position = mix(a, b, clamp(uv().x, 0, 1));

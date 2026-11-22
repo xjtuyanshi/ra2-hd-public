@@ -1012,8 +1012,9 @@ describe('r186 vertex and uniform binding budget', () => {
       const mesh = pools[key].mesh;
       mesh.name = `effects-${key}`;
       expect(mesh.instanceMatrix.count, key).toBe(capacities[key]);
-      // No effect pool writes depth (debris included: chunks must not punch through later fireball cards).
-      expect(mesh.material).toMatchObject({ depthTest: true, depthWrite: false });
+      // No effect pool writes depth (debris included: chunks must not punch through later fireball cards). Beams draw
+      // after opaque objects without depth testing so prism lasers and bolts start cleanly inside the firer's volume.
+      expect(mesh.material).toMatchObject({ depthTest: key !== 'beams', depthWrite: false });
       if (key === 'debris') expect(mesh.material).toMatchObject({ alphaTest: ENHANCED.debris.alphaTest });
     }
     for (const mesh of audited) {

@@ -213,9 +213,10 @@ export const YR_EFFECTS_OFFSETS = Object.freeze({
 
   /** LaserDrawClass::Progress (StageClass; Value counts up while the beam fades). */
   laserProgress: 0x0,
-  /** LaserDrawClass::Thickness (int), IsHouseColor (bool). */
+  /** LaserDrawClass::Thickness (int), IsHouseColor (bool), IsSupported (bool). */
   laserThickness: 0x1c,
   laserHouseColor: 0x20,
+  laserSupported: 0x21,
   /** LaserDrawClass::Source / Target (CoordStruct). */
   laserSource: 0x24,
   laserTarget: 0x30,
@@ -441,8 +442,9 @@ export interface YrLaserEffect {
   outerColor: [number, number, number];
   outerSpread: [number, number, number];
   thickness: number;
-  /** IsHouseColor: drawn in the firer's house colour (Prism-style). */
+  /** IsHouseColor: drawn in the firer's house colour (Prism-style); IsSupported (+0x21): doubled intensity. */
   houseColor: boolean;
+  supported?: boolean;
   /** Lifetime in frames and the StageClass progress towards it. */
   duration: number;
   progress: number;
@@ -897,6 +899,7 @@ export function readYrEffects(memory: GuestMemoryAccessor, options: ReadYrEffect
       continue;
     }
     plain.add(pointer);
+    const supported = memory.u8(pointer + o.laserSupported) !== 0;
     lasers.push({
       id: pointer,
       source,
@@ -906,6 +909,7 @@ export function readYrEffects(memory: GuestMemoryAccessor, options: ReadYrEffect
       outerSpread: readRgb(memory, pointer + o.laserOuterSpread),
       thickness: memory.i32(pointer + o.laserThickness),
       houseColor: memory.u8(pointer + o.laserHouseColor) !== 0,
+      ...(supported ? { supported: true } : {}),
       duration,
       progress: memory.i32(pointer + o.laserProgress),
       fades: memory.u8(pointer + o.laserFades) !== 0,
@@ -1055,6 +1059,42 @@ export function readYrEffects(memory: GuestMemoryAccessor, options: ReadYrEffect
     radBeams: beams.radBeams,
     waves: beams.waves,
     mindControlLinks: beams.mindControlLinks,
+  };
+}
+
+/**
+ * YR 1.001 `LaserDrawClass::Draw_In_House_Color` (0x5509F0..0x550F68) + `ColorStruct::Adjust` (0x6612C0):
+ * `HouseClass::LaserColor` (`innerColor`) is stored at half-scale. When `IsSupported` (+0x21) is set (Prism Tower
+ * `PrismShot`, `PrismSupport`, elite `SuperComet`), pass 1 doubles `innerColor` (clamped to 255) before blending
+ * towards `(255, 255, 255)` white by `factor = round(255 * (duration - progress) / duration)`; when `IsSupported` is
+ * clear (`SREF` `Comet`), pass 1 starts from `innerColor >> 1` and blends towards white by the same factor, while
+ * flanking thickness passes (`Thickness` +0x1C > 1) carry the house colour scaled by remaining life.
+ */
+export function yrHouseLaserColors(
+  laser: Pick<YrLaserEffect, 'innerColor' | 'supported' | 'thickness' | 'duration' | 'progress'>,
+): {
+  innerColor: [number, number, number];
+  outerColor?: [number, number, number];
+  thickness?: number;
+} {
+  const ratio =
+    laser.duration > 0 ? Math.max(0, Math.min(1, (laser.duration - laser.progress) / laser.duration)) : 1;
+  const factor = Math.round(255 * ratio);
+  const [r, g, b] = laser.innerColor;
+  const base: [number, number, number] = laser.supported
+    ? [Math.min(255, r * 2), Math.min(255, g * 2), Math.min(255, b * 2)]
+    : [r >> 1, g >> 1, b >> 1];
+  const adjustWhite = (c: number) => Math.max(0, Math.min(255, c + (((255 - c) * factor) >> 8)));
+  const innerColor: [number, number, number] = [adjustWhite(base[0]), adjustWhite(base[1]), adjustWhite(base[2])];
+  if (laser.thickness <= 1) return { innerColor };
+  const flankBase: [number, number, number] = laser.supported
+    ? [Math.min(255, r * 2), Math.min(255, g * 2), Math.min(255, b * 2)]
+    : [r, g, b];
+  const scale = (c: number) => Math.max(0, Math.min(255, Math.round(c * ratio)));
+  return {
+    innerColor,
+    outerColor: [scale(flankBase[0]), scale(flankBase[1]), scale(flankBase[2])],
+    thickness: Math.min(7, laser.thickness),
   };
 }
 

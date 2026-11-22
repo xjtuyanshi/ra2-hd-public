@@ -25,6 +25,7 @@ import { YR_BEAMS_GLOBALS, YR_BEAMS_LIMITS } from './beamsReader';
 import { readYrMindControlLinks } from './mindControlLinkReader';
 import {
   createYrEffectsReader,
+  yrHouseLaserColors,
   YR_EFFECTS_GLOBALS,
   YR_EFFECTS_LIMITS,
   type ReadYrEffectsOptions,
@@ -730,11 +731,20 @@ function projectEffects(effects: YrEffects): GameRenderEffects {
       }),
     ),
     lineTrails: effects.lineTrails,
-    lasers: effects.lasers.map(({ source, target, innerColor }) => ({
-      source: point(source),
-      target: point(target),
-      innerColor,
-    })),
+    lasers: effects.lasers.map((laser) => {
+      if (!laser.houseColor) {
+        return {
+          source: point(laser.source),
+          target: point(laser.target),
+          innerColor: laser.innerColor,
+        };
+      }
+      return {
+        source: point(laser.source),
+        target: point(laser.target),
+        ...yrHouseLaserColors(laser),
+      };
+    }),
     radBeams: effects.radBeams?.map((beam) => ({
       ...beam,
       source: point(beam.source),
@@ -751,10 +761,11 @@ function projectEffects(effects: YrEffects): GameRenderEffects {
     // EBolt::Draw 0x4C2797..0x4C279C skips lifetime zero even before DrawAll removes the object.
     electricBolts: effects.electricBolts
       .filter((bolt) => bolt.lifetime > 0)
-      .map(({ source, target, alternateColor }) => ({
+      .map(({ source, target, alternateColor, firer }) => ({
         source: point(source),
         target: point(target),
         alternateColor,
+        ...(firer ? { firer: { ...firer } } : {}),
       })),
     particleSystems: effects.particleSystems.map(({ id, uid, behavesLike, x, y, z, particles }) => {
       const shaped = particles?.flatMap((particle) =>
