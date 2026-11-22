@@ -211,7 +211,8 @@ describe('explicit native effect preset', () => {
     expect(layer.bulletDot).not.toHaveBeenCalled();
     const calls = vi.mocked(layer.setBeams).mock.calls;
     expect(calls.every((c) => c[2] === false)).toBe(true);
-    expect(calls.at(-1)![1]).toHaveLength(1);
+    // The native laser's centre line and its two side lines; the decorative bolt is not added in native style.
+    expect(calls.at(-1)![1]).toHaveLength(3);
     expect(calls.at(-1)![1][0]).toMatchObject({
       from: new Vector3(1, LEVEL_HEIGHT, 2),
       to: new Vector3(3, 0, 2),
