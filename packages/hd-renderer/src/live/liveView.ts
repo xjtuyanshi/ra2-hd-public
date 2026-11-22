@@ -289,29 +289,29 @@ const WARM_UID_BASE = -1000;
 const WARM_HOUSE_BASE = 1_000_000;
 
 /** Attached presentation follows its owner's draw eligibility; independent explosions/projectiles remain native. */
-export function visibleObjectEffects(snapshot: LiveSnapshot): LiveEffects | null | undefined {
+/** An anim's owner house, or its live carrier's when the anim reports none (see LiveView.effectPalette). */
+export function animOwner(
+  owner: number | undefined,
+  attachedTo: { id: number; uid: number } | null | undefined,
+  byUid: ReadonlyMap<number, { id: number; owner: number }> | undefined,
+): number | undefined {
+  if ((owner !== undefined && owner >= 0) || !attachedTo) return owner;
+  const carrier = byUid?.get(attachedTo.uid);
+  return carrier && carrier.id === attachedTo.id ? carrier.owner : owner;
+}
+
+function visibleObjectEffects(snapshot: LiveSnapshot): LiveEffects | null | undefined {
   const effects = snapshot.effects;
   if (!effects) return effects;
   const hidden = new Map(
     snapshot.objects.filter((object) => object.nativeHidden).map((object) => [object.uid, object.id]),
   );
-  // An anim without an owner house that rides an object (a paratrooper's PARACH, AltPalette art) is drawn in its
-  // carrier's house colours: live YR shows an Allied light-blue player's canopy band light blue although the anim's
-  // OwnerHouse (+0x180) is empty. Without this the house-remapped art fell back to the default red.
-  const carriers = effects.anims.some((anim) => (anim.owner === undefined || anim.owner < 0) && anim.attachedTo)
-    ? new Map(snapshot.objects.map((object) => [object.uid, object]))
-    : null;
-  if (!hidden.size && !carriers) return effects;
+  if (!hidden.size) return effects;
   const shown = (attachment: { uid: number; id: number } | null | undefined) =>
     !attachment || hidden.get(attachment.uid) !== attachment.id;
-  const owned = (anim: LiveAnim): LiveAnim => {
-    if (!carriers || (anim.owner !== undefined && anim.owner >= 0) || !anim.attachedTo) return anim;
-    const carrier = carriers.get(anim.attachedTo.uid);
-    return carrier && carrier.id === anim.attachedTo.id ? { ...anim, owner: carrier.owner } : anim;
-  };
   return {
     ...effects,
-    anims: effects.anims.filter((anim) => shown(anim.attachedTo)).map(owned),
+    anims: effects.anims.filter((anim) => shown(anim.attachedTo)),
     particleSystems: effects.particleSystems.filter((system) => shown(system.attachedTo)),
     ...(effects.fireEvents ? { fireEvents: effects.fireEvents.filter(shown) } : {}),
   };
@@ -1027,8 +1027,18 @@ export class LiveView {
   private cameraPixel: { x: number; y: number } | null = null;
   private readonly shpPose: ReturnType<typeof shpUnitPose> = { state: 'stand', step: 0 };
   private readonly hidden = (x: number, y: number, z: number): boolean => this.shroud.isLocationShrouded(x, y, z);
-  private readonly effectPalette = (resolved: ResolvedAnim, owner: number | undefined): string =>
-    this.animPalette(resolved, owner);
+  /**
+   * An AltPalette anim without an owner house that rides an object (a paratrooper's PARACH: OwnerHouse +0x180 empty)
+   * takes its carrier's house colours: live YR draws an Allied light-blue player's canopy band light blue. Without
+   * this the house-remapped art fell back to the default red.
+   */
+  private readonly effectPalette = (
+    resolved: ResolvedAnim,
+    owner: number | undefined,
+    attachedTo?: { id: number; uid: number } | null,
+  ): string => {
+    return this.animPalette(resolved, resolved.remap ? animOwner(owner, attachedTo, this.current?.byUid) : owner);
+  };
   private readonly buildingAnimMatches = new Map<number, LiveAnim[]>();
   private objectsFor: Timed | null = null;
   private objectsAlpha = -1;

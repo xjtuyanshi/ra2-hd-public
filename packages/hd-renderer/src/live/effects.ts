@@ -747,7 +747,11 @@ export class LiveEffectsDriver {
   /** Art of every tracked anim at this engine frame; enhanced style may substitute an optional HD flipbook. */
   cards(
     art: EffectArt,
-    palette: (resolved: ResolvedAnim, owner: number | undefined) => string,
+    palette: (
+      resolved: ResolvedAnim,
+      owner: number | undefined,
+      attachedTo?: { id: number; uid: number } | null,
+    ) => string,
     out: EffectInstance[],
   ): { drawn: number; missing: number } {
     let drawn = 0;
@@ -782,7 +786,7 @@ export class LiveEffectsDriver {
       const flat = anim.flat ?? a.flat ?? false;
       const layer = anim.layer ?? a.layer;
       const pass: EffectPass = layer === 'top' ? 'top' : flat ? 'ground' : layer === 'air' ? 'air' : 'ground';
-      const key = palette(resolved, anim.owner);
+      const key = palette(resolved, anim.owner, anim.attachedTo);
       if (a.layer === 'top' && pass !== 'top' && !this.offTopTypes.has(anim.type)) {
         this.offTopTypes.add(anim.type);
         console.warn(
