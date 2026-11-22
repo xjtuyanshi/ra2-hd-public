@@ -1661,7 +1661,7 @@ export class LiveView {
     if (current && snapshot.frame < current.snapshot.frame) {
       // Loading an earlier save or starting another match establishes a new appearance timeline.
       this.appearances.clear();
-      this.factoryHouses.clear();
+      this.factoryHouses?.clear();
       this.firstFrame = null;
       this.firstMissingCellsAt = undefined;
       this.publishedCells = this.warnedCells = false;
@@ -4405,7 +4405,7 @@ export class LiveView {
   private stepAhead(): void {
     this.uploadAheadTextures();
     const library = this.library;
-    if (!library || (!this.aheadPages.size && !this.aheadVoxels.size && !this.aheadUnits.size)) return;
+    if (!library || (!this.aheadPages.size && !this.aheadVoxels.size && !this.aheadUnits?.size)) return;
     const windowsWanted = this.hd.windowsWanted();
     const materialsWanted = this.hd.materialsWanted();
     let built = 0;
@@ -4458,6 +4458,7 @@ export class LiveView {
    * every house is known: the objects are only looked at while a playing house has no side yet.
    */
   private prepareFactoryTypes(snapshot: LiveSnapshot): void {
+    if (!this.factoryHouses) return;
     let open = false;
     for (const house of snapshot.houses)
       if (!this.factoryHouses.has(house.index) && !this.civilian.has(house.index) && !house.civilian) open = true;
@@ -4481,7 +4482,7 @@ export class LiveView {
    * begins once the view is shown and its opening art is in.
    */
   private stepFactoryTypes(library: LiveLibrary): void {
-    if (!this.aheadUnits.size || this.settled < 1 || this.voxelUnits.loading > 0) return;
+    if (!this.aheadUnits?.size || this.settled < 1 || this.voxelUnits.loading > 0) return;
     for (const [key, entry] of this.aheadUnits) {
       const type = library.type(entry.type);
       const paletteKey = this.housePaletteKeys.get(entry.colorIndex);
@@ -4515,7 +4516,8 @@ export class LiveView {
    * drew first is already up to date and costs nothing here.
    */
   private uploadAheadTextures(): void {
-    const texture = this.aheadTextures.shift();
+    // Test presentations build the view without its constructor: no queue, nothing to upload.
+    const texture = this.aheadTextures?.shift();
     if (!texture) return;
     try {
       void Promise.resolve(this.pageUploads.upload(texture, () => true)).catch(() => {});
