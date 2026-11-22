@@ -160,6 +160,20 @@ describe('a heavy scene first (stress2 600-unit clash)', () => {
   });
 });
 
+describe('the fastest clean cadence over time', () => {
+  it('replaces a reference read low under load by a faster clean window, never by a slower one', () => {
+    const page = fakePage(true);
+    const refresh = startDisplayRefresh();
+    page.frames(70, () => 1000 / 115.61);
+    expect(refresh.snapshot().refreshHz).toBeCloseTo(115.61, 2);
+    page.frames(140, () => 1000 / 120.2);
+    expect(refresh.snapshot().refreshHz).toBeCloseTo(120, 6);
+    page.frames(140, () => 1000 / 117);
+    expect(refresh.snapshot().refreshHz).toBeCloseTo(120, 6);
+    refresh.dispose();
+  });
+});
+
 describe('standard display rates', () => {
   it('snaps a measured period to a standard rate within 1 % and keeps an unusual one', () => {
     expect(1000 / snapRefreshMs(1000 / 165.29)).toBeCloseTo(165, 6);

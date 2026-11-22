@@ -634,7 +634,9 @@ the shown view draws it:
   drew 55 a second for 40 minutes.) A period slower than 47.9 Hz is never taken as the reference (a heavy scene's
   steady cadence: stress2 read a 600-unit clash as 34.8 and 39.8 Hz on the 120 Hz panel and capped HD there), and on
   one display the reference is only replaced by a faster one, except after a display change or arriving focus;
-  browsers expose no refresh rate to ask instead. Below 55 Hz it gives one nonblocking Chinese notice with
+  browsers expose no refresh rate to ask instead. A later clean window faster than the reference replaces it (the fastest clean
+  cadence over time: references read low under load, 115.6 and 117.7 Hz on the 120 Hz panel, had let the pacer draw 116 frames
+  a second instead of 60). Below 55 Hz it gives one nonblocking Chinese notice with
   the measured rate and the macOS display-settings path. This is a browser cadence estimate, not a physical
   scan-out measurement; later workload stalls do not lower the reference. At 47.95 Hz the first pacing level draws
   every refresh and reports 47.95 frames/s. The quality governor uses that same reference, so an on-time refresh
