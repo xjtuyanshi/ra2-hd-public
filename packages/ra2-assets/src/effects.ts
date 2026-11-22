@@ -26,17 +26,26 @@ import type { TheaterId } from './theater.ts';
 
 export const EFFECT_LIBRARY_VERSION = 1;
 
-/** Optional redrawn flipbooks in common/effects-hd/effects-hd.json, indexed by the native SHP frame numbers. */
+/** Optional redrawn or faithful-upscaled flipbooks in common/effects-hd/effects-hd.json. */
 export interface EffectHdLibrary {
   version: 1;
   /** RGBA atlas pages: PREMULTIPLIED colour (sRGB-encoded, so light with no coverage can be stored) and coverage. */
   pages: { file: string; width: number; height: number; compressed?: CompressedSource[] }[];
   anims: Record<string, EffectHdAnim>;
+  /** Optional faithful HD particle sprites, keyed by ParticleType id. */
+  particles?: Record<string, EffectHdAnim>;
+  /** Optional faithful HD SHP projectile sprites, keyed by BulletType id. */
+  bullets?: Record<string, EffectHdAnim>;
 }
 
 export interface EffectHdAnim {
-  /** HD texels per native (engine) pixel, e.g. 2. */
+  /** HD texels per native (engine) pixel, e.g. 2, 4 or 5. */
   scale: number;
+  /**
+   * Upscaled faithfully from the original 1x frames: eligible in faithful/native presets as well as enhanced, drawn at
+   * 1.0x envelope, exact engine stage timing and translucency, with no colour grading or added glow.
+   */
+  faithful?: boolean;
   /** One entry per native SHP frame index (same length as the native frame list); null = an empty native frame. */
   frames: (EffectHdFrame | null)[];
 }

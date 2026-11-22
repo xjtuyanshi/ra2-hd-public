@@ -691,6 +691,7 @@ export class LiveEffectsDriver {
    */
   smokeCards(art: EffectArt, out: EffectInstance[]): number {
     let drawn = 0;
+    const faithfulOnly = this.style !== 'enhanced';
     for (const tracked of this.systems.values()) {
       const { system } = tracked;
       if (system.behaviour !== 'smoke' || system.particles?.some((p) => p.frame !== undefined)) continue;
@@ -698,21 +699,43 @@ export class LiveEffectsDriver {
       const found = rules ? art.particle(rules.particle) : null;
       if (!rules || !found) continue;
       const alpha = animAlpha({ translucency: rules.translucency });
+      const rawHd = this.hdEnabled ? art.hdParticle?.(rules.particle, faithfulOnly) ?? null : null;
+      const hd = rawHd && (!faithfulOnly || rawHd.faithful) ? rawHd : null;
       for (const particle of tracked.smoke) {
         const at = smokeParticleAt(particle, rules, this.logicFrame - particle.born);
         if (!at || this.hidden(at.x, at.y, at.z)) continue;
-        const frame = found.sprite.frames[Math.min(at.frame, found.sprite.frames.length - 1)];
+        const index = Math.min(at.frame, found.sprite.frames.length - 1);
+        const frame = found.sprite.frames[index];
         if (!frame || frame.rect[2] <= 0) continue;
+        const hdFrame = hd?.frames[index];
+        if (hd && hdFrame === null) continue;
+        const useHd = !!(hd && hdFrame && effectPageLoaded(art.hdPageState(hdFrame.page)));
         out.push({
           anchor: engineAnchor(at.x, at.y, at.z),
           frame,
           palette: 'fx:anim',
           alpha,
-          push: cardPush(frame),
+          push: useHd
+            ? cardPush({ rect: [0, 0, hdFrame.rect[2] / hd.scale, hdFrame.rect[3] / hd.scale], offset: hdFrame.offset })
+            : cardPush(frame),
           draw: 'card',
           pass: 'air',
           depth: engineDepth(at.x, at.y, at.z),
           glow: false,
+          ...(useHd
+            ? {
+                hd: {
+                  frame: hdFrame,
+                  next: null,
+                  scale: hd.scale,
+                  size: 1,
+                  ...(hd.faithful ? { faithful: true } : {}),
+                  blend0: 0,
+                  t0: this.pushedAt,
+                  stageSeconds: hd.faithful ? -1 : 1,
+                },
+              }
+            : {}),
         });
         drawn++;
       }
@@ -805,7 +828,9 @@ export class LiveEffectsDriver {
         : {};
       // Translucent=yes art fades by stage (animAlpha): the bridge's stage, or the fallback frame's.
       const end = anim.frameCount || a.frameCount;
-      const hd = this.hdEnabled && this.style === 'enhanced' ? art.hdAnim(anim.type) : null;
+      const faithfulOnly = this.style !== 'enhanced';
+      const rawHd = this.hdEnabled ? (art.hdAnim?.(anim.type, faithfulOnly) ?? null) : null;
+      const hd = rawHd && (!faithfulOnly || rawHd.faithful) ? rawHd : null;
       if (hd) {
         const hdFrame = hd.frames[index];
         // Empty native stages stay empty, including their shadow. Unknown or failed HD pages retain native art, and
@@ -813,6 +838,59 @@ export class LiveEffectsDriver {
         // the redrawn frames are there, instead of not at all.
         if (hdFrame === null) continue;
         if (hdFrame && effectPageLoaded(art.hdPageState(hdFrame.page))) {
+          if (hd.faithful) {
+            const shadow = a.shadow ? sprite.shadows?.[index] : undefined;
+            if (shadow && shadow.rect[2] > 0)
+              out.push({
+                anchor,
+                frame: shadow,
+                palette: key,
+                alpha: 1,
+                push: 0,
+                draw: 'shadow',
+                pass: 'ground',
+                depth,
+                glow: false,
+              });
+            const size = this.style === 'enhanced' ? this.mergeSize(tracked, this.pushedAt) : 1;
+            const alpha = animAlpha(
+              { translucent: anim.translucent ?? a.translucent, translucency: anim.translucency ?? a.translucency },
+              anim.stage ?? animStage(a, index),
+              end,
+            );
+            out.push({
+              anchor,
+              frame,
+              palette: key,
+              alpha,
+              push: flat
+                ? 0
+                : cardPush({
+                    rect: [0, 0, (hdFrame.rect[2] / hd.scale) * size, (hdFrame.rect[3] / hd.scale) * size],
+                    offset: [hdFrame.offset[0] * size, hdFrame.offset[1] * size],
+                  }),
+              draw: flat ? 'flat' : 'card',
+              pass,
+              depth,
+              glow: false,
+              category: tracked.row.c,
+              ...(this.style === 'enhanced' ? zFields : nativeZ),
+              ...(tracked.row.sceneLit ? { sceneLit: true } : {}),
+              hd: {
+                frame: hdFrame,
+                next: null,
+                scale: hd.scale,
+                size,
+                faithful: true,
+                ...(tracked.row.asPainted ? { asPainted: true } : {}),
+                blend0: 0,
+                t0: this.pushedAt,
+                stageSeconds: -1,
+              },
+            });
+            drawn++;
+            continue;
+          }
           const size = hdSize(tracked.row) * this.mergeSize(tracked, this.pushedAt);
           const rate = Math.max(1, anim.rate ?? a.rateFrames);
           const blend0 = anim.stage === undefined ? ((this.logicFrame - tracked.since) % rate) / rate : 0;
