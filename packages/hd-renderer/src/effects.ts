@@ -2443,6 +2443,10 @@ export class BeamLayer {
     // The quad's winding depends on the segment's direction on screen (the side vector is a cross product), so half of
     // all segments would face away from the camera: draw both sides.
     material.side = DoubleSide;
+    // YR draws LaserDrawClass::DrawAll and EBolt::DrawAll after all terrain and objects without Z-testing: a beam
+    // starts at the firer's FLH on the prism head or between the coils, inside the firing unit's projected volume, and
+    // ends at the target's centre. Depth-testing against voxel/building proxies hid the beam start and target entry.
+    material.depthTest = false;
     const a: ShaderNode = instancedBufferAttribute(this.buffer.from, 'vec3');
     const b: ShaderNode = instancedBufferAttribute(this.buffer.to, 'vec3');
     const tint: ShaderNode = instancedBufferAttribute(this.buffer.colour, 'vec3');

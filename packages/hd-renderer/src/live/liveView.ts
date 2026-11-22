@@ -4180,9 +4180,9 @@ export class LiveView {
   }
 
   /**
-   * Load the image a type swaps to (library unloadingVoxel or spawnAwayVoxel) ahead of its first use: the model file,
-   * the shared geometry and the redraw projection are then ready when the engine selects it, so the swap takes one
-   * frame.
+   * Load the image a type swaps to (library unloadingVoxel, spawnAwayVoxel, or numbered charge/turret variants) ahead
+   * of its first use: the model file, the shared geometry and the redraw projection are then ready when the engine
+   * selects it, so the swap takes one frame.
    */
   private warmAlternate(visual: Visual, paletteKey: string): void {
     if (visual.alternateWarm) return;
@@ -4202,26 +4202,40 @@ export class LiveView {
       return;
     }
     const spawnAway = visual.libraryType?.spawnAwayVoxel;
-    if (!spawnAway || !this.library || this.library.voxelFailed(spawnAway)) {
+    if (spawnAway) {
+      if (!this.library || this.library.voxelFailed(spawnAway)) {
+        visual.alternateWarm = true;
+        return;
+      }
+      const aux = this.library.voxel(spawnAway);
+      if (!aux) return;
+      const key = paletteFor(this.cache, this.libraryPalette(aux.palette), true, paletteKey || undefined);
+      if (this.voxelUnits.hasVariantByType?.(visual.type, 'spawn-away')) {
+        const base = this.voxelSource(visual.type, paletteKey);
+        if (!base) return;
+        const wrapped = spawnAwayModelFor(base.model, aux);
+        if (this.voxelUnits.prepare(wrapped, key, `${visual.type}@${key}:spawn-away#spawn-away`, 'spawn-away'))
+          visual.alternateWarm = true;
+        return;
+      }
+      if (this.voxelUnits.hasProjection?.(spawnAway) || !this.voxelUnits.hasProjectionCandidate?.(visual.type)) {
+        if (this.voxelUnits.prepare(aux, key, `${spawnAway}@${key}`)) visual.alternateWarm = true;
+        return;
+      }
       visual.alternateWarm = true;
       return;
     }
-    const aux = this.library.voxel(spawnAway);
-    if (!aux) return;
-    const key = paletteFor(this.cache, this.libraryPalette(aux.palette), true, paletteKey || undefined);
-    if (this.voxelUnits.hasVariantByType?.(visual.type, 'spawn-away')) {
-      const base = this.voxelSource(visual.type, paletteKey);
-      if (!base) return;
-      const wrapped = spawnAwayModelFor(base.model, aux);
-      if (this.voxelUnits.prepare(wrapped, key, `${visual.type}@${key}:spawn-away#spawn-away`, 'spawn-away'))
-        visual.alternateWarm = true;
-      return;
+    if (this.voxelUnits.hasProjectionCandidate?.(visual.type) && !this.voxelUnits.hasProjection?.(visual.type)) return;
+    const baseSource = this.voxelSource(visual.type, paletteKey);
+    const modelVariants = baseSource?.model.turretVariants;
+    let ready = true;
+    for (let index = 1; index <= 18; index++) {
+      const variant = this.voxelUnits.turretVariant?.(visual.type, index) ?? '';
+      if (!variant && !modelVariants?.[String(index)]) continue;
+      const alt = this.voxelSource(visual.type, paletteKey, variant, index, false);
+      if (!alt || !this.voxelUnits.prepare(alt.model, alt.key, alt.cacheKey, alt.variant)) ready = false;
     }
-    if (this.voxelUnits.hasProjection?.(spawnAway) || !this.voxelUnits.hasProjectionCandidate?.(visual.type)) {
-      if (this.voxelUnits.prepare(aux, key, `${spawnAway}@${key}`)) visual.alternateWarm = true;
-      return;
-    }
-    visual.alternateWarm = true;
+    if (ready) visual.alternateWarm = true;
   }
 
   private buildVisual(object: LiveObject, paletteKey: string, firstFrame: number): Visual {

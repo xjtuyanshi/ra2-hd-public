@@ -2649,11 +2649,13 @@ function toSnapshot(state: GameRenderState): LiveSnapshot {
         })),
       lineTrails: state.effects.lineTrails,
       beams: [
-        ...state.effects.lasers.map(({ source, target, innerColor }) => ({
+        ...state.effects.lasers.map(({ source, target, innerColor, outerColor, thickness }) => ({
           source,
           target,
           kind: 'laser' as const,
           colour: innerColor,
+          ...(outerColor ? { outerColor } : {}),
+          ...(thickness !== undefined ? { thickness } : {}),
         })),
         // YR draws psychic/magnetron bolts in its alternate (purple) colours, Tesla bolts in blue-white.
         ...state.effects.electricBolts.map(({ source, target, alternateColor }) => ({

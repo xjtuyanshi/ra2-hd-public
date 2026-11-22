@@ -415,6 +415,9 @@ export interface GameRenderLaser {
   target: GameRenderPoint;
   /** sRGB 0..255. */
   innerColor: [number, number, number];
+  /** Optional flanking house-laser colour and engine pixel thickness when Thickness > 1. */
+  outerColor?: [number, number, number];
+  thickness?: number;
 }
 
 export interface GameRenderElectricBolt {

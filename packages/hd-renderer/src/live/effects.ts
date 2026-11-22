@@ -568,17 +568,44 @@ export class LiveEffectsDriver {
    * The HD bolt shape uses a stable seed for each pair of logic frames; it does not reproduce native random paths.
    */
   private beamSpecs(): BeamSpec[] {
-    const native = this.beams.map((beam) => {
+    const toLinear = (srgb: readonly [number, number, number]) =>
+      new Vector3(Math.pow(srgb[0] / 255, 2.2), Math.pow(srgb[1] / 255, 2.2), Math.pow(srgb[2] / 255, 2.2));
+    const native: BeamSpec[] = [];
+    for (const beam of this.beams) {
       const bolt = beam.kind === 'bolt';
       const srgb = bolt ? (isViolet(beam.colour) ? ALTERNATE : TESLA) : beam.colour;
-      return {
-        from: world(beam.source, new Vector3()),
-        to: world(beam.target, new Vector3()),
-        colour: new Vector3(Math.pow(srgb[0] / 255, 2.2), Math.pow(srgb[1] / 255, 2.2), Math.pow(srgb[2] / 255, 2.2)),
+      const from = world(beam.source, new Vector3());
+      const to = world(beam.target, new Vector3());
+      const seed = (Math.floor(this.logicFrame / 2) * 7919 + Math.round(beam.target.x + beam.target.y * 3)) >>> 0;
+      native.push({
+        from,
+        to,
+        colour: toLinear(srgb),
         bolt,
-        seed: (Math.floor(this.logicFrame / 2) * 7919 + Math.round(beam.target.x + beam.target.y * 3)) >>> 0,
-      };
-    });
+        seed,
+      });
+      // Multi-pixel house lasers (Prism Tank/Tower Thickness > 1) flank the white-hot core with 1-px offset outer strands.
+      if (!bolt && beam.outerColor && (beam.thickness ?? 1) > 1) {
+        const outer = toLinear(beam.outerColor);
+        const side = new Vector3(to.z - from.z, 0, from.x - to.x);
+        if (side.lengthSq() > 1e-8) side.normalize();
+        else side.set(Math.SQRT1_2, 0, -Math.SQRT1_2);
+        const pairs = Math.min(3, Math.floor(beam.thickness! / 2));
+        for (let p = 1; p <= pairs; p++) {
+          const offset = p / PIXELS_PER_CELL_EDGE;
+          for (const sign of [-1, 1] as const) {
+            native.push({
+              from: from.clone().addScaledVector(side, sign * offset),
+              to: to.clone().addScaledVector(side, sign * offset),
+              colour: outer.clone(),
+              bolt: false,
+              seed,
+              flash: false,
+            });
+          }
+        }
+      }
+    }
     return this.style !== 'native' && this.decorativeBeams.length ? [...native, ...this.decorativeBeams] : native;
   }
 
