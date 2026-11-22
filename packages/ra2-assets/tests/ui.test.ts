@@ -394,6 +394,21 @@ describe('sharp battlefield marks', () => {
     expect(() => buildMarkAtlas(shape, palette, [{ id: 'a', frame: 0 }], 3)).toThrow(/scale/);
     expect(rgb565Of(255, 255, 255)).toBe(0xffff);
   });
+
+  it('takes a mark from its own shape and palette when one is given (repair wrench beside the rank chevrons)', () => {
+    const { shape, palette } = art();
+    const other = art();
+    const swapped = { rgba: (index: number) => (index ? [0, 255, 0, 255] : [0, 0, 0, 0]) } as unknown as typeof palette;
+    const { manifest } = buildMarkAtlas(shape, palette, [
+      { id: 'a', frame: 0 },
+      { id: 'w', frame: 0, source: { shape: other.shape, palette: swapped } },
+    ]);
+    expect(manifest.marks[1]!.pixels[0]).toBe(rgb565Of(0, 255, 0));
+    expect(manifest.marks[0]!.pixels[0]).not.toBe(rgb565Of(0, 255, 0));
+    expect(() =>
+      buildMarkAtlas(shape, palette, [{ id: 'w', frame: 9, source: { shape: other.shape, palette } }]),
+    ).toThrow(/not in the shape/);
+  });
 });
 
 describe('power bar art', () => {

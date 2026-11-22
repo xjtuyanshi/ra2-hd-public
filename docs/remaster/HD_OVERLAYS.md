@@ -153,7 +153,9 @@ Nothing is erased by guessed rectangle or colour. Mark art failure redraws that 
 the original view, Canvas 2D and unkeyed frames never use it.
 
 Game policy is data in `packages/ra2-assets/src/games/yrUi.ts`: YR rank marks are `PIPS.SHP` frames 14 (veteran) and
-15 (elite) drawn by `0x70A990` through the shape leaf `0x70AA4F` with `PALETTE.PAL` colours. `pnpm hd:ui -- marks`
+15 (elite) drawn by `0x70A990` through the shape leaf `0x70AA4F` with `PALETTE.PAL` colours. `extraMarks` adds marks
+from other shapes: the repair wrench, `WRENCH.SHP` frames 0-6 that `TechnoClass::DrawExtras` (`0x6F5340`) draws over
+a building under repair with the `MOUSEPAL.PAL` ConvertClass `[0x87F6C8]`. `pnpm hd:ui -- marks`
 writes `_ui/marks/marks.json` (native patterns) and `marks.png` (each frame's crop enlarged 4x by repeated Scale2x:
 same colours, outline and size, only finer diagonal steps) into a farm; both are derived game data outside Git.
 The page loads them in development HD sessions unless `native-mark-art=0`; the console handle
