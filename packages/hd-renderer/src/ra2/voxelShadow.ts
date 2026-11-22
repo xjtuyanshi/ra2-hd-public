@@ -1219,6 +1219,14 @@ class VoxelSurfaceMesh extends Mesh {
     this.groundCover = this.layer === 'shadow' && !physicalOrigin ? this.groundShadowCover(parent, ground, height) : 0;
     const waterY = !physicalOrigin && this.mode.naval ? ground.waterHeight?.(origin.x, origin.z) : undefined;
     this.onWater = waterY !== undefined && Math.abs(origin.y - waterY) <= AIRBORNE_HEIGHT;
+    // A translucent body on water is a submerged (or diving) submarine: the engine draws only the 50 % translucent
+    // hull (TechnoClass::VisualCharacter "Shadowy"), with no waterline foam, reflection or contact shadow, so its water
+    // twins rest. Opaque ships keep them.
+    if (this.onWater && translucentBody(parent)) {
+      this.show(false);
+      super.updateMatrixWorld(force);
+      return false;
+    }
     let contact = physicalOrigin || this.onWater ? undefined : contacts.get(parent);
     const sourceMaterial = Array.isArray(this.source.material) ? undefined : this.source.material;
     const options = sourceMaterial ? contactAO.get(sourceMaterial) : undefined;
@@ -1508,6 +1516,12 @@ function placePartsOf(twin: VoxelSurfaceMesh, parent: Object3D, groundY: number)
 }
 
 /** Land/air shadow twin, switching to straight-down contact darkening at a grounded water origin. */
+/** True for a voxel unit whose original parts are drawn translucent (VoxelUnit.setOpacity below 1). */
+export function translucentBody(parent: Object3D): boolean {
+  const opacity = (parent as Object3D & { bodyOpacity?: number }).bodyOpacity;
+  return typeof opacity === 'number' && opacity < 1;
+}
+
 export class VoxelShadowMesh extends VoxelSurfaceMesh {}
 
 /** Water-only twins; hidden on land, in flight, for physical-origin overrides and in old naval review mode. */

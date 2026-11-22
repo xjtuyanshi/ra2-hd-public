@@ -1976,3 +1976,40 @@ describe('analytic voxel shadow depth', () => {
     },
   );
 });
+
+describe('submerged (translucent) voxel bodies on water', () => {
+  it('rest every water twin and the water contact while the body is translucent, and restore them when opaque', () => {
+    const nodes = new AtmosphereNodes();
+    const geometry = new BufferGeometry();
+    const unit = instantiateVoxel([{ role: 'body', turretOffset: 0, geometry }], new MeshStandardNodeMaterial(), nodes);
+    const scene = new Group();
+    scene.add(unit.root);
+    setShadowGround(scene, { height: () => 0.4, waterHeight: () => 0.4 });
+    unit.root.position.set(10, 0.4, 20);
+    const twins = unit.root.children.filter(
+      (o): o is VoxelWaterMesh | VoxelShadowMesh => o instanceof VoxelWaterMesh || o instanceof VoxelShadowMesh,
+    );
+    scene.updateMatrixWorld(true);
+    expect(twins.every((t) => t.visible && t.onWater)).toBe(true);
+    unit.root.setOpacity(0.5);
+    scene.updateMatrixWorld(true);
+    expect(twins.some((t) => t.visible)).toBe(false);
+    unit.root.setOpacity(1);
+    scene.updateMatrixWorld(true);
+    expect(twins.every((t) => t.visible && t.onWater)).toBe(true);
+  });
+
+  it('keeps a translucent body on land casting its ground shadow', () => {
+    const nodes = new AtmosphereNodes();
+    const geometry = new BufferGeometry();
+    const unit = instantiateVoxel([{ role: 'body', turretOffset: 0, geometry }], new MeshStandardNodeMaterial(), nodes);
+    const scene = new Group();
+    scene.add(unit.root);
+    setShadowGround(scene, { height: () => 0.4, waterHeight: () => undefined });
+    unit.root.position.set(10, 0.4, 20);
+    unit.root.setOpacity(0.5);
+    scene.updateMatrixWorld(true);
+    const shadows = unit.root.children.filter((o): o is VoxelShadowMesh => o instanceof VoxelShadowMesh);
+    expect(shadows.some((s) => s.visible)).toBe(true);
+  });
+});
