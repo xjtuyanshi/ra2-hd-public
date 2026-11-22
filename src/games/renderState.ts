@@ -516,9 +516,16 @@ export interface GameRenderParticleSystem extends GameRenderPoint {
   id: number;
   uid: number;
   behavesLike: GameRenderParticleBehaviour | null;
+  /** The system's type id (YR: ParticleSystemTypeClass ID, e.g. SmallGreySSys), when the host reads it. */
+  type?: string;
+  /** Frames the system still spawns for; negative = unlimited (a damaged vehicle's smoke). */
+  lifetime?: number;
+  /** The object the system follows, when the host reads it. */
+  attachedTo?: { id: number; uid: number; kind: string } | null;
   /**
-   * The engine's own particles, for systems whose clouds the renderer cannot run from rules (gas: toxin, virus and
-   * psychic clouds). Each carries its ParticleType, the SHP frame the engine draws and its current translucency.
+   * The engine's own particles, for systems whose clouds the renderer draws particle by particle (gas: toxin, virus
+   * and psychic clouds; smoke: damage and chimney smoke). Each carries its ParticleType, the SHP frame the engine
+   * draws and its current translucency.
    */
   particles?: GameRenderParticle[];
 }

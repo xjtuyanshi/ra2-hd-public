@@ -889,6 +889,18 @@ describe('YR 1.001 render state for the HD bridge', () => {
       electricBolts: [{ source: { x: 1, y: 2, z: 3 }, target: { x: 1, y: 2, z: 3 }, alternateColor: true }],
       particleSystems: [{ id: 7, uid: 8, behavesLike: 'smoke', x: 1, y: 1, z: 1 }],
     });
+    // A smoke system carries its type, lifetime and owner (this fixture's reader reported no particle list).
+    expect(state.effects!.particleSystems[0]).toEqual({
+      id: 7,
+      uid: 8,
+      behavesLike: 'smoke',
+      x: 1,
+      y: 1,
+      z: 1,
+      type: 'SmokeSys',
+      lifetime: -1,
+      attachedTo: null,
+    });
     // An ordinary shell says nothing about its palette; only FirersPalette projectiles carry the flag.
     expect(state.effects!.bullets[0]).not.toHaveProperty('ownerPalette');
     // The snapshot must survive a structured clone (the Worker reply).
@@ -1417,7 +1429,7 @@ describe('YR 1.001 render state for the HD bridge', () => {
     let at = 0;
     const { read, readShroud, readEffects } = sources(memory, { cells: () => cells, now: () => at });
     const first = read()!;
-    expect(readEffects).toHaveBeenCalledWith({ fireWindow: 0, particles: ['gas'] });
+    expect(readEffects).toHaveBeenCalledWith({ fireWindow: 0, particles: ['gas', 'smoke'] });
     const scratch = readShroud.mock.results[0]!.value as YrShroud;
     expect(first.shroud).toEqual({ originX: 1, originY: 2, width: 2, height: 2, cells: new Uint8Array(cells) });
     expect(first.shroud!.cells).not.toBe(scratch.cells);

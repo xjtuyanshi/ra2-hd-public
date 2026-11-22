@@ -694,12 +694,13 @@ export class LiveEffectsDriver {
     const faithfulOnly = this.style !== 'enhanced';
     for (const tracked of this.systems.values()) {
       const { system } = tracked;
-      if (system.behaviour !== 'smoke' || system.particles?.some((p) => p.frame !== undefined)) continue;
+      // The host's own particles (bridge: smoke read particle by particle) are drawn by the view's particle cards.
+      if (system.behaviour !== 'smoke' || system.particles) continue;
       const rules = smokeSystemRules(system.type);
       const found = rules ? art.particle(rules.particle) : null;
       if (!rules || !found) continue;
       const alpha = animAlpha({ translucency: rules.translucency });
-      const rawHd = this.hdEnabled ? art.hdParticle?.(rules.particle, faithfulOnly) ?? null : null;
+      const rawHd = this.hdEnabled ? (art.hdParticle?.(rules.particle, faithfulOnly) ?? null) : null;
       const hd = rawHd && (!faithfulOnly || rawHd.faithful) ? rawHd : null;
       for (const particle of tracked.smoke) {
         const at = smokeParticleAt(particle, rules, this.logicFrame - particle.born);

@@ -326,8 +326,9 @@ export function createYrRenderStateReaderFrom(sources: YrRenderStateSources): Ga
         lastShroudPoll = at;
       }
       // fireWindow 0 skips the per-techno fire scan: the renderer does not use fire events.
-      // Gas clouds (virus/toxin/psychic) are read particle by particle; smoke is run by the view from its rules.
-      const read = readEffects?.({ fireWindow: 0, particles: GAS_PARTICLES });
+      // Gas clouds (virus/toxin/psychic) and smoke (building/vehicle damage, chimneys) are read particle by
+      // particle: the engine's own particles carry the original's spawn duration, drift and frames exactly.
+      const read = readEffects?.({ fireWindow: 0, particles: SHAPED_PARTICLES });
       effects = read ? projectEffects(read) : null;
     } else {
       overlayScratch = overlays = null;
@@ -731,7 +732,7 @@ function projectObject(
 }
 
 const point = ({ x, y, z }: { x: number; y: number; z: number }) => ({ x, y, z });
-const GAS_PARTICLES: readonly YrParticleBehaviour[] = Object.freeze(['gas']);
+const SHAPED_PARTICLES: readonly YrParticleBehaviour[] = Object.freeze(['gas', 'smoke']);
 
 function projectEffects(effects: YrEffects): GameRenderEffects {
   return {
@@ -841,20 +842,35 @@ function projectEffects(effects: YrEffects): GameRenderEffects {
         alternateColor,
         ...(firer ? { firer: { ...firer } } : {}),
       })),
-    particleSystems: effects.particleSystems.map(({ id, uid, behavesLike, x, y, z, particles }) => {
-      const shaped = particles?.flatMap((particle) =>
-        particle.type !== undefined && particle.frame !== undefined
-          ? [
-              {
-                ...point(particle),
-                type: particle.type,
-                frame: particle.frame,
-                translucency: particle.translucency ?? 0,
-              },
-            ]
-          : [],
-      );
-      return { id, uid, behavesLike, x, y, z, ...(shaped?.length ? { particles: shaped } : {}) };
-    }),
+    particleSystems: effects.particleSystems.map(
+      ({ id, uid, type, behavesLike, x, y, z, lifetime, attachedTo, particles }) => {
+        const shaped = particles?.flatMap((particle) =>
+          particle.type !== undefined && particle.frame !== undefined
+            ? [
+                {
+                  ...point(particle),
+                  type: particle.type,
+                  frame: particle.frame,
+                  translucency: particle.translucency ?? 0,
+                },
+              ]
+            : [],
+        );
+        return {
+          id,
+          uid,
+          behavesLike,
+          x,
+          y,
+          z,
+          ...(type ? { type } : {}),
+          lifetime,
+          attachedTo: attachedTo ? { ...attachedTo } : null,
+          // A smoke system read particle by particle reports its (possibly still empty) list, so the view never
+          // runs its own rules-driven smoke for it; gas keeps the previous shape (absent while empty).
+          ...(shaped && (shaped.length || behavesLike === 'smoke') ? { particles: shaped } : {}),
+        };
+      },
+    ),
   };
 }
