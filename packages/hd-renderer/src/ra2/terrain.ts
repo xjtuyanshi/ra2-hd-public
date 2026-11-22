@@ -180,15 +180,13 @@ export function buildRa2Terrain(cache: Ra2Cache): Ra2TerrainBuild {
     const h = baseLevel(x, y);
     const t = tileAt(x, y);
     if (!t || t.rampType === 0) return h;
+    // The four cells sharing the corner, unrolled: this runs for every ground-height query of a frame (shadow twins,
+    // native depth), and the list of pairs it built was a fifth of the main thread's allocations in a 600-unit battle.
     let highest = h;
-    for (const [nx, ny] of [
-      [cx - 1, cy - 1],
-      [cx, cy - 1],
-      [cx - 1, cy],
-      [cx, cy],
-    ] as const) {
-      if (cellExists(nx, ny)) highest = Math.max(highest, Math.min(h + 1, baseLevel(nx, ny)));
-    }
+    if (cellExists(cx - 1, cy - 1)) highest = Math.max(highest, Math.min(h + 1, baseLevel(cx - 1, cy - 1)));
+    if (cellExists(cx, cy - 1)) highest = Math.max(highest, Math.min(h + 1, baseLevel(cx, cy - 1)));
+    if (cellExists(cx - 1, cy)) highest = Math.max(highest, Math.min(h + 1, baseLevel(cx - 1, cy)));
+    if (cellExists(cx, cy)) highest = Math.max(highest, Math.min(h + 1, baseLevel(cx, cy)));
     return highest;
   };
   const surfaceLevel = (x: number, y: number, corner: number) => corner - (isWater(x, y) ? SEABED_DEPTH : 0);

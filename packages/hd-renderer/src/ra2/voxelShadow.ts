@@ -1208,6 +1208,16 @@ class VoxelSurfaceMesh extends Mesh {
       super.updateMatrixWorld(force);
       return false;
     }
+    // Foam and reflection twins draw only on water. Off water they end hidden below, after a ground query each: two of
+    // a part's three non-shadow twins on every land unit, the largest share of this function's work and allocations
+    // in a 600-unit battle (perf8 profile). Same outcome, decided first.
+    if (this.layer !== 'shadow') {
+      const m = parent.matrixWorld.elements;
+      if (shadowOrigins.has(parent) || !this.mode.naval || ground.waterHeight?.(m[12]!, m[14]!) === undefined) {
+        this.show(false);
+        return false;
+      }
+    }
     // An override casts from a physical origin instead of a render-offset root, always with ground shear. Otherwise
     // vehicles use their own origin; aircraft and jumpjets drop onto the terrain/water and shrink with their height.
     const e = parent.matrixWorld.elements;
