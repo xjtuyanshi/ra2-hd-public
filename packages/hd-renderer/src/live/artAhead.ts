@@ -16,6 +16,77 @@ export const DEPLOY_TARGETS: ReadonlyMap<string, string> = new Map([
   ['SMIN', 'YAREFN'],
 ]);
 
+/** The three sides of YR 1.001 (rules `Countries` Side=: GDI, Nod, ThirdSide). */
+export type FactorySide = 'allied' | 'soviet' | 'yuri';
+
+/**
+ * What tells a house's side from its own objects: its construction yard or the MCV that deploys into one (every
+ * skirmish house starts with one of these).
+ */
+const SIDE_MARKERS: ReadonlyMap<string, FactorySide> = new Map([
+  ['GACNST', 'allied'],
+  ['AMCV', 'allied'],
+  ['NACNST', 'soviet'],
+  ['SMCV', 'soviet'],
+  ['YACNST', 'yuri'],
+  ['PCV', 'yuri'],
+]);
+
+export function factorySide(type: string): FactorySide | undefined {
+  return SIDE_MARKERS.get(type);
+}
+
+/**
+ * The vehicles and aircraft each side builds: rules Owner= of YR 1.001 `[VehicleTypes]` and `[AircraftTypes]` with
+ * TechLevel 0..10 (read from the player's own rulesmd.ini; country-only types such as TNKD, TTNK, DTRUCK and BEAG
+ * are listed under their side). Ground units first, roughly by tech level, then aircraft, then naval units, which is
+ * about the order a match shows them in. A view warms these per house while the match runs (LiveView
+ * `prepareFactoryTypes`): 11 of 13 hitches of a 23-minute 8-house match came with a type's first appearance.
+ *
+ * A hint only: a type the rules do not let a house build costs memory and nothing else; a type they add is loaded
+ * at its first appearance, as before.
+ */
+export const FACTORY_TYPES: Readonly<Record<FactorySide, readonly string[]>> = {
+  allied: [
+    'CMIN',
+    'MTNK',
+    'FV',
+    'AMCV',
+    'ROBO',
+    'TNKD',
+    'MGTK',
+    'SREF',
+    'BFRT',
+    'ORCA',
+    'BEAG',
+    'SHAD',
+    'DEST',
+    'LCRF',
+    'AEGIS',
+    'DLPH',
+    'CARRIER',
+  ],
+  soviet: [
+    'HARV',
+    'HTNK',
+    'HTK',
+    'DRON',
+    'SMCV',
+    'V3',
+    'TTNK',
+    'DTRUCK',
+    'APOC',
+    'SCHP',
+    'ZEP',
+    'SUB',
+    'SAPC',
+    'HYD',
+    'DRED',
+    'SQD',
+  ],
+  yuri: ['SMIN', 'LTNK', 'YTNK', 'CAOS', 'TELE', 'MIND', 'DISK', 'PCV', 'YHVR', 'BSUB'],
+};
+
 /** Atlas pages of a live overlay type's art (a wall a player builds is an overlay, not a building), in page order. */
 export function overlayTypePages(library: Pick<TypeLibrary, 'overlays' | 'sprites'>, id: string): number[] {
   const pages = new Set<number>();

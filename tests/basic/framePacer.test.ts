@@ -93,7 +93,7 @@ describe('which display frames a paced view draws', () => {
   it('does not take the period from jitter: an unfocused 165 Hz page with stray short callbacks', () => {
     const pacer = new FramePacer({ displayRefreshMs: () => null, fastestAtLeast: true, sharedDrawingScheduler: false });
     let at = 0;
-    for (let i = 0; i < 64; i++) pacer.due((at += i % 11 === 3 ? 4.8 : (i % 2 ? 6.3 : 5.8)));
+    for (let i = 0; i < 64; i++) pacer.due((at += i % 11 === 3 ? 4.8 : i % 2 ? 6.3 : 5.8));
     expect(pacer.refreshMs! > 5.7 && pacer.refreshMs! < 6.4).toBe(true);
     expect(pacer.stride).toBe(2);
   });
