@@ -580,6 +580,14 @@ export const YR_PASSTHROUGH_GATES: readonly YrGate[] = [
     action: { kind: 'blit', returnBytes: 0x28, record: TEXT_WRAPPED_RECORD },
   },
   {
+    name: 'blit:cc-voxel',
+    category: 'always',
+    // CC_Draw_Voxel 0x4AF2A0 (YRpp Surface.h: called directly by VoxelAnimClass::Draw_It 0x749D6E/0x749EE4 for debris
+    // shadows/bodies and BulletClass::Draw_Voxel 0x46B2E9 for BlimpBombP/ChemMissile/Torpedo), __fastcall ret 0x2c.
+    site: { kind: 'entry', address: 0x004a_f2a0, prologue: [0x8b, 0x44, 0x24, 0x18, 0x83, 0xec, 0x20] },
+    action: { kind: 'blit', returnBytes: 0x2c },
+  },
+  {
     name: 'blit:voxel',
     category: 'always',
     // TechnoClass::DrawVoxel (called by FootClass::Draw_A_VXL 0x4DAF10 and building voxel turrets), ret 0x28.
