@@ -170,6 +170,9 @@ describe('the fastest clean cadence over time', () => {
     expect(refresh.snapshot().refreshHz).toBeCloseTo(120, 6);
     page.frames(140, () => 1000 / 117);
     expect(refresh.snapshot().refreshHz).toBeCloseTo(120, 6);
+    // A faster but unusual cadence (jitter read as 125 Hz) does not replace a standard rate.
+    page.frames(140, () => 1000 / 125);
+    expect(refresh.snapshot().refreshHz).toBeCloseTo(120, 6);
     refresh.dispose();
   });
 });

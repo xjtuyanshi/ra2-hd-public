@@ -151,7 +151,9 @@ export function startDisplayRefresh(measured?: (sample: DisplayRefreshSnapshot) 
     if (refreshMs !== null && !stale) {
       // The fastest clean cadence over time: a reference read low under load (115.6 and 117.7 Hz on the 120 Hz panel in
       // perf8's battle runs, which took the pacer from 60 to 116 frames a second) is replaced by a faster clean window.
-      if (clean !== null && snapRefreshMs(clean) < refreshMs * 0.995) return accept(clean);
+      // Only a standard rate (the clean period snaps to one): run perf8 p8f took a jittery 8.0 ms window for 125 Hz.
+      if (clean !== null && snapRefreshMs(clean) !== clean && snapRefreshMs(clean) < refreshMs * 0.995)
+        return accept(clean);
       // Kept unless the callbacks come clearly faster than the reference allows: a faster display.
       if (busy !== null && busy < refreshMs * FASTER) stale = true;
       else return;
