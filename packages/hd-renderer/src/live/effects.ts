@@ -776,19 +776,30 @@ export class LiveEffectsDriver {
       // Native art never carried the merge's engulf bias; it takes only the engine's own offset.
       const nativeZ =
         engineBias && !flat ? { depthBias: engineBias, ...(explicitEngineZ ? { engineZ: true } : {}) } : {};
-      const attached =
-        !flat && !lead && anim.attachedTo
-          ? {
-              attached: {
-                uid: anim.attachedTo.uid,
-                kind: anim.attachedTo.kind,
-                x: anim.x,
-                y: anim.y,
-                z: anim.z,
-                offset: a.drawOffset ?? ([0, 0] as const),
-              },
-            }
-          : {};
+      const attachedOwner =
+        !flat && !lead
+          ? (anim.attachedTo ??
+            (pass === 'air' &&
+            tracked.row.c === 'smoke' &&
+            !rawZAdjust &&
+            tracked.since === this.logicFrame &&
+            this.airborneTrailOwner
+              ? this.airborneTrailOwner(anim.x, anim.y, anim.z)
+              : null))
+          : null;
+      const attached = attachedOwner
+        ? {
+            attached: {
+              uid: attachedOwner.uid,
+              kind: attachedOwner.kind,
+              x: anim.x,
+              y: anim.y,
+              z: anim.z,
+              offset: a.drawOffset ?? ([0, 0] as const),
+            },
+            ...(anim.attachedTo ? {} : { baseDepthBias: 0 }),
+          }
+        : {};
       // Translucent=yes art fades by stage (animAlpha): the bridge's stage, or the fallback frame's.
       const end = anim.frameCount || a.frameCount;
       const hd = this.hdEnabled && this.style === 'enhanced' ? art.hdAnim(anim.type) : null;
@@ -1059,6 +1070,9 @@ export class LiveEffectsDriver {
 
   /** Set by the live view: world-space bolt origin following the firing techno's presented pose (EBolt::DrawAll). */
   boltSource: ((beam: LiveBeam, out: Vector3) => boolean) | null = null;
+
+  /** Set by the live view: airborne aircraft/missile owning a newborn nozzle trail puff at (x, y, z). */
+  airborneTrailOwner: ((x: number, y: number, z: number) => { uid: number; kind: string } | null) | null = null;
 
   private garnish(tracked: TrackedAnim, now: number, wind: Vector3): void {
     const { row, at } = tracked;

@@ -49,6 +49,7 @@ import { SpriteLayer, cardPush, isUnlitMapOverlay, objectAnchor, type SpriteInst
 import { BUILDING_ANIM_USES_HOUSE_CONVERTER, buildingBodyUsesHouseConverter } from '../ra2/unlitPalette';
 import {
   assignPainterBias,
+  MAX_PAINTER_BIAS,
   objectYSort,
   painterObject,
   spritePainterBias,
@@ -737,9 +738,9 @@ export function civilianHouses(
 const CAPTURABLE = new Set(CAPTURABLE_BUILDINGS);
 const NORMALIZED = new Set(NORMALIZED_BUILDINGS);
 
-/** Anims every battle shows (explosions, impacts, muzzle flashes, trail smoke, fires): their pages are preloaded. */
-const COMBAT_ANIMS =
-  /^(TWLT|S_|EXPLO|APOCEXP|VTEXPLOD|XGRY|TSTIMPCT|GUNFIRE|PIFF|MGUN|VTMUZZLE|GCMUZZLE|UC|SMOKEY|FIRE0)/;
+/** Anims every battle shows (explosions, impacts, muzzle flashes, launch/trail smoke, fires): their pages are preloaded. */
+export const COMBAT_ANIMS =
+  /^(TWLT|S_|EXPLO|APOCEXP|VTEXPLOD|XGRY|TSTIMPCT|V3TAKOFF|V3TRAIL|HTRKPUFF|SMKPUFF|GUNFIRE|PIFF|MGUN|VTMUZZLE|GCMUZZLE|UC|SMOKEY|FIRE0)/;
 
 /**
  * Whether a building layer stands still on its first frame although the fallback would play it. Capturable tech
@@ -1231,6 +1232,7 @@ export class LiveView {
       return w ? w / (60 / Math.SQRT2) : undefined;
     };
     this.effectDriver.boltSource = (beam, out) => this.resolveBoltSource(beam, out);
+    this.effectDriver.airborneTrailOwner = (x, y, z) => this.findAirborneTrailOwner(x, y, z);
     // Smoke, dust and soot are lit like the original art: share the sprite layer's light level.
     if (world.sprites) hd.effects.sceneLight.value = world.sprites.light.value;
     this.sprites = new SpriteLayer(
@@ -1993,7 +1995,7 @@ export class LiveView {
     if (this.overlayPagesDirty) this.flushOverlayPages();
     if (this.smudgePagesDirty) this.flushSmudgePages();
     if (this.painterDirty) this.applyPainterOrder();
-    this.effectDriver.syncBeamSources(this.hd.seconds());
+    this.effectDriver.syncBeamSources?.(this.hd.seconds());
     this.updateBuildingLights(current?.snapshot);
     this.effectDriver.frame(this.hd.seconds(), this.wind);
     if (!current) this.hd.setSceneLighting(null);
@@ -2955,8 +2957,8 @@ export class LiveView {
       objects.push(visual.painter);
     }
     for (const effect of this.effectInstances) {
+      if (effect.attached && effect.draw === 'card') this.syncAttachedEffectAnchor(effect);
       if (effect.pass !== 'ground' || effect.draw !== 'card') continue;
-      if (effect.attached) this.syncAttachedEffectAnchor(effect);
       const painter = (effect.painter ??= painterObject(2, 0));
       painter.ySort = (effect.anchor.x + effect.anchor.z) * LEPTONS_PER_CELL;
       painter.afterEqual = true;
@@ -3056,14 +3058,31 @@ export class LiveView {
   }
 
   /**
-   * Lock attached Ground cards (weapon muzzle flashes, attached puffs) to their owner's presented pose and lift their
-   * card depth just past the owner's 3D voxel card so hulls, turrets and barrels never swallow their own flashes.
+   * Match an unattached trail puff born at an airborne aircraft/missile's tail nozzle (RocketLocomotionClass 0x662DB8),
+   * so its birth step rides the interpolated nozzle to its world coordinate and clears the rocket's 3D tail fins.
+   */
+  private findAirborneTrailOwner(x: number, y: number, z: number): { uid: number; kind: string } | null {
+    const objects = this.current?.snapshot.objects;
+    if (!objects) return null;
+    for (const object of objects) {
+      if (object.kind !== 'aircraft' || object.nativeHidden) continue;
+      if (Math.abs(object.x - x) > 4 || Math.abs(object.y - y) > 4 || Math.abs(object.z - z) > 4) continue;
+      if (this.groundCard(object)) continue;
+      return { uid: object.uid, kind: object.kind };
+    }
+    return null;
+  }
+
+  /**
+   * Lock attached Ground cards (weapon muzzle flashes, attached puffs) and newborn airborne nozzle trail puffs to their
+   * owner's presented pose and lift their card depth just past the owner's 3D voxel mesh.
    */
   private syncAttachedEffects(anchorsSynced: boolean): boolean {
     let changed = false;
     for (const effect of this.effectInstances) {
       const attached = effect.attached;
-      if (!attached || effect.draw !== 'card' || effect.pass !== 'ground' || effect.engineZ) continue;
+      if (!attached || effect.draw !== 'card' || (effect.pass !== 'ground' && effect.pass !== 'air') || effect.engineZ)
+        continue;
       if (!anchorsSynced && this.syncAttachedEffectAnchor(effect)) changed = true;
       const baseBias = effect.baseDepthBias ?? (effect.baseDepthBias = effect.depthBias ?? 0);
       let ownerBias = 0;
@@ -3074,7 +3093,8 @@ export class LiveView {
         effectDisplayBounds(effect, bounds);
         const topRow = bounds.y * PIXELS_PER_CELL_EDGE;
         const bottomRow = (bounds.y + bounds.height) * PIXELS_PER_CELL_EDGE;
-        const cardBias = spritePainterBias(effect.painter, effect.painterPart);
+        const cardBias =
+          effect.pass === 'air' ? MAX_PAINTER_BIAS : spritePainterBias(effect.painter, effect.painterPart);
         ownerBias = this.voxelUnits.attachedCardDepthBias(voxel, effect.anchor, topRow, bottomRow, cardBias);
       }
       const nextBias = baseBias + ownerBias;
@@ -4259,13 +4279,15 @@ export class LiveView {
       visual.alternateWarm = true;
       return;
     }
+    if (!this.voxelUnits.turretVariant || typeof this.voxelUnits.prepare !== 'function') {
+      visual.alternateWarm = true;
+      return;
+    }
     if (this.voxelUnits.hasProjectionCandidate?.(visual.type) && !this.voxelUnits.hasProjection?.(visual.type)) return;
-    const baseSource = this.voxelSource(visual.type, paletteKey);
-    const modelVariants = baseSource?.model.turretVariants;
     let ready = true;
     for (let index = 1; index <= 18; index++) {
-      const variant = this.voxelUnits.turretVariant?.(visual.type, index) ?? '';
-      if (!variant && !modelVariants?.[String(index)]) continue;
+      const variant = this.voxelUnits.turretVariant(visual.type, index);
+      if (!variant) continue;
       const alt = this.voxelSource(visual.type, paletteKey, variant, index, false);
       if (!alt || !this.voxelUnits.prepare(alt.model, alt.key, alt.cacheKey, alt.variant)) ready = false;
     }
