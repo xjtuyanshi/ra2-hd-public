@@ -55,8 +55,8 @@ import {
   vec2,
   vec3,
   vec4,
-  viewportSharedTexture,
 } from 'three/tsl';
+import { viewportBackdrop } from './viewportBackdrop';
 import { DEFAULT_ATMOSPHERE_NODES, objectLight } from './atmosphere';
 import type { LightField } from './lightField';
 import { DirtyAttribute } from './dirtyAttribute';
@@ -1522,7 +1522,7 @@ export class EffectsLayer {
           .mul(1.3)
           .add(vec2(seed.mul(7.1), this.now.mul(-0.45)));
         const bend = vec2(texture(noise, flow).b.sub(0.5), texture(noise, flow.add(vec2(0.37, 0.61))).b.sub(0.5));
-        const refracted = viewportSharedTexture(screenUV.add(bend.mul(mask).mul(0.009)));
+        const refracted = viewportBackdrop(screenUV.add(bend.mul(mask).mul(0.009)));
         return vec4(refracted.rgb, mask.mul(t.lessThan(1).select(float(1), float(0))));
       })();
     });
