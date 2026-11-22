@@ -2,9 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { createByteViewAccessor } from '../../src/games/shared/memoryAccessor';
 import { YR_STATE_GLOBALS as G } from '../../src/games/yr/stateReader';
 import {
+  YR_INFANTRY_DISGUISE_SIGNATURES,
   YR_UNIT_DISGUISE as D,
   YR_UNIT_DISGUISE_SIGNATURES,
+  readYrInfantryDisguise,
   readYrUnitDisguise,
+  yrInfantryDisguiseSignaturesMatch,
   yrUnitDisguiseSignaturesMatch,
 } from '../../src/games/yr/unitDisguise';
 
@@ -111,5 +114,51 @@ describe('YR native terrain disguise selector', () => {
     expect(yrUnitDisguiseSignaturesMatch(f.memory)).toBe(true);
     f.bytes[0x73b4a3] ^= 1;
     expect(yrUnitDisguiseSignaturesMatch(f.memory)).toBe(false);
+  });
+
+  it('resolves Spy infantry disguises, default side disguises, disguise house colours and blink/sensor gates', () => {
+    const f = fixture();
+    const ENEMY_HOUSE = 0x58_0000;
+    const RULES = 0x90_0000;
+    const DEF_INF = 0x34_0000;
+    f.u32(TYPE, D.infantryTypeVtable);
+    f.bytes.set(new TextEncoder().encode('E2\0'), TYPE + D.typeId);
+    f.u32(UNIT + D.disguisedHouse, ENEMY_HOUSE);
+    f.u32(ENEMY_HOUSE + D.houseIndex, 3);
+    const houseIndex = new Map([
+      [OWNER, 0],
+      [ENEMY_HOUSE, 3],
+      [LOCAL, 8],
+    ]);
+    expect(readYrInfantryDisguise(f.memory, UNIT, START, houseIndex)).toEqual({
+      kind: 'infantry',
+      type: 'E2',
+      owner: 3,
+      active: true,
+    });
+    // Controlled Spy blinks as disguise on frames 8..55 mod 256, otherwise shows SPY.
+    f.bytes[OWNER + D.human] = 1;
+    expect(readYrInfantryDisguise(f.memory, UNIT, START + 7, houseIndex)?.active).toBe(false);
+    expect(readYrInfantryDisguise(f.memory, UNIT, START + 8, houseIndex)?.active).toBe(true);
+    // Null Disguise (+0x518 == 0) falls back to CurrentPlayer side default (Rules +0xD58/+0xD5C/+0xD60).
+    f.bytes[OWNER + D.human] = 0;
+    f.u32(UNIT + D.type, 0);
+    f.u32(UNIT + D.disguisedHouse, 0);
+    f.u32(LOCAL + D.sideIndex, 1);
+    f.u32(D.rules, RULES);
+    f.u32(RULES + D.defaultSovietDisguise, DEF_INF);
+    f.u32(DEF_INF, D.infantryTypeVtable);
+    f.bytes.set(new TextEncoder().encode('E2\0'), DEF_INF + D.typeId);
+    expect(readYrInfantryDisguise(f.memory, UNIT, START, houseIndex)).toEqual({
+      kind: 'infantry',
+      type: 'E2',
+      owner: 8,
+      active: true,
+    });
+    for (const { address, bytes } of [...YR_UNIT_DISGUISE_SIGNATURES, ...YR_INFANTRY_DISGUISE_SIGNATURES])
+      f.bytes.set(bytes, address);
+    expect(yrInfantryDisguiseSignaturesMatch(f.memory)).toBe(true);
+    f.bytes[0x518ddf] ^= 1;
+    expect(yrInfantryDisguiseSignaturesMatch(f.memory)).toBe(false);
   });
 });
