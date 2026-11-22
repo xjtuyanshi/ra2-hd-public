@@ -19,6 +19,74 @@ static uint32_t pending_width, pending_height;
 static int baseline_valid, credit, in_flight, paired_pictures;
 #define NH_WM_PICTURE (WM_APP + 0x149)
 static volatile LONG captures, last_encode_us, maximum_encode_us, last_encoded_bytes, last_changed_rows;
+/* Cumulative GUI-thread menu capture cost (wraps after ~71 min of busy time; readers take differences). */
+static volatile LONG menu_captures, menu_prepare_us, menu_paint_us, menu_complete_us, menu_capture_max_us;
+
+/* Dialog capture gate (menus2, 2026-11-22). Every picture used to repaint and describe every control on the GUI
+ * thread; on YR's skirmish setup that took ~90 ms, so the game showed ~11 pictures/s and handled clicks only between
+ * captures. A dialog whose last full capture was cheap keeps that behaviour. An expensive one is captured in full when
+ * its root changes, after consumed input (no sooner than one capture cost after the previous one, so the GUI thread
+ * stays at least half free), and at least every MENU_REFRESH_US for game-driven changes; in between the primary,
+ * which keeps the committed control pixels, is presented with the last committed identity. */
+static uint32_t elapsed_us(LARGE_INTEGER start);
+#define MENU_CHEAP_US 6000u
+#define MENU_REFRESH_US 250000u
+/* After a press every capture is full for this long: YR advances a dialog swap through those genuine paints
+ * (menus2 run B: setup Back took 1.26 s with gated captures, 0.96-1.03 s without). */
+#define MENU_PRESS_FULL_US 1500000u
+static LARGE_INTEGER menu_pressed_at;
+static int menu_pressed_valid;
+static HWND menu_last_root;
+static LARGE_INTEGER menu_last_end;
+static uint32_t menu_last_cost_us, menu_last_generation;
+static int menu_last_valid;
+static volatile LONG menu_input_dirty, menu_press_dirty, menu_gated_skips;
+
+void nh_menu_input_consumed(int pressed)
+{
+    InterlockedExchange(&menu_input_dirty, 1);
+    if (pressed) InterlockedExchange(&menu_press_dirty, 1);
+}
+
+int nh_menu_capture_gate(uint32_t *held_generation)
+{
+    *held_generation = 0;
+    HWND root = nh_window_target(NH_WINDOW_PAINT);
+    if (!menu_last_valid || root != menu_last_root || !root || root == g_ddraw.hwnd || menu_last_cost_us < MENU_CHEAP_US)
+        return 1;
+    uint32_t since = elapsed_us(menu_last_end);
+    if (since >= MENU_REFRESH_US) return 1;
+    int pressed = InterlockedCompareExchange(&menu_press_dirty, 0, 0) != 0;
+    if (pressed) { QueryPerformanceCounter(&menu_pressed_at); menu_pressed_valid = 1; }
+    if (menu_pressed_valid && elapsed_us(menu_pressed_at) < MENU_PRESS_FULL_US) return 1;
+    int moved = InterlockedCompareExchange(&menu_input_dirty, 0, 0) != 0;
+    /* A press is shown at once (its dialog swap changes the root anyway); moves wait one capture cost. */
+    if (pressed || (moved && since >= menu_last_cost_us)) return 1;
+    *held_generation = menu_last_generation;
+    InterlockedIncrement(&menu_gated_skips);
+    return 0;
+}
+
+void nh_menu_capture_done(uint32_t cost_us, uint32_t generation)
+{
+    InterlockedExchange(&menu_input_dirty, 0);
+    InterlockedExchange(&menu_press_dirty, 0);
+    menu_last_root = nh_window_target(NH_WINDOW_PAINT);
+    menu_last_cost_us = cost_us;
+    menu_last_generation = generation;
+    menu_last_valid = 1;
+    QueryPerformanceCounter(&menu_last_end);
+}
+
+void nh_menu_capture_timing(uint32_t prepare_us, uint32_t paint_us, uint32_t complete_us)
+{
+    InterlockedIncrement(&menu_captures);
+    InterlockedExchangeAdd(&menu_prepare_us, (LONG)prepare_us);
+    InterlockedExchangeAdd(&menu_paint_us, (LONG)paint_us);
+    InterlockedExchangeAdd(&menu_complete_us, (LONG)complete_us);
+    uint32_t total = prepare_us + paint_us + complete_us;
+    if (total > (uint32_t)InterlockedCompareExchange(&menu_capture_max_us, 0, 0)) InterlockedExchange(&menu_capture_max_us, (LONG)total);
+}
 
 static uint32_t elapsed_us(LARGE_INTEGER start)
 {
@@ -29,10 +97,14 @@ static uint32_t elapsed_us(LARGE_INTEGER start)
 
 void nh_picture_diagnostics(char *json, uint32_t capacity)
 {
-    snprintf(json, capacity, "{\"captures\":%ld,\"lastEncodeUs\":%ld,\"maxEncodeUs\":%ld,\"lastBytes\":%ld,\"lastChangedRows\":%ld}",
+    snprintf(json, capacity, "{\"captures\":%ld,\"lastEncodeUs\":%ld,\"maxEncodeUs\":%ld,\"lastBytes\":%ld,\"lastChangedRows\":%ld,"
+        "\"menuSkips\":%ld,\"menuCaptures\":%ld,\"menuPrepareUs\":%ld,\"menuPaintUs\":%ld,\"menuCompleteUs\":%ld,\"menuCaptureMaxUs\":%ld}",
         InterlockedCompareExchange(&captures, 0, 0), InterlockedCompareExchange(&last_encode_us, 0, 0),
         InterlockedCompareExchange(&maximum_encode_us, 0, 0), InterlockedCompareExchange(&last_encoded_bytes, 0, 0),
-        InterlockedCompareExchange(&last_changed_rows, 0, 0));
+        InterlockedCompareExchange(&last_changed_rows, 0, 0), InterlockedCompareExchange(&menu_gated_skips, 0, 0),
+        InterlockedCompareExchange(&menu_captures, 0, 0),
+        InterlockedCompareExchange(&menu_prepare_us, 0, 0), InterlockedCompareExchange(&menu_paint_us, 0, 0),
+        InterlockedCompareExchange(&menu_complete_us, 0, 0), InterlockedCompareExchange(&menu_capture_max_us, 0, 0));
 }
 
 static void initialize(void)

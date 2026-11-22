@@ -34,6 +34,12 @@ except the explicit `--hd-option hd-fx=faithful` native-art effect calibration. 
 effect envelopes and omits optional HD garnish; it does not certify pixel-exact effect parity. Other shared
 look overrides remain rejected. With no option, all approved defaults stay unchanged.
 
+`--game-setting Section.Key=value` (repeatable) sets one key of the supplied `RA2MD.INI` in the same backed-up
+rewrite as the resolution keys (`RA2MD.original.ini` in the run folder), for example `Skirmish.ShortGame=yes` so the
+skirmish dialog opens with Short Game ticked. Sections and keys are plain identifiers and values one token; the game
+still saves the player's later dialog choices, and the next launch with the option sets the key again. Policy (which
+keys an entry sets) belongs to the owner entry, not to the launcher.
+
 The HD web owner entry, `scripts/remaster/play.sh` (or `play.command`), adds `play-start=1` only for ordinary
 HD play, including `--menu`; `--train` and `--original` keep their existing startup flow. For example,
 `scripts/remaster/play.sh --view classic --print` prints the same gated URL without starting a server or browser.

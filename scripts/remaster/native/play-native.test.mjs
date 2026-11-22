@@ -36,6 +36,7 @@ import {
   nativeViewportResolution,
   parseNativeSize,
   patchNativeResolutionIni,
+  parseGameSetting,
 } from './native-resolution.mjs';
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -975,6 +976,30 @@ test('native resolution patch preserves unrelated ANSI bytes, comments, sections
   );
   assert.ok(patchNativeResolutionIni(after, { width: 1512, height: 982 }).equals(after));
   assert.match(patchNativeResolutionIni(Buffer.alloc(0), { width: 1280, height: 720 }).toString(), /^\[Video\]\n/);
+});
+
+test('explicit game settings join the resolution rewrite without touching other sections', async (t) => {
+  const before = Buffer.from(
+    '[Video]\r\nScreenWidth=800\r\n\r\n[Skirmish]\r\nGameMode=2\r\nShortGame=no\r\nSlot01=6,-2,-2\r\n\r\n[LAN]\r\nShortGame=no\r\n',
+    'latin1',
+  );
+  const settings = [parseGameSetting('Skirmish.ShortGame=yes')];
+  const after = patchNativeResolutionIni(before, { width: 1280, height: 720 }, settings).toString('latin1');
+  assert.equal(
+    after,
+    '[Video]\r\nScreenWidth=1280\r\nScreenHeight=720\r\nAllowHiResModes=yes\r\n\r\n[Skirmish]\r\nGameMode=2\r\nShortGame=yes\r\nSlot01=6,-2,-2\r\n\r\n[LAN]\r\nShortGame=no\r\n',
+  );
+  assert.match(
+    patchNativeResolutionIni(Buffer.from('[Options]\nGameSpeed=1\n'), { width: 1, height: 1 }, settings).toString(),
+    /\n\[Skirmish\]\nShortGame=yes\n$/,
+  );
+  for (const bad of ['ShortGame=yes', 'Skirmish.ShortGame=yes\n[X]', 'Skir mish.A=b', 'A.B=c;d'])
+    assert.throws(() => parseGameSetting(bad), /--game-setting/);
+  const { dir, run } = await fixture(t);
+  await writeFile(join(dir, 'RA2MD.INI'), before);
+  const configured = await configureNativeResolution(dir, run, { width: 1280, height: 720 }, settings);
+  assert.deepEqual(await readFile(configured.backup), before);
+  assert.match((await readFile(join(dir, 'RA2MD.INI'))).toString(), /\[Skirmish\]\r\nGameMode=2\r\nShortGame=yes/);
 });
 
 test('native resolution configuration backs up the supplied case-insensitive INI and rejects symlinks', async (t) => {

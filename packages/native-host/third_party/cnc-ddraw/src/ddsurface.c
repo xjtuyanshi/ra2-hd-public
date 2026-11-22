@@ -1428,9 +1428,27 @@ void dds_NativeCapturePrimary(void)
      * including prepare, so nested captures cannot replace its before state.
      * The pending picture credit remains available for the GUI timer retry. */
     capture_in_progress = 1;
-    nh_menu_prepare();
-    int menu_painted = nh_hidden_paint();
-    uint32_t menu_generation = menu_painted ? nh_menu_complete() : 0;
+    uint32_t menu_generation = 0;
+    /* An expensive dialog is not repainted for every picture (picture.c, nh_menu_capture_gate). */
+    if (nh_menu_capture_gate(&menu_generation))
+    {
+        LARGE_INTEGER t0, t1, t2, t3, frequency;
+        QueryPerformanceCounter(&t0);
+        nh_menu_prepare();
+        QueryPerformanceCounter(&t1);
+        int menu_painted = nh_hidden_paint();
+        QueryPerformanceCounter(&t2);
+        menu_generation = menu_painted ? nh_menu_complete() : 0;
+        QueryPerformanceCounter(&t3);
+        if (QueryPerformanceFrequency(&frequency) && frequency.QuadPart)
+        {
+            uint32_t prepare_us = (uint32_t)((t1.QuadPart - t0.QuadPart) * 1000000 / frequency.QuadPart);
+            uint32_t paint_us = (uint32_t)((t2.QuadPart - t1.QuadPart) * 1000000 / frequency.QuadPart);
+            uint32_t complete_us = (uint32_t)((t3.QuadPart - t2.QuadPart) * 1000000 / frequency.QuadPart);
+            nh_menu_capture_timing(prepare_us, paint_us, complete_us);
+            nh_menu_capture_done(prepare_us + paint_us + complete_us, menu_generation);
+        }
+    }
     if (!g_ddraw.ref || !TryEnterCriticalSection(&g_ddraw.cs))
     {
         capture_in_progress = 0;
