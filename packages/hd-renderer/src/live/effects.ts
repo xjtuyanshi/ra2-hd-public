@@ -588,19 +588,23 @@ export class LiveEffectsDriver {
       native.push({
         from,
         to,
-        colour: toLinear(srgb),
+        colour: bolt ? toLinear(srgb) : laserAdd(srgb),
         bolt,
         seed,
+        // A laser is the engine's additive one-pixel line (LaserDrawClass, see yrHouseLaserColors): no soft halo.
+        ...(bolt ? {} : { flank: true }),
       });
-      // Multi-pixel house lasers (Prism Tank/Tower Thickness > 1) flank the white-hot core with 1-px offset outer strands.
+      // Thick house lasers (Prism Tank/Tower, Thickness > 1): each further pass one engine pixel further out on both
+      // sides at half the previous pass's colour, until every channel is below 8 (0x550F6A).
       if (!bolt && beam.outerColor && (beam.thickness ?? 1) > 1) {
-        const outer = toLinear(beam.outerColor);
         const side = new Vector3(to.z - from.z, 0, from.x - to.x);
         if (side.lengthSq() > 1e-8) side.normalize();
         else side.set(Math.SQRT1_2, 0, -Math.SQRT1_2);
-        const pairs = Math.min(3, Math.floor(beam.thickness! / 2));
-        for (let p = 1; p <= pairs; p++) {
+        let pass: [number, number, number] = [...beam.outerColor];
+        for (let p = 1; p < Math.min(7, beam.thickness!) && pass.some((c) => c >= 8); p++) {
           const offset = p / PIXELS_PER_CELL_EDGE;
+          const outer = laserAdd(pass);
+          pass = [pass[0] >> 1, pass[1] >> 1, pass[2] >> 1];
           for (const sign of [-1, 1] as const) {
             native.push({
               from: from.clone().addScaledVector(side, sign * offset),
@@ -1323,6 +1327,20 @@ export function advanceSmoke(
   let count = 0;
   for (const particle of tracked.smoke) if (frame - particle.born < life) tracked.smoke[count++] = particle;
   tracked.smoke.length = count;
+}
+
+/**
+ * Display value a laser line ADDS (engine: additive on the 8-bit picture) as the linear colour the HD additive beam must
+ * emit to raise a mid-tone ground (LASER_GROUND, about the grass and sand values the beams cross) by that much on
+ * screen, divided by the beam's core coverage (0.9, BeamLayer). The HD scene is linear: adding the sRGB value itself
+ * (as before) raised a mid-tone by far less, and blending towards white made the Prism beam white-cyan.
+ */
+const LASER_GROUND = 120;
+const LASER_GAIN = 1 / 0.9;
+export function laserAdd(srgb: readonly [number, number, number]): Vector3 {
+  const lin = (v: number) => Math.pow(Math.min(255, Math.max(0, v)) / 255, 2.2);
+  const d = (c: number) => (lin(LASER_GROUND + c) - lin(LASER_GROUND)) * LASER_GAIN;
+  return new Vector3(d(srgb[0]), d(srgb[1]), d(srgb[2]));
 }
 
 /** Preserve explicit bolt colours; replace only the legacy uncalibrated [150, 200, 255] blue placeholder. */

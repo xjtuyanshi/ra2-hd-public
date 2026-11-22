@@ -233,6 +233,9 @@ export const YR_EFFECTS_OFFSETS = Object.freeze({
   /** LaserDrawClass::Blinks / Fades (bools). */
   laserBlinks: 0x50,
   laserFades: 0x52,
+  /** LaserDrawClass start / end intensity (floats) a fading beam interpolates between over Duration (0x550BF9). */
+  laserStartIntensity: 0x54,
+  laserEndIntensity: 0x58,
 
   /** EBolt::Point1 / Point2 (CoordStruct). */
   boltSource: 0x0,
@@ -456,6 +459,9 @@ export interface YrLaserEffect {
   progress: number;
   fades: boolean;
   blinks: boolean;
+  /** Start / end intensity of a fading beam (1 and 0 for the Prism beams). */
+  startIntensity?: number;
+  endIntensity?: number;
 }
 
 export interface YrElectricBoltEffect {
@@ -900,7 +906,7 @@ export function readYrEffects(memory: GuestMemoryAccessor, options: ReadYrEffect
     const target = readPoint(memory, pointer + o.laserTarget);
     const duration = memory.i32(pointer + o.laserDuration);
     if (
-      !isPlausiblePointer(memory, pointer, o.laserDuration + 12) ||
+      !isPlausiblePointer(memory, pointer, o.laserEndIntensity + 4) ||
       plain.has(pointer) ||
       !withinWorld(source.x, source.y, source.z) ||
       !withinWorld(target.x, target.y, target.z) ||
@@ -925,6 +931,8 @@ export function readYrEffects(memory: GuestMemoryAccessor, options: ReadYrEffect
       progress: memory.i32(pointer + o.laserProgress),
       fades: memory.u8(pointer + o.laserFades) !== 0,
       blinks: memory.u8(pointer + o.laserBlinks) !== 0,
+      startIntensity: f32(memory, pointer + o.laserStartIntensity),
+      endIntensity: f32(memory, pointer + o.laserEndIntensity),
     });
   }
 
@@ -1073,39 +1081,46 @@ export function readYrEffects(memory: GuestMemoryAccessor, options: ReadYrEffect
   };
 }
 
+const F32 = new DataView(new ArrayBuffer(4));
+/** IEEE float from guest memory (the accessor reads integers only). */
+function f32(memory: GuestMemoryAccessor, address: number): number {
+  F32.setUint32(0, memory.u32(address) >>> 0, true);
+  return F32.getFloat32(0, true);
+}
+
 /**
- * YR 1.001 `LaserDrawClass::Draw_In_House_Color` (0x5509F0..0x550F68) + `ColorStruct::Adjust` (0x6612C0):
- * `HouseClass::LaserColor` (`innerColor`) is stored at half-scale. When `IsSupported` (+0x21) is set (Prism Tower
- * `PrismShot`, `PrismSupport`, elite `SuperComet`), pass 1 doubles `innerColor` (clamped to 255) before blending
- * towards `(255, 255, 255)` white by `factor = round(255 * (duration - progress) / duration)`; when `IsSupported` is
- * clear (`SREF` `Comet`), pass 1 starts from `innerColor >> 1` and blends towards white by the same factor, while
- * flanking thickness passes (`Thickness` +0x1C > 1) carry the house colour scaled by remaining life.
+ * YR 1.001 `LaserDrawClass::Draw_In_House_Color` (0x5509F0..0x550FD1), the detailed path every live capture takes
+ * (detail level high): intensity I = Fades ? End + (Start - End) * (Duration - Progress) / Duration : 1 (0x550BEA);
+ * pass 1 colour = IsSupported ? 2 * InnerColor (clamped) : InnerColor >> 1 (0x550C53..0x550CD2); every pass draws its
+ * lines with the surface's additive line call (vtable +0x40) at intensity I; after pass 1 a supported beam restarts
+ * from InnerColor, and each further pass halves the colour (0x550F6A), up to Thickness passes, each one engine pixel
+ * further out. Live check (bugs4, Prism Tank, InnerColor 0,164,174): the ORIGINAL adds (0,95,114) to the ground at the
+ * beam centre (red unchanged), about 2.4 engine pixels wide: additive, never blended towards white.
+ * Returns the colours to ADD (sRGB 0..255, already scaled by I): `innerColor` for the centre line, `outerColor` for the
+ * pass-2 lines one pixel either side.
  */
 export function yrHouseLaserColors(
-  laser: Pick<YrLaserEffect, 'innerColor' | 'supported' | 'thickness' | 'duration' | 'progress'>,
+  laser: Pick<YrLaserEffect, 'innerColor' | 'supported' | 'thickness' | 'duration' | 'progress' | 'fades'> &
+    Partial<Pick<YrLaserEffect, 'startIntensity' | 'endIntensity'>>,
 ): {
   innerColor: [number, number, number];
   outerColor?: [number, number, number];
   thickness?: number;
 } {
   const ratio = laser.duration > 0 ? Math.max(0, Math.min(1, (laser.duration - laser.progress) / laser.duration)) : 1;
-  const factor = Math.round(255 * ratio);
+  const start = Number.isFinite(laser.startIntensity) ? laser.startIntensity! : 1;
+  const end = Number.isFinite(laser.endIntensity) ? laser.endIntensity! : 0;
+  const intensity = Math.max(0, Math.min(1, laser.fades ? end + (start - end) * ratio : 1));
   const [r, g, b] = laser.innerColor;
-  const base: [number, number, number] = laser.supported
+  const pass1: [number, number, number] = laser.supported
     ? [Math.min(255, r * 2), Math.min(255, g * 2), Math.min(255, b * 2)]
     : [r >> 1, g >> 1, b >> 1];
-  const adjustWhite = (c: number) => Math.max(0, Math.min(255, c + (((255 - c) * factor) >> 8)));
-  const innerColor: [number, number, number] = [adjustWhite(base[0]), adjustWhite(base[1]), adjustWhite(base[2])];
+  const scale = (c: [number, number, number]): [number, number, number] =>
+    c.map((v) => Math.max(0, Math.min(255, Math.round(v * intensity)))) as [number, number, number];
+  const innerColor = scale(pass1);
   if (laser.thickness <= 1) return { innerColor };
-  const flankBase: [number, number, number] = laser.supported
-    ? [Math.min(255, r * 2), Math.min(255, g * 2), Math.min(255, b * 2)]
-    : [r, g, b];
-  const scale = (c: number) => Math.max(0, Math.min(255, Math.round(c * ratio)));
-  return {
-    innerColor,
-    outerColor: [scale(flankBase[0]), scale(flankBase[1]), scale(flankBase[2])],
-    thickness: Math.min(7, laser.thickness),
-  };
+  const pass2: [number, number, number] = laser.supported ? [r, g, b] : [pass1[0] >> 1, pass1[1] >> 1, pass1[2] >> 1];
+  return { innerColor, outerColor: scale(pass2), thickness: Math.min(7, laser.thickness) };
 }
 
 /**

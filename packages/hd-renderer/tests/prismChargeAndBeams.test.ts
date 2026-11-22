@@ -72,18 +72,18 @@ describe('Prism beams and charge-turret pre-warming (Defect 3)', () => {
 
     expect(captured).toHaveLength(1);
     const specs = captured[0]!;
-    // Thick Prism laser produces 1 white-hot core + 2 flanking 1-px outer strands (flash: false) + 1 plain red laser = 4.
-    expect(specs).toHaveLength(4);
-    expect(specs[0]!.colour.x).toBeGreaterThan(0.95);
-    expect(specs[1]!.flash).toBe(false);
-    expect(specs[2]!.flash).toBe(false);
-    expect(specs[1]!.flank).toBe(true);
-    expect(specs[2]!.flank).toBe(true);
-    expect(specs[0]!.flank).toBeUndefined();
+    // Thick Prism laser (Thickness 3): core + pass 2 at ±1 px (outer colour) + pass 3 at ±2 px (half of it), every
+    // strand a halo-free additive line (flank), then the plain red laser = 6.
+    expect(specs).toHaveLength(6);
+    expect(specs.slice(0, 5).every((spec) => spec.flank === true)).toBe(true);
+    expect(specs.slice(1, 5).every((spec) => spec.flash === false)).toBe(true);
     expect(specs[1]!.from.distanceTo(specs[0]!.from)).toBeCloseTo(1 / PIXELS_PER_CELL_EDGE, 6);
-    expect(specs[2]!.from.distanceTo(specs[0]!.from)).toBeCloseTo(1 / PIXELS_PER_CELL_EDGE, 6);
-    expect(specs[3]!.colour.x).toBeGreaterThan(0.8);
-    expect(specs[3]!.colour.y).toBe(0);
+    expect(specs[3]!.from.distanceTo(specs[0]!.from)).toBeCloseTo(2 / PIXELS_PER_CELL_EDGE, 6);
+    // Added light, never white: the core's colour is what it adds to a mid-tone ground; red adds nothing for cyan.
+    expect(specs[1]!.colour.x).toBe(0);
+    expect(specs[3]!.colour.y).toBeLessThan(specs[1]!.colour.y);
+    expect(specs[5]!.colour.y).toBe(0);
+    expect(specs[5]!.colour.x).toBeGreaterThan(0.5);
   });
 
   it('pre-warms SREF charge-1..3 turret variants while idle so stage transitions swap in one frame', () => {

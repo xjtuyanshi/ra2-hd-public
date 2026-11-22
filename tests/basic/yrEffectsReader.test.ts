@@ -180,6 +180,7 @@ function battle() {
   m.i32(laser + O.laserDuration, 15);
   m.i32(laser + O.laserProgress, 4);
   m.u8(laser + O.laserFades, 1);
+  m.u32(laser + O.laserStartIntensity, 0x3f800000); // 1.0f
   const badLaser = m.alloc(0x60);
   m.i32(badLaser + O.laserDuration, -5);
   m.vector(G.lasers, [laser, badLaser]);
@@ -351,6 +352,8 @@ describe('YR 1.001 effects reader', () => {
         progress: 4,
         fades: true,
         blinks: false,
+        startIntensity: 1,
+        endIntensity: 0,
       },
     ]);
     expect(effects.electricBolts).toEqual([
@@ -646,49 +649,31 @@ describe('effects reader factory', () => {
     expect(createYrEffectsReader(() => createByteViewAccessor(empty), YR_STARTUP_PAGE_HASH)).toBeNull();
   });
 
-  it('reproduces YR Draw_In_House_Color white-hot core and fade for SREF Comet and ATESLA PrismShot', () => {
-    const ateslaStart = yrHouseLaserColors({
-      innerColor: [0, 126, 203],
-      supported: true,
-      thickness: 3,
+  it('reproduces the detailed YR Draw_In_House_Color pass colours and fade (additive, never towards white)', () => {
+    // Prism Tank (Comet, not supported), live bugs4 values: InnerColor 0,164,174, Thickness 2, Duration 15, fading 1 -> 0.
+    const sref = {
+      innerColor: [0, 164, 174] as [number, number, number],
+      supported: false,
+      thickness: 2,
       duration: 15,
-      progress: 0,
+      fades: true,
+    };
+    expect(yrHouseLaserColors({ ...sref, progress: 0, startIntensity: 1, endIntensity: 0 })).toEqual({
+      innerColor: [0, 82, 87],
+      outerColor: [0, 41, 43],
+      thickness: 2,
     });
-    expect(ateslaStart.innerColor[0]).toBeGreaterThanOrEqual(254);
-    expect(ateslaStart.innerColor[1]).toBeGreaterThanOrEqual(254);
-    expect(ateslaStart.innerColor[2]).toBeGreaterThanOrEqual(254);
-    expect(ateslaStart.outerColor).toEqual([0, 252, 255]);
-    expect(ateslaStart.thickness).toBe(3);
-
-    const ateslaMid = yrHouseLaserColors({
+    const late = yrHouseLaserColors({ ...sref, progress: 12, startIntensity: 1, endIntensity: 0 });
+    expect(late.innerColor).toEqual([0, 16, 17]);
+    // Prism Tower (supported): pass 1 doubled, pass 2 restarts from InnerColor; no fade keeps full intensity.
+    const tower = yrHouseLaserColors({
       innerColor: [0, 126, 203],
       supported: true,
       thickness: 3,
       duration: 15,
       progress: 6,
+      fades: false,
     });
-    expect(ateslaMid.innerColor[0]).toBeLessThan(ateslaStart.innerColor[0]);
-    expect(ateslaMid.innerColor[2]).toBeGreaterThan(ateslaMid.innerColor[0]);
-    expect(ateslaMid.outerColor![2]).toBeLessThan(ateslaStart.outerColor![2]);
-
-    const srefStart = yrHouseLaserColors({
-      innerColor: [0, 126, 203],
-      supported: false,
-      thickness: 3,
-      duration: 15,
-      progress: 0,
-    });
-    expect(srefStart.innerColor[0]).toBeGreaterThanOrEqual(254);
-    expect(srefStart.outerColor).toEqual([0, 126, 203]);
-
-    const srefLate = yrHouseLaserColors({
-      innerColor: [0, 126, 203],
-      supported: false,
-      thickness: 3,
-      duration: 15,
-      progress: 11,
-    });
-    expect(srefLate.innerColor[0]).toBeLessThan(100);
-    expect(srefLate.innerColor[2]).toBeGreaterThan(srefLate.innerColor[0]);
+    expect(tower).toEqual({ innerColor: [0, 252, 255], outerColor: [0, 126, 203], thickness: 3 });
   });
 });
