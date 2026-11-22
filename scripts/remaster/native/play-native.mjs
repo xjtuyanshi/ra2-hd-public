@@ -32,6 +32,7 @@ import {
   nativeViewportResolution,
   nativeIniResolution,
   nativeResolutionIniName,
+  parseGameSetting,
   parseNativeSize,
 } from './native-resolution.mjs';
 
@@ -39,7 +40,7 @@ const repository = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const packageDirectory = join(repository, 'packages/native-host');
 // Page-server restarts allowed in one session before the launcher stops trying (the match keeps running either way).
 export const PAGE_SERVER_RESTARTS = 5;
-const help = `Usage: scripts/remaster/native/play-native.sh [--open] [--fullscreen] [--size WxH] [--view classic|moderate|wide] [--hd-marks] [--hd-option key=value]... [--owner]
+const help = `Usage: scripts/remaster/native/play-native.sh [--open] [--fullscreen] [--size WxH] [--view classic|moderate|wide] [--hd-marks] [--hd-option key=value]... [--game-setting Section.Key=value]... [--owner]
 
 Required environment:
   RA2_NATIVE_GAME_DIR           Player-owned game copy containing gamemd.exe.
@@ -71,6 +72,10 @@ launch only (off by default). Stop with Ctrl-C and launch without it to turn the
 --hd-option hd-sprite=1 for a look pilot and its tuning panel. Keys must start with
 hd- and cannot replace the shared play look, except hd-fx=faithful to select native-art
 effects for this launch; repeat it for several options. Unspecified defaults stay unchanged.
+--game-setting Section.Key=value sets one key of the supplied RA2MD.INI before start, in the
+same backed-up rewrite as the resolution keys (e.g. Skirmish.ShortGame=yes for an entry whose
+player wants Short Game ticked when the skirmish dialog opens); repeat it for several keys.
+The game itself saves later dialog choices; the next launch with the option sets it again.
 --owner keeps the terminal to short Chinese progress lines: Wine, build and page
 output go to the run folder, the tokened page address is written to play-url.txt
 there instead of the terminal, and the game runs with WINEDEBUG=-all unless
@@ -654,6 +659,7 @@ export async function runLauncher(arguments_, environment = process.env) {
   let fullscreenBrowser = false;
   let hdMarks = false;
   const hdOptions = {};
+  const gameSettings = [];
   let requestedSize = null;
   let requestedView = null;
   let owner = false;
@@ -670,7 +676,8 @@ export async function runLauncher(arguments_, environment = process.env) {
       if (!match || (Object.hasOwn(HD_PLAY_OPTIONS, match[1]) && !faithfulEffects))
         throw new Error('--hd-option 请写成 hd-名称=值（例如 hd-sprite=1），且不能改动默认画面设置。');
       hdOptions[match[1]] = match[2];
-    } else if (argument === '--size') requestedSize = parseNativeSize(arguments_[++index]);
+    } else if (argument === '--game-setting') gameSettings.push(parseGameSetting(arguments_[++index]));
+    else if (argument === '--size') requestedSize = parseNativeSize(arguments_[++index]);
     else if (argument === '--view') {
       requestedView = arguments_[++index];
       if (!['classic', 'moderate', 'wide'].includes(requestedView))
@@ -1150,7 +1157,7 @@ export async function runLauncher(arguments_, environment = process.env) {
         await delay(100);
       }
     }
-    const configured = await configureNativeResolution(gameDirectory, runDirectory, resolution);
+    const configured = await configureNativeResolution(gameDirectory, runDirectory, resolution, gameSettings);
     detail(`Native resolution: ${resolution.width}x${resolution.height} (current game; ${configured.target})`);
     console.log(
       `本次游戏画面为 ${resolution.width}×${resolution.height}；改变窗口后画面可能留黑边；可在菜单点击按钮，按新窗口大小重开。`,
@@ -1333,7 +1340,7 @@ export async function runLauncher(arguments_, environment = process.env) {
       if (stopping) break;
       const resizeDirectory = join(runDirectory, `resize-${++resizeCount}`);
       await mkdir(resizeDirectory, { mode: 0o700 });
-      await configureNativeResolution(gameDirectory, resizeDirectory, nextResolution);
+      await configureNativeResolution(gameDirectory, resizeDirectory, nextResolution, gameSettings);
       resolution = nextResolution;
       viewport = nextViewport;
       const resizeLogFile = await windowsPath(join(resizeDirectory, 'launcher.log'));

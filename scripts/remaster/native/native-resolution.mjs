@@ -127,8 +127,21 @@ JSON.stringify({width:frame.size.width,height:frame.size.height});`;
   }
 }
 
-/** Change only native startup resolution keys; preserve ANSI bytes and line endings. */
-export function patchNativeResolutionIni(bytes, size) {
+/**
+ * Parse one `--game-setting Section.Key=value` argument. Sections and keys are plain INI identifiers and values a
+ * single token, so the patch can never add lines, comments or sections of its own.
+ */
+export function parseGameSetting(text) {
+  const match = /^([A-Za-z0-9_]+)\.([A-Za-z0-9_]+)=([A-Za-z0-9_.,-]*)$/.exec(text ?? '');
+  if (!match) throw new Error('--game-setting 请写成 节.键=值（例如 Skirmish.ShortGame=yes）。');
+  return { section: match[1], key: match[2], value: match[3] };
+}
+
+/**
+ * Set keys of named sections; preserve ANSI bytes, line endings, other keys and their order. A missing key is added
+ * at the end of the first section of that name, a missing section at the end of the file.
+ */
+export function patchIniSettings(bytes, settings) {
   const original = Buffer.from(bytes);
   const unicodeBoms = [
     Buffer.from([0xef, 0xbb, 0xbf]),
@@ -140,45 +153,59 @@ export function patchNativeResolutionIni(bytes, size) {
     throw new Error('Unicode BOM game INI is unsupported; leaving the file unchanged');
   const text = original.toString('latin1');
   const newline = text.includes('\r\n') ? '\r\n' : text.includes('\r') ? '\r' : '\n';
-  if (!text.trim())
-    return Buffer.from(
-      `[Video]${newline}ScreenWidth=${size.width}${newline}ScreenHeight=${size.height}${newline}AllowHiResModes=yes${newline}`,
-      'latin1',
-    );
-  const trailingNewline = /(?:\r\n|\n|\r)$/.test(text);
-  const values = { screenwidth: String(size.width), screenheight: String(size.height), allowhiresmodes: 'yes' };
-  const names = { screenwidth: 'ScreenWidth', screenheight: 'ScreenHeight', allowhiresmodes: 'AllowHiResModes' };
-  const found = new Set();
-  let inVideo = false;
-  let firstVideo = -1;
-  const lines = text.split(/\r\n|\n|\r/);
-  if (trailingNewline) lines.pop();
-  for (let index = 0; index < lines.length; index++) {
-    const section = /^\s*\[([^\]]+)\]\s*(?:[;#].*)?$/.exec(lines[index]);
-    if (section) {
-      inVideo = section[1].trim().toLowerCase() === 'video';
-      if (inVideo && firstVideo < 0) firstVideo = index;
-    } else if (inVideo) {
-      const key = /^(\s*)([^=;#]+?)(\s*=\s*)([^;#]*)(.*)$/.exec(lines[index]);
-      const normalized = key?.[2].trim().toLowerCase();
-      if (normalized && Object.hasOwn(values, normalized)) {
-        found.add(normalized);
-        const trailing = key[4].match(/\s*$/)[0];
-        lines[index] = `${key[1]}${key[2]}${key[3]}${values[normalized]}${trailing}${key[5]}`;
+  const trailingNewline = !text.trim() || /(?:\r\n|\n|\r)$/.test(text);
+  const lines = text.trim() ? text.split(/\r\n|\n|\r/) : [];
+  if (text.trim() && trailingNewline) lines.pop();
+  const sections = new Map();
+  for (const { section, key, value } of settings) {
+    const name = section.toLowerCase();
+    if (!sections.has(name)) sections.set(name, { name: section, values: new Map(), names: new Map() });
+    sections.get(name).values.set(key.toLowerCase(), value);
+    sections.get(name).names.set(key.toLowerCase(), key);
+  }
+  for (const [lowerSection, wanted] of sections) {
+    const found = new Set();
+    let inside = false;
+    let first = -1;
+    for (let index = 0; index < lines.length; index++) {
+      const section = /^\s*\[([^\]]+)\]\s*(?:[;#].*)?$/.exec(lines[index]);
+      if (section) {
+        inside = section[1].trim().toLowerCase() === lowerSection;
+        if (inside && first < 0) first = index;
+      } else if (inside) {
+        const key = /^(\s*)([^=;#]+?)(\s*=\s*)([^;#]*)(.*)$/.exec(lines[index]);
+        const normalized = key?.[2].trim().toLowerCase();
+        if (normalized && wanted.values.has(normalized)) {
+          found.add(normalized);
+          const trailing = key[4].match(/\s*$/)[0];
+          lines[index] = `${key[1]}${key[2]}${key[3]}${wanted.values.get(normalized)}${trailing}${key[5]}`;
+        }
       }
     }
-  }
-  if (firstVideo < 0) {
-    if (lines.at(-1)?.trim()) lines.push('');
-    firstVideo = lines.length;
-    lines.push('[Video]');
-  }
-  let end = lines.findIndex((line, index) => index > firstVideo && /^\s*\[/.test(line));
-  if (end < 0) end = lines.length;
-  for (const key of Object.keys(values)) {
-    if (!found.has(key)) lines.splice(end++, 0, `${names[key]}=${values[key]}`);
+    if (first < 0) {
+      if (lines.length && lines.at(-1)?.trim()) lines.push('');
+      first = lines.length;
+      lines.push(`[${wanted.name}]`);
+    }
+    let end = lines.findIndex((line, index) => index > first && /^\s*\[/.test(line));
+    if (end < 0) end = lines.length;
+    // Keys go before the blank lines that separate this section from the next.
+    while (end > first + 1 && !lines[end - 1].trim()) end--;
+    for (const key of wanted.values.keys()) {
+      if (!found.has(key)) lines.splice(end++, 0, `${wanted.names.get(key)}=${wanted.values.get(key)}`);
+    }
   }
   return Buffer.from(lines.join(newline) + (trailingNewline ? newline : ''), 'latin1');
+}
+
+/** Change only native startup resolution keys (plus explicit `settings`); preserve ANSI bytes and line endings. */
+export function patchNativeResolutionIni(bytes, size, settings = []) {
+  return patchIniSettings(bytes, [
+    { section: 'Video', key: 'ScreenWidth', value: String(size.width) },
+    { section: 'Video', key: 'ScreenHeight', value: String(size.height) },
+    { section: 'Video', key: 'AllowHiResModes', value: 'yes' },
+    ...settings,
+  ]);
 }
 
 export function nativeResolutionIniName(names) {
@@ -188,7 +215,7 @@ export function nativeResolutionIniName(names) {
   return matches[0] ?? 'RA2MD.INI';
 }
 
-export async function configureNativeResolution(gameDirectory, runDirectory, size) {
+export async function configureNativeResolution(gameDirectory, runDirectory, size, settings = []) {
   const existingName = nativeResolutionIniName(await readdir(gameDirectory));
   const target = join(gameDirectory, existingName ?? 'RA2MD.INI');
   const stat = await lstat(target).catch((error) => {
@@ -197,7 +224,7 @@ export async function configureNativeResolution(gameDirectory, runDirectory, siz
   });
   if (stat && !stat.isFile()) throw new Error(`Refusing to rewrite a non-regular game INI: ${target}`);
   const original = stat ? await readFile(target) : Buffer.alloc(0);
-  const patched = patchNativeResolutionIni(original, size);
+  const patched = patchNativeResolutionIni(original, size, settings);
   if (original.equals(patched)) return { target, backup: null, changed: false };
   let backup = null;
   if (stat) {
