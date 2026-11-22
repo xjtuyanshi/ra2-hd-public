@@ -121,6 +121,8 @@ export function scale2xRgba(raster: UiRaster): UiRaster {
 export interface MarkDefinition {
   id: string;
   frame: number;
+  /** Another shape and palette for this mark (the atlas default is the `shape`/`palette` arguments). */
+  source?: { shape: ShpFile; palette: Palette };
 }
 
 /** Version 1 manifest read by src/graphics/frameMarks.ts: native pixel patterns plus art rectangles. */
@@ -160,9 +162,11 @@ export function buildMarkAtlas(
   if (![2, 4, 8].includes(scale)) throw new Error('Mark scale must be 2, 4 or 8');
   if (!marks.length) throw new Error('No marks listed');
   const cells = marks.map((mark) => {
-    if (!Number.isInteger(mark.frame) || mark.frame < 0 || mark.frame >= shape.count)
+    const source = mark.source?.shape ?? shape;
+    const colours = mark.source?.palette ?? palette;
+    if (!Number.isInteger(mark.frame) || mark.frame < 0 || mark.frame >= source.count)
       throw new Error(`Mark ${mark.id}: frame ${mark.frame} is not in the shape`);
-    const frame = shape.frame(mark.frame);
+    const frame = source.frame(mark.frame);
     if (frame.cx < 1 || frame.cy < 1) throw new Error(`Mark ${mark.id}: frame ${mark.frame} is empty`);
     // One transparent pixel of margin so Scale2x sees the true outline at the crop edges.
     const padded: UiRaster = {
@@ -179,7 +183,7 @@ export function buildMarkAtlas(
           pixels.push(-1);
           continue;
         }
-        const [r, g, b] = palette.rgba(index);
+        const [r, g, b] = colours.rgba(index);
         pixels.push(rgb565Of(r, g, b));
         padded.data.set([r, g, b, 255], ((y + 1) * padded.width + x + 1) * 4);
       }
@@ -297,8 +301,7 @@ export function buildPipArt(entries: readonly { id: string; shape: ShpFile; pale
         }
         rows.push(tokens.join(' '));
       }
-      const inside =
-        frame.x >= 0 && frame.y >= 0 && frame.x + frame.cx <= shape.cx && frame.y + frame.cy <= shape.cy;
+      const inside = frame.x >= 0 && frame.y >= 0 && frame.x + frame.cx <= shape.cx && frame.y + frame.cy <= shape.cy;
       frames.push(
         opaque && inside && frame.cx > 0 && frame.cy > 0
           ? { x: frame.x, y: frame.y, width: frame.cx, height: frame.cy, rows }

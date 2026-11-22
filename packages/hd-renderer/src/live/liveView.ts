@@ -49,6 +49,7 @@ import { SpriteLayer, cardPush, isUnlitMapOverlay, objectAnchor, type SpriteInst
 import { BUILDING_ANIM_USES_HOUSE_CONVERTER, buildingBodyUsesHouseConverter } from '../ra2/unlitPalette';
 import {
   assignPainterBias,
+  MAX_PAINTER_BIAS,
   objectYSort,
   painterObject,
   spritePainterBias,
@@ -76,7 +77,7 @@ import {
   type NativeSpriteDepth,
 } from '../ra2/nativeDepth';
 import type { WeatherFoundation } from '../weatherGroundMask';
-import { HIGH_BRIDGE_HEIGHT, isHighBridge } from '../ra2/bridgeDepth';
+import { HIGH_BRIDGE_HEIGHT, isHighBridge, isLowBridge } from '../ra2/bridgeDepth';
 import { setShadowOrigin } from '../ra2/voxelShadow';
 import { loadRa2World, type HdWorld } from '../ra2/world';
 import { waterPreset, parseWaterStyle, type WaterStyle } from '../ra2/waterLook';
@@ -93,7 +94,14 @@ import {
   type EffectDisplayBounds,
   type EffectInstance,
 } from './effectSprites';
-import { LiveEffectsDriver, smokeOnVehicle, type EffectStyle, type LiveAnim, type LiveEffects } from './effects';
+import {
+  LiveEffectsDriver,
+  isEngulfingAirCard,
+  smokeOnVehicle,
+  type EffectStyle,
+  type LiveAnim,
+  type LiveEffects,
+} from './effects';
 import { LiveBeams } from './beams';
 import { CAPTURABLE_BUILDINGS, EXTRA_LIGHT, NORMALIZED_BUILDINGS, SMOKE_SYSTEMS } from './effectTable';
 import { BuildingLightGate, buildingLightOverlay, buildingLightSources } from './buildingLights';
@@ -740,8 +748,9 @@ export function civilianHouses(
 const CAPTURABLE = new Set(CAPTURABLE_BUILDINGS);
 const NORMALIZED = new Set(NORMALIZED_BUILDINGS);
 
-/** Anims every battle shows (explosions, impacts, muzzle flashes, trail smoke, fires): their pages are preloaded. */
-const COMBAT_ANIMS = /^(TWLT|S_|EXPLO|GUNFIRE|PIFF|MGUN|VTMUZZLE|SMOKEY|FIRE0)/;
+/** Anims every battle shows (explosions, impacts, muzzle flashes, launch/trail smoke, fires): their pages are preloaded. */
+export const COMBAT_ANIMS =
+  /^(TWLT|S_|EXPLO|APOCEXP|VTEXPLOD|XGRY|TSTIMPCT|V3TAKOFF|V3TRAIL|HTRKPUFF|SMKPUFF|GUNFIRE|PIFF|MGUN|VTMUZZLE|GCMUZZLE|UC|SMOKEY|FIRE0)/;
 
 /**
  * Whether a building layer stands still on its first frame although the fallback would play it. Capturable tech
@@ -1141,6 +1150,7 @@ export class LiveView {
   ) {
     hd.enablePainterDepth();
     hd.beforeDepthCapture = this.classifyFireEngulf;
+    hd.waterDeckAt = (x, z) => this.lowBridgeAt(Math.floor(x), Math.floor(z));
     this.root.name = 'live-objects';
     hd.scene.add(this.root);
     this.voxelUnits = new VoxelUnits(hd, world, cache, options.libraryBase, options);
@@ -1246,6 +1256,8 @@ export class LiveView {
       const w = this.effectArt?.anim(type)?.art.visW;
       return w ? w / (60 / Math.SQRT2) : undefined;
     };
+    this.effectDriver.boltSource = (beam, out) => this.resolveBoltSource(beam, out);
+    this.effectDriver.airborneTrailOwner = (x, y, z) => this.findAirborneTrailOwner(x, y, z);
     // Smoke, dust and soot are lit like the original art: share the sprite layer's light level.
     if (world.sprites) hd.effects.sceneLight.value = world.sprites.light.value;
     this.sprites = new SpriteLayer(
@@ -2015,12 +2027,15 @@ export class LiveView {
         this.effectsFor = current;
         this.effectArtRevision = artRevision;
         this.applyEffects(current.snapshot);
+      } else if (!this.painterDirty && this.syncAttachedEffects(false)) {
+        this.effectSprites?.setInstances(this.effectInstances, this.hd.seconds());
       }
     }
     if (this.cellsDirty) this.flushCells();
     if (this.overlayPagesDirty) this.flushOverlayPages();
     if (this.smudgePagesDirty) this.flushSmudgePages();
     if (this.painterDirty) this.applyPainterOrder();
+    this.effectDriver.syncBeamSources?.(this.hd.seconds());
     this.updateBuildingLights(current?.snapshot);
     this.effectDriver.frame(this.hd.seconds(), this.wind);
     if (!current) this.hd.setSceneLighting(null);
@@ -2327,13 +2342,7 @@ export class LiveView {
     const fires = this.engulfFires;
     let count = 0;
     for (const effect of this.effectInstances) {
-      if (
-        effect.alpha <= 0 ||
-        effect.draw !== 'card' ||
-        effect.pass !== 'air' ||
-        (effect.category !== 'explosion' && effect.category !== 'collapse')
-      )
-        continue;
+      if (!isEngulfingAirCard(effect)) continue;
       const bounds = this.engulfBounds;
       effectDisplayBounds(effect, bounds);
       if (bounds.width <= 0 || bounds.height <= 0) continue;
@@ -2480,6 +2489,7 @@ export class LiveView {
 
   dispose(): void {
     if (this.hd.beforeDepthCapture === this.classifyFireEngulf) this.hd.beforeDepthCapture = undefined;
+    this.hd.waterDeckAt = null;
     this.liveBeams.dispose();
     this.projectileTrails.dispose();
     this.glints?.layer.dispose();
@@ -3112,6 +3122,30 @@ export class LiveView {
     );
   }
 
+  /**
+   * Whether cell (cx, cy) holds a low bridge piece now: the live overlay cells when the host publishes them (a
+   * destroyed piece leaves water), else the map's own overlays.
+   */
+  private lowBridgeAt(cx: number, cy: number): boolean {
+    const cells = this.current?.snapshot.overlays;
+    if (cells) {
+      const dx = cx - cells.originX;
+      const dy = cy - cells.originY;
+      if (dx < 0 || dy < 0 || dx >= cells.width || dy >= cells.height) return false;
+      const type = cells.types[cells.index[dy * cells.width + dx]!];
+      return !!type && isLowBridge(type);
+    }
+    let deck = this.mapLowBridges;
+    if (!deck) {
+      deck = this.mapLowBridges = new Set();
+      for (const o of this.cache.manifest.objects)
+        if (o.kind === 'overlay' && isLowBridge(o.type)) deck.add(o.y * 65536 + o.x);
+    }
+    return deck.has(cy * 65536 + cx);
+  }
+
+  private mapLowBridges: Set<number> | null = null;
+
   /** Refresh only logic/art/visibility inputs. Static cards have physical depth and never join unit uploads. */
   private applyPainterOrder(): void {
     this.painterDirty = false;
@@ -3122,8 +3156,10 @@ export class LiveView {
       objects.push(visual.painter);
     }
     for (const effect of this.effectInstances) {
+      if (effect.attached && effect.draw === 'card') this.syncAttachedEffectAnchor(effect);
       if (effect.pass !== 'ground' || effect.draw !== 'card') continue;
-      const painter = (effect.painter ??= painterObject(2, (effect.anchor.x + effect.anchor.z) * LEPTONS_PER_CELL));
+      const painter = (effect.painter ??= painterObject(2, 0));
+      painter.ySort = (effect.anchor.x + effect.anchor.z) * LEPTONS_PER_CELL;
       painter.afterEqual = true;
       objects.push(painter);
     }
@@ -3138,6 +3174,7 @@ export class LiveView {
     if (this.projectiles)
       for (const entry of this.projectiles.painterEntries())
         this.voxelUnits.setPainterBias(entry, spritePainterBias(entry.painter));
+    if (this.syncAttachedEffects(true)) this.effectsDirty = true;
     // Effects are uploaded only by their own snapshot/art rebuild, never by an interpolated unit upload.
     if (this.effectsDirty) {
       this.effectsDirty = false;
@@ -3145,6 +3182,127 @@ export class LiveView {
       this.hd.setTopEffectsVisible(this.effectSprites?.topVisible ?? false);
     }
     this.flushSprites(this.spriteBatch);
+  }
+
+  /** Follow the presented pose of an attached anim's owner while motion interpolation is in flight. */
+  private syncAttachedEffectAnchor(effect: EffectInstance): boolean {
+    const attached = effect.attached;
+    if (!attached) return false;
+    const owner = this.current?.byUid.get(attached.uid);
+    const motion = this.visuals.get(attached.uid)?.motion;
+    let x = attached.x;
+    let y = attached.y;
+    let z = attached.z;
+    if (owner && motion?.hasShown) {
+      const { shown } = motion;
+      const snapYaw = owner.turretFacingRaw ?? owner.facingRaw;
+      const shownYaw = owner.turretFacingRaw !== undefined ? shown.turret : shown.facing;
+      const yawDelta = lerpRaw16(snapYaw, shownYaw, 1) - snapYaw;
+      let dx = attached.x - owner.x;
+      let dy = attached.y - owner.y;
+      if ((owner.kind === 'vehicle' || owner.kind === 'aircraft') && Math.abs(yawDelta) > 1e-3) {
+        const angle = (yawDelta / 65536) * Math.PI * 2;
+        const cos = Math.cos(angle);
+        const sin = Math.sin(angle);
+        const rx = dx * cos - dy * sin;
+        const ry = dx * sin + dy * cos;
+        dx = rx;
+        dy = ry;
+      }
+      x = shown.x + dx;
+      y = shown.y + dy;
+      z = shown.z + (attached.z - owner.z);
+    }
+    const prevX = effect.anchor.x;
+    const prevY = effect.anchor.y;
+    const prevZ = effect.anchor.z;
+    engineAnchor(x, y, z, attached.offset, effect.anchor);
+    return (
+      Math.abs(effect.anchor.x - prevX) > 1e-5 ||
+      Math.abs(effect.anchor.y - prevY) > 1e-5 ||
+      Math.abs(effect.anchor.z - prevZ) > 1e-5
+    );
+  }
+
+  /** Follow the presented pose of an EBolt's firing techno while motion interpolation is in flight (EBolt::DrawAll). */
+  private resolveBoltSource(
+    beam: { source: { x: number; y: number; z: number }; firer?: { uid: number } | null },
+    out: Vector3,
+  ): boolean {
+    const firer = beam.firer;
+    if (!firer) return false;
+    const owner = this.current?.byUid.get(firer.uid);
+    const motion = this.visuals.get(firer.uid)?.motion;
+    if (!owner || !motion?.hasShown) return false;
+    const { shown } = motion;
+    const snapYaw = owner.turretFacingRaw ?? owner.facingRaw;
+    const shownYaw = owner.turretFacingRaw !== undefined ? shown.turret : shown.facing;
+    const yawDelta = lerpRaw16(snapYaw, shownYaw, 1) - snapYaw;
+    let dx = beam.source.x - owner.x;
+    let dy = beam.source.y - owner.y;
+    if ((owner.kind === 'vehicle' || owner.kind === 'aircraft') && Math.abs(yawDelta) > 1e-3) {
+      const angle = (yawDelta / 65536) * Math.PI * 2;
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
+      const rx = dx * cos - dy * sin;
+      const ry = dx * sin + dy * cos;
+      dx = rx;
+      dy = ry;
+    }
+    const x = shown.x + dx;
+    const y = shown.y + dy;
+    const z = shown.z + (beam.source.z - owner.z);
+    out.set(x / LEPTONS_PER_CELL, (z / LEPTONS_PER_LEVEL) * LEVEL_HEIGHT, y / LEPTONS_PER_CELL);
+    return true;
+  }
+
+  /**
+   * Match an unattached trail puff born at an airborne aircraft/missile's tail nozzle (RocketLocomotionClass 0x662DB8),
+   * so its birth step rides the interpolated nozzle to its world coordinate and clears the rocket's 3D tail fins.
+   */
+  private findAirborneTrailOwner(x: number, y: number, z: number): { uid: number; kind: string } | null {
+    const objects = this.current?.snapshot.objects;
+    if (!objects) return null;
+    for (const object of objects) {
+      if (object.kind !== 'aircraft' || object.nativeHidden) continue;
+      if (Math.abs(object.x - x) > 4 || Math.abs(object.y - y) > 4 || Math.abs(object.z - z) > 4) continue;
+      if (this.groundCard(object)) continue;
+      return { uid: object.uid, kind: object.kind };
+    }
+    return null;
+  }
+
+  /**
+   * Lock attached Ground cards (weapon muzzle flashes, attached puffs) and newborn airborne nozzle trail puffs to their
+   * owner's presented pose and lift their card depth just past the owner's 3D voxel mesh.
+   */
+  private syncAttachedEffects(anchorsSynced: boolean): boolean {
+    let changed = false;
+    for (const effect of this.effectInstances) {
+      const attached = effect.attached;
+      if (!attached || effect.draw !== 'card' || (effect.pass !== 'ground' && effect.pass !== 'air') || effect.engineZ)
+        continue;
+      if (!anchorsSynced && this.syncAttachedEffectAnchor(effect)) changed = true;
+      const baseBias = effect.baseDepthBias ?? (effect.baseDepthBias = effect.depthBias ?? 0);
+      let ownerBias = 0;
+      const visual = this.visuals.get(attached.uid);
+      const voxel = visual?.mode === 'voxel' ? visual : visual?.buildingTurret;
+      if (voxel && visual?.root.visible && this.voxelUnits.attachedCardDepthBias) {
+        const bounds = this.engulfBounds;
+        effectDisplayBounds(effect, bounds);
+        const topRow = bounds.y * PIXELS_PER_CELL_EDGE;
+        const bottomRow = (bounds.y + bounds.height) * PIXELS_PER_CELL_EDGE;
+        const cardBias =
+          effect.pass === 'air' ? MAX_PAINTER_BIAS : spritePainterBias(effect.painter, effect.painterPart);
+        ownerBias = this.voxelUnits.attachedCardDepthBias(voxel, effect.anchor, topRow, bottomRow, cardBias);
+      }
+      const nextBias = baseBias + ownerBias;
+      if (Math.abs((effect.depthBias ?? 0) - nextBias) > 1e-5) {
+        effect.depthBias = nextBias || undefined;
+        changed = true;
+      }
+    }
+    return changed;
   }
 
   /** Native effect art: anims, smoke particles, projectiles and debris, on the logic frame of the newest snapshot. */
@@ -4275,9 +4433,9 @@ export class LiveView {
   }
 
   /**
-   * Load the image a type swaps to (library unloadingVoxel or spawnAwayVoxel) ahead of its first use: the model file,
-   * the shared geometry and the redraw projection are then ready when the engine selects it, so the swap takes one
-   * frame.
+   * Load the image a type swaps to (library unloadingVoxel, spawnAwayVoxel, or numbered charge/turret variants) ahead
+   * of its first use: the model file, the shared geometry and the redraw projection are then ready when the engine
+   * selects it, so the swap takes one frame.
    */
   private warmAlternate(visual: Visual, paletteKey: string): void {
     if (visual.alternateWarm) return;
@@ -4297,26 +4455,42 @@ export class LiveView {
       return;
     }
     const spawnAway = visual.libraryType?.spawnAwayVoxel;
-    if (!spawnAway || !this.library || this.library.voxelFailed(spawnAway)) {
+    if (spawnAway) {
+      if (!this.library || this.library.voxelFailed(spawnAway)) {
+        visual.alternateWarm = true;
+        return;
+      }
+      const aux = this.library.voxel(spawnAway);
+      if (!aux) return;
+      const key = paletteFor(this.cache, this.libraryPalette(aux.palette), true, paletteKey || undefined);
+      if (this.voxelUnits.hasVariantByType?.(visual.type, 'spawn-away')) {
+        const base = this.voxelSource(visual.type, paletteKey);
+        if (!base) return;
+        const wrapped = spawnAwayModelFor(base.model, aux);
+        if (this.voxelUnits.prepare(wrapped, key, `${visual.type}@${key}:spawn-away#spawn-away`, 'spawn-away'))
+          visual.alternateWarm = true;
+        return;
+      }
+      if (this.voxelUnits.hasProjection?.(spawnAway) || !this.voxelUnits.hasProjectionCandidate?.(visual.type)) {
+        if (this.voxelUnits.prepare(aux, key, `${spawnAway}@${key}`)) visual.alternateWarm = true;
+        return;
+      }
       visual.alternateWarm = true;
       return;
     }
-    const aux = this.library.voxel(spawnAway);
-    if (!aux) return;
-    const key = paletteFor(this.cache, this.libraryPalette(aux.palette), true, paletteKey || undefined);
-    if (this.voxelUnits.hasVariantByType?.(visual.type, 'spawn-away')) {
-      const base = this.voxelSource(visual.type, paletteKey);
-      if (!base) return;
-      const wrapped = spawnAwayModelFor(base.model, aux);
-      if (this.voxelUnits.prepare(wrapped, key, `${visual.type}@${key}:spawn-away#spawn-away`, 'spawn-away'))
-        visual.alternateWarm = true;
+    if (!this.voxelUnits.turretVariant || typeof this.voxelUnits.prepare !== 'function') {
+      visual.alternateWarm = true;
       return;
     }
-    if (this.voxelUnits.hasProjection?.(spawnAway) || !this.voxelUnits.hasProjectionCandidate?.(visual.type)) {
-      if (this.voxelUnits.prepare(aux, key, `${spawnAway}@${key}`)) visual.alternateWarm = true;
-      return;
+    if (this.voxelUnits.hasProjectionCandidate?.(visual.type) && !this.voxelUnits.hasProjection?.(visual.type)) return;
+    let ready = true;
+    for (let index = 1; index <= 18; index++) {
+      const variant = this.voxelUnits.turretVariant(visual.type, index);
+      if (!variant) continue;
+      const alt = this.voxelSource(visual.type, paletteKey, variant, index, false);
+      if (!alt || !this.voxelUnits.prepare(alt.model, alt.key, alt.cacheKey, alt.variant)) ready = false;
     }
-    visual.alternateWarm = true;
+    if (ready) visual.alternateWarm = true;
   }
 
   private buildVisual(object: LiveObject, paletteKey: string, firstFrame: number): Visual {

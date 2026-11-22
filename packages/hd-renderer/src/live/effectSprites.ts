@@ -90,6 +90,17 @@ export interface EffectInstance {
    * it stands in, see FIREBALL_MERGE in effects.ts). Placement is unchanged.
    */
   depthBias?: number;
+  /** Unmodified depthBias before per-frame attached-owner clearance is applied in LiveView. */
+  baseDepthBias?: number;
+  /** Owner attachment metadata (AnimClass::OwnerObject), used to lock pose and clear the firing unit's 3D card. */
+  attached?: {
+    uid: number;
+    kind: string;
+    x: number;
+    y: number;
+    z: number;
+    offset: readonly [number, number];
+  };
   /**
    * The depth already carries the engine's own Z offset for this anim (engineZAdjustBias in depthBias): the card is not
    * re-ordered against captured units/buildings by the per-fire object-depth combination (terrainDepth.ts), which

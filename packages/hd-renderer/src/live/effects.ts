@@ -160,6 +160,8 @@ export interface LiveBeam {
   kind: 'laser' | 'bolt';
   /** sRGB colour 0..255 (lasers: inner colour; bolts: the host's pick). */
   colour: [number, number, number];
+  /** Optional firing techno (EBolt::Owner), used to follow presented firer pose during motion interpolation. */
+  firer?: { id: number; uid: number; kind: string } | null;
   outerColor?: [number, number, number];
   thickness?: number;
   duration?: number;
@@ -195,12 +197,42 @@ export function hdSize(row: EffectTableRow): number {
 
 /** Engine pixels per world unit along a card. */
 const PX_PER_UNIT = PIXELS_PER_CELL_EDGE;
+
 /**
- * Bolt colours, sRGB: the Tesla bolt's blue line as the engine draws it (live frozen framebuffers: (82, 80, 255) next to
- * a white line), and the alternate (psychic/magnetron, violet) bolt, not measured.
+ * YR BulletClass::Detonate (0x469C7C, 0x46A2DF -> 0x48ACE0) constructs every warhead detonation anim with
+ * ZAdjust = -15. Building damage fires (0x43C0D0: -43..-264, category 'fire') and building-interior anims (0x44CC9D:
+ * -100; 0x4404CF / 0x4586C0: -200) carry explicit interior Z offsets that fix their depth (`engineZ = true`) outside
+ * whole-object terrainDepth engulfment. Warhead detonations keep `depthBias` as their fallback base depth while
+ * remaining eligible (`engineZ` unset) for `terrainDepth` object-depth engulfment against hit vehicles and buildings.
+ */
+export const DETONATION_Z_ADJUST = 15;
+
+/**
+ * Whether an Air card participates in whole-object `terrainDepth` engulfment (`LiveView.updateFireEngulf`).
+ * Includes explosions, collapses, bullet/spark impacts (`PIFF*`, `XGRYSML*`), electric warhead bursts (`TSTIMPCT`,
+ * `ELECTRO`, `EXPLOLB`), and flak warhead puffs (`HTRKPUFF`, `SMKPUFF`, identified by non-zero detonation `depthBias`,
+ * whereas zero-bias projectile/debris smoke trails like `V3TRAIL` / `SMOKEY2` do not trigger capture).
+ */
+export function isEngulfingAirCard(effect: EffectInstance): boolean {
+  if (effect.alpha <= 0 || effect.draw !== 'card' || effect.pass !== 'air' || effect.engineZ) return false;
+  switch (effect.category) {
+    case 'explosion':
+    case 'collapse':
+    case 'impact':
+    case 'electric':
+      return true;
+    case 'smoke':
+      return (effect.baseDepthBias ?? effect.depthBias ?? 0) > 0;
+    default:
+      return false;
+  }
+}
+/**
+ * Default blue bolt colour (PALETTE.PAL[10] = (82, 80, 255) in RGB565 next to a white strand), substituted only for
+ * the legacy uncalibrated [150, 200, 255] bridge placeholder; explicit host bolt colours (such as YR PALETTE.PAL[5]
+ * [255, 255, 85] for AlternateColor Tesla/overcharge bolts) are preserved.
  */
 const TESLA: [number, number, number] = [82, 80, 255];
-const ALTERNATE: [number, number, number] = [190, 90, 255];
 
 /**
  * Merging of clustered explosions (enhanced style with HD flipbooks). A building's death spawns its whole Explosion=
@@ -373,6 +405,7 @@ export class LiveEffectsDriver {
   private readonly beamTail: LiveBeam[] = [];
   private beamFrame = NaN;
   private beamState = '';
+  private beamPoseKey = '';
   private readonly bulletAt = new Vector3();
   private generation = 0;
   private lastPush: { frame: number; seconds: number } | null = null;
@@ -524,7 +557,9 @@ export class LiveEffectsDriver {
       for (let i = 0; i < tailCount; i++)
         this.beams.push(this.beamTail[(tailCursor - tailCount + i + BEAM_LIGHTS) % BEAM_LIGHTS]!);
       this.effects.enhancedBeams = this.garnishEnabled && this.style === 'enhanced';
-      this.effects.setBeams(now, this.beamSpecs(), this.style !== 'native');
+      const specs = this.beamSpecs();
+      this.beamPoseKey = this.currentBoltPoseKey();
+      this.effects.setBeams(now, specs, this.style !== 'native');
     }
   }
 
@@ -538,17 +573,46 @@ export class LiveEffectsDriver {
    * The HD bolt shape uses a stable seed for each pair of logic frames; it does not reproduce native random paths.
    */
   private beamSpecs(): BeamSpec[] {
-    const native = this.beams.map((beam) => {
+    const toLinear = (srgb: readonly [number, number, number]) =>
+      new Vector3(Math.pow(srgb[0] / 255, 2.2), Math.pow(srgb[1] / 255, 2.2), Math.pow(srgb[2] / 255, 2.2));
+    const native: BeamSpec[] = [];
+    for (const beam of this.beams) {
       const bolt = beam.kind === 'bolt';
-      const srgb = bolt ? (isViolet(beam.colour) ? ALTERNATE : TESLA) : beam.colour;
-      return {
-        from: world(beam.source, new Vector3()),
-        to: world(beam.target, new Vector3()),
-        colour: new Vector3(Math.pow(srgb[0] / 255, 2.2), Math.pow(srgb[1] / 255, 2.2), Math.pow(srgb[2] / 255, 2.2)),
+      const srgb = bolt ? boltSrgb(beam.colour) : beam.colour;
+      const from = new Vector3();
+      if (!(bolt && this.boltSource?.(beam, from))) world(beam.source, from);
+      const to = world(beam.target, new Vector3());
+      const seed = (Math.floor(this.logicFrame / 2) * 7919 + Math.round(beam.target.x + beam.target.y * 3)) >>> 0;
+      native.push({
+        from,
+        to,
+        colour: toLinear(srgb),
         bolt,
-        seed: (Math.floor(this.logicFrame / 2) * 7919 + Math.round(beam.target.x + beam.target.y * 3)) >>> 0,
-      };
-    });
+        seed,
+      });
+      // Multi-pixel house lasers (Prism Tank/Tower Thickness > 1) flank the white-hot core with 1-px offset outer strands.
+      if (!bolt && beam.outerColor && (beam.thickness ?? 1) > 1) {
+        const outer = toLinear(beam.outerColor);
+        const side = new Vector3(to.z - from.z, 0, from.x - to.x);
+        if (side.lengthSq() > 1e-8) side.normalize();
+        else side.set(Math.SQRT1_2, 0, -Math.SQRT1_2);
+        const pairs = Math.min(3, Math.floor(beam.thickness! / 2));
+        for (let p = 1; p <= pairs; p++) {
+          const offset = p / PIXELS_PER_CELL_EDGE;
+          for (const sign of [-1, 1] as const) {
+            native.push({
+              from: from.clone().addScaledVector(side, sign * offset),
+              to: to.clone().addScaledVector(side, sign * offset),
+              colour: outer.clone(),
+              bolt: false,
+              seed,
+              flash: false,
+              flank: true,
+            });
+          }
+        }
+      }
+    }
     return this.style !== 'native' && this.decorativeBeams.length ? [...native, ...this.decorativeBeams] : native;
   }
 
@@ -559,6 +623,27 @@ export class LiveEffectsDriver {
     this.decorativeState = state;
     this.decorativeBeams = beams;
     this.effects.setBeams(now, this.beamSpecs(), false);
+  }
+
+  /** Re-anchor active EBolt origins to their firers' interpolated poses without retriggering beam flash pulses. */
+  syncBeamSources(now: number): void {
+    if (!this.boltSource || !this.beams.length) return;
+    const key = this.currentBoltPoseKey();
+    if (key === this.beamPoseKey) return;
+    this.beamPoseKey = key;
+    this.effects.setBeams(now, this.beamSpecs(), false);
+  }
+
+  private currentBoltPoseKey(): string {
+    if (!this.boltSource || !this.beams.length) return '';
+    const probe = new Vector3();
+    let out = '';
+    for (const beam of this.beams) {
+      if (beam.kind !== 'bolt' || !beam.firer) continue;
+      if (!this.boltSource(beam, probe)) continue;
+      out += `${beam.firer.uid}:${Math.round(probe.x * 1024)},${Math.round(probe.y * 1024)},${Math.round(probe.z * 1024)};`;
+    }
+    return out;
   }
 
   /**
@@ -680,13 +765,42 @@ export class LiveEffectsDriver {
         );
       }
       const depth = engineDepth(drawAt.x, drawAt.y, drawAt.z) + (a.zAdjust ?? 0) * 0.001;
-      // The engine's own Z offset of this instance (building damage fires) moves the card's depth like the
-      // engine moves its Z; such a card keeps that depth instead of the per-fire object-depth combination.
-      const engineBias = engineZAdjustBias(anim.zAdjust ?? 0);
+      // Building damage fires (category 'fire') and explicit building-interior offsets (|zAdjust| > DETONATION_Z_ADJUST)
+      // lock the card's depth (`engineZ: true`); ordinary bullet detonations (zAdjust = -15) keep `depthBias` as their
+      // fallback base offset while remaining eligible for whole-object terrainDepth engulfment on vehicles/buildings.
+      const rawZAdjust = anim.zAdjust ?? 0;
+      const engineBias = engineZAdjustBias(rawZAdjust);
+      const explicitEngineZ =
+        Boolean(engineBias) && (tracked.row.c === 'fire' || Math.abs(rawZAdjust) > DETONATION_Z_ADJUST);
       const depthBias = (lead?.depthBias ?? 0) + engineBias;
-      const zFields = engineBias ? { depthBias, engineZ: true } : depthBias ? { depthBias } : {};
+      const zFields = explicitEngineZ ? { depthBias, engineZ: true } : depthBias ? { depthBias } : {};
       // Native art never carried the merge's engulf bias; it takes only the engine's own offset.
-      const nativeZ = engineBias && !flat ? { depthBias: engineBias, engineZ: true } : {};
+      const nativeZ =
+        engineBias && !flat ? { depthBias: engineBias, ...(explicitEngineZ ? { engineZ: true } : {}) } : {};
+      const attachedOwner =
+        !flat && !lead
+          ? (anim.attachedTo ??
+            (pass === 'air' &&
+            tracked.row.c === 'smoke' &&
+            !rawZAdjust &&
+            tracked.since === this.logicFrame &&
+            this.airborneTrailOwner
+              ? this.airborneTrailOwner(anim.x, anim.y, anim.z)
+              : null))
+          : null;
+      const attached = attachedOwner
+        ? {
+            attached: {
+              uid: attachedOwner.uid,
+              kind: attachedOwner.kind,
+              x: anim.x,
+              y: anim.y,
+              z: anim.z,
+              offset: a.drawOffset ?? ([0, 0] as const),
+            },
+            ...(anim.attachedTo ? {} : { baseDepthBias: 0 }),
+          }
+        : {};
       // Translucent=yes art fades by stage (animAlpha): the bridge's stage, or the fallback frame's.
       const end = anim.frameCount || a.frameCount;
       const hd = this.hdEnabled && this.style === 'enhanced' ? art.hdAnim(anim.type) : null;
@@ -724,6 +838,7 @@ export class LiveEffectsDriver {
             glow: false,
             category: tracked.row.c,
             ...zFields,
+            ...attached,
             ...(tracked.row.sceneLit ? { sceneLit: true } : {}),
             hd: {
               frame: hdFrame,
@@ -771,6 +886,7 @@ export class LiveEffectsDriver {
         category: tracked.row.c,
         ...(tracked.row.sceneLit ? { sceneLit: true } : {}),
         ...nativeZ,
+        ...attached,
       });
       drawn++;
     }
@@ -953,6 +1069,12 @@ export class LiveEffectsDriver {
   /** Set by the live view per snapshot: whether a smoke system at a lepton position is a vehicle's (smokeOnVehicle). */
   vehicleAt: ((x: number, y: number, z: number) => boolean) | null = null;
 
+  /** Set by the live view: world-space bolt origin following the firing techno's presented pose (EBolt::DrawAll). */
+  boltSource: ((beam: LiveBeam, out: Vector3) => boolean) | null = null;
+
+  /** Set by the live view: airborne aircraft/missile owning a newborn nozzle trail puff at (x, y, z). */
+  airborneTrailOwner: ((x: number, y: number, z: number) => { uid: number; kind: string } | null) | null = null;
+
   private garnish(tracked: TrackedAnim, now: number, wind: Vector3): void {
     const { row, at } = tracked;
     if (!this.garnishEnabled || this.style === 'native') return;
@@ -1118,9 +1240,9 @@ export function advanceSmoke(
   tracked.smoke.length = count;
 }
 
-/** Violet (alternate) bolt colour as the host reports it. */
-function isViolet([r, g, b]: [number, number, number]): boolean {
-  return r > g * 1.4 && b > g * 1.4;
+/** Preserve explicit bolt colours; replace only the legacy uncalibrated [150, 200, 255] blue placeholder. */
+function boltSrgb(colour: [number, number, number]): [number, number, number] {
+  return colour[0] === 150 && colour[1] === 200 && colour[2] === 255 ? TESLA : colour;
 }
 
 function world(p: { x: number; y: number; z: number }, out: Vector3): Vector3 {

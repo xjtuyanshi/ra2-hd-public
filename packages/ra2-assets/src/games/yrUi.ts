@@ -49,6 +49,19 @@ export const YR_UI = Object.freeze({
     { id: 'veteran', frame: 14 },
     { id: 'elite', frame: 15 },
   ],
+  /**
+   * Marks from other shapes, matched the same way. Repair wrench: TechnoClass::DrawExtras 0x6F5190 draws [0x89DDC8]
+   * (WRENCH.SHP, loaded at 0x45E999) over a building under repair with CC_Draw_Shape at 0x6F5340, flags 0xE00,
+   * intensity 1000 and the ConvertClass at [0x87F6C8], which 0x52C1DD builds from MOUSEPAL.PAL (read at 0x52C13D).
+   * The frame comes from the global frame counter, so all seven frames are templates.
+   */
+  extraMarks: [
+    {
+      shape: 'wrench.shp',
+      palette: 'mousepal.pal',
+      marks: [0, 1, 2, 3, 4, 5, 6].map((frame) => ({ id: `wrench-${frame}`, frame })),
+    },
+  ],
 });
 
 export function yrTabStrips(install: Pick<GameInstall, 'readArchive'>): {

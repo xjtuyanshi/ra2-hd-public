@@ -36,7 +36,7 @@ import {
   type VoxelProjectionLibrary,
 } from '../ra2/voxelProjection';
 import { setShadowContact } from '../ra2/voxelShadow';
-import type { VoxelCardTies } from '../ra2/voxelNativeDepth';
+import { attachedVoxelDepthBias, type VoxelCardTies } from '../ra2/voxelNativeDepth';
 import { selectedVoxelTurretIndex } from '../ra2/voxelTurrets';
 import { projectionSmoothVoxelOptions } from '../ra2/voxelProjectionMath';
 
@@ -499,6 +499,26 @@ export class VoxelUnits {
 
   captureRadius(unit: VoxelUnit): number {
     return unit.root instanceof VoxelRoot ? unit.root.captureRadius : 0;
+  }
+
+  /** Camera-space nearness an upright card attached to `unit` needs so `unit`'s own 3D parts never occlude it. */
+  attachedCardDepthBias(
+    unit: VoxelUnit,
+    cardAnchor: Vector3,
+    cardTopRow: number,
+    cardBottomRow: number,
+    cardPainterBias = 0,
+  ): number {
+    if (!(unit.root instanceof VoxelRoot)) return 0;
+    return attachedVoxelDepthBias(
+      cardAnchor,
+      cardTopRow,
+      cardBottomRow,
+      unit.root.partMeshes,
+      unit.root.nativeDepth,
+      unit.root.depthBias,
+      cardPainterBias,
+    );
   }
 
   /** Stop the mesh Workers; the view that owns this calls it once, after its last unit is gone. */

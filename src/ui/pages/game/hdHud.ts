@@ -151,6 +151,62 @@ export interface HudRecord {
   [field: string]: unknown;
 }
 
+/** What `presentationSizes` reads of the HD canvas: its drawing buffer and the box it covers. */
+export interface PresentedCanvas {
+  width: number;
+  height: number;
+  shown: boolean;
+  cssWidth: number;
+  cssHeight: number;
+}
+
+/**
+ * Sizes that let a session log confirm native-resolution presentation: the HD canvas drawing buffer (device pixels),
+ * the CSS box it covers and the buffer pixels per covered device pixel (`density`, 1 = one drawn pixel per screen
+ * pixel), the window's inner size, the device pixel ratio and the screen size in CSS and device pixels. `hdCanvas` is
+ * null while no HD picture is shown (ORIGINAL mode, no `?hd=1`).
+ */
+export function presentationSizes(
+  canvas: PresentedCanvas | null,
+  win: { innerWidth: number; innerHeight: number; devicePixelRatio: number; screen: { width: number; height: number } },
+): Record<string, unknown> {
+  const dpr = win.devicePixelRatio || 1;
+  const shown = canvas && canvas.shown && canvas.width > 0 && canvas.height > 0 ? canvas : null;
+  return {
+    hdCanvas: shown
+      ? {
+          w: shown.width,
+          h: shown.height,
+          cssW: round2(shown.cssWidth),
+          cssH: round2(shown.cssHeight),
+          density: shown.cssWidth > 0 ? Math.round((shown.width / (shown.cssWidth * dpr)) * 1000) / 1000 : 0,
+        }
+      : null,
+    windowCss: { w: win.innerWidth, h: win.innerHeight },
+    dpr: Math.round(dpr * 1000) / 1000,
+    screenCss: { w: win.screen.width, h: win.screen.height },
+    screenPx: { w: Math.round(win.screen.width * dpr), h: Math.round(win.screen.height * dpr) },
+  };
+}
+
+function round2(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+/** The HD canvas as the page shows it (`#hd-screen`, created by the HD bridge), or null. */
+function presentedHdCanvas(): PresentedCanvas | null {
+  const element = document.getElementById('hd-screen');
+  if (!(element instanceof HTMLCanvasElement)) return null;
+  const rect = element.getBoundingClientRect();
+  return {
+    width: element.width,
+    height: element.height,
+    shown: element.style.display !== 'none' && rect.width > 0 && rect.height > 0,
+    cssWidth: rect.width,
+    cssHeight: rect.height,
+  };
+}
+
 /** One line for the page console when the page goes away. */
 export function hudSummary(records: readonly HudRecord[]): string {
   if (!records.length) return '[hud] no frames recorded';
@@ -322,6 +378,11 @@ export function startHdHud(host: HdHudHost): HdHud {
       })(),
       visible: true,
     };
+    try {
+      Object.assign(record, presentationSizes(presentedHdCanvas(), window));
+    } catch {
+      // Sizes are best effort.
+    }
     try {
       const extra = host.extra?.();
       if (extra) Object.assign(record, extra);

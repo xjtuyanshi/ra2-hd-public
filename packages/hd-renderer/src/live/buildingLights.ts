@@ -181,10 +181,11 @@ export const BUILDING_LIGHTS: Record<string, BuildingLightSpec[]> = {
       },
     },
   ],
-  // Soviet Tesla coil (image NATESL, 1x1): the charged coil head throws a small flickering blue pool; unlike the
-  // reactor the post is too thin to need a hole.
+  // Soviet Tesla coil (image NATESL, 1x1): the charged coil head throws a small flickering blue pool while powered
+  // (ActiveAnim NATSLA_A running); offline/unpowered coils extinguish both corona and pool.
   TESLA: [
     {
+      activeAnim: true,
       // NATSLA (1x1, drawOffset [0, -15]) places its silver coil ball at (-1.21, -49.21) engine px from the foundation
       // top corner on both 1x and @2x atlases. Earlier bench placement omitted the +0.5 cell-centre offset that live
       // YR buildings report, shifting the sprite ~15 px left and ~8 px up during calibration.

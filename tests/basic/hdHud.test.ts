@@ -6,6 +6,7 @@ import {
   hudIsRed,
   hudSummary,
   percentile,
+  presentationSizes,
   refreshHz,
   type HudRecord,
 } from '../../src/ui/pages/game/hdHud';
@@ -140,5 +141,25 @@ describe('one-line summary on quit', () => {
     expect(line).toContain('>100 ms 1');
     expect(line).toContain('refresh 165 Hz');
     expect(hudSummary([])).toContain('no frames');
+  });
+});
+
+describe('presentation sizes in the per-second log', () => {
+  const win = { innerWidth: 1920, innerHeight: 1080, devicePixelRatio: 2, screen: { width: 1920, height: 1080 } };
+  it('reports the HD drawing buffer in device pixels and its density against the covered screen pixels', () => {
+    const sizes = presentationSizes({ width: 3504, height: 2160, shown: true, cssWidth: 1752, cssHeight: 1080 }, win);
+    expect(sizes.hdCanvas).toEqual({ w: 3504, h: 2160, cssW: 1752, cssH: 1080, density: 1 });
+    expect(sizes.screenPx).toEqual({ w: 3840, h: 2160 });
+    expect(sizes.windowCss).toEqual({ w: 1920, h: 1080 });
+    expect(sizes.dpr).toBe(2);
+  });
+  it('reports no HD canvas while the HD picture is hidden', () => {
+    const sizes = presentationSizes({ width: 3504, height: 2160, shown: false, cssWidth: 0, cssHeight: 0 }, win);
+    expect(sizes.hdCanvas).toBeNull();
+    expect(presentationSizes(null, win).hdCanvas).toBeNull();
+  });
+  it('shows a reduced buffer as density below 1', () => {
+    const sizes = presentationSizes({ width: 1752, height: 1080, shown: true, cssWidth: 1752, cssHeight: 1080 }, win);
+    expect((sizes.hdCanvas as { density: number }).density).toBe(0.5);
   });
 });

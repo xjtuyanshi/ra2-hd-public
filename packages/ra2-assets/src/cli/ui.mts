@@ -95,9 +95,23 @@ try {
         palette = values.palette ?? YR_UI.markPalette;
       const bytes = install.read(file);
       if (!bytes) throw new Error(`Missing mark shape ${file}`);
+      // Extra mark shapes only with the default shape: an explicit --shape exports that shape alone.
+      const extra = values.shape
+        ? []
+        : YR_UI.extraMarks.flatMap((group) => {
+            const groupBytes = install.read(group.shape);
+            if (!groupBytes) throw new Error(`Missing mark shape ${group.shape}`);
+            const source = { shape: ShpFile.parse(groupBytes), palette: install.palette(group.palette) };
+            return group.marks.map((mark) => ({ ...mark, source }));
+          });
       console.log(
         JSON.stringify({
-          ...writeMarks({ out, shape: ShpFile.parse(bytes), palette: install.palette(palette), marks: YR_UI.marks }),
+          ...writeMarks({
+            out,
+            shape: ShpFile.parse(bytes),
+            palette: install.palette(palette),
+            marks: [...YR_UI.marks, ...extra],
+          }),
           file,
           palette,
           out,

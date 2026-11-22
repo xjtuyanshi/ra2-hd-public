@@ -10,6 +10,7 @@ import {
   createYrEffectsReader,
   readYrEffects,
   readYrObjectCoords,
+  yrHouseLaserColors,
 } from '../../src/games/yr/effectsReader';
 import { YR_STATE_VTABLES as SV } from '../../src/games/yr/stateReader';
 import { YR_STARTUP_PAGE_HASH } from '../../src/games/yr/startupPage';
@@ -643,5 +644,51 @@ describe('effects reader factory', () => {
     expect(createYrEffectsReader(accessor, YR_STARTUP_PAGE_HASH)).toBeNull();
     const empty = new Uint8Array(0x100_0000);
     expect(createYrEffectsReader(() => createByteViewAccessor(empty), YR_STARTUP_PAGE_HASH)).toBeNull();
+  });
+
+  it('reproduces YR Draw_In_House_Color white-hot core and fade for SREF Comet and ATESLA PrismShot', () => {
+    const ateslaStart = yrHouseLaserColors({
+      innerColor: [0, 126, 203],
+      supported: true,
+      thickness: 3,
+      duration: 15,
+      progress: 0,
+    });
+    expect(ateslaStart.innerColor[0]).toBeGreaterThanOrEqual(254);
+    expect(ateslaStart.innerColor[1]).toBeGreaterThanOrEqual(254);
+    expect(ateslaStart.innerColor[2]).toBeGreaterThanOrEqual(254);
+    expect(ateslaStart.outerColor).toEqual([0, 252, 255]);
+    expect(ateslaStart.thickness).toBe(3);
+
+    const ateslaMid = yrHouseLaserColors({
+      innerColor: [0, 126, 203],
+      supported: true,
+      thickness: 3,
+      duration: 15,
+      progress: 6,
+    });
+    expect(ateslaMid.innerColor[0]).toBeLessThan(ateslaStart.innerColor[0]);
+    expect(ateslaMid.innerColor[2]).toBeGreaterThan(ateslaMid.innerColor[0]);
+    expect(ateslaMid.outerColor![2]).toBeLessThan(ateslaStart.outerColor![2]);
+
+    const srefStart = yrHouseLaserColors({
+      innerColor: [0, 126, 203],
+      supported: false,
+      thickness: 3,
+      duration: 15,
+      progress: 0,
+    });
+    expect(srefStart.innerColor[0]).toBeGreaterThanOrEqual(254);
+    expect(srefStart.outerColor).toEqual([0, 126, 203]);
+
+    const srefLate = yrHouseLaserColors({
+      innerColor: [0, 126, 203],
+      supported: false,
+      thickness: 3,
+      duration: 15,
+      progress: 11,
+    });
+    expect(srefLate.innerColor[0]).toBeLessThan(100);
+    expect(srefLate.innerColor[2]).toBeGreaterThan(srefLate.innerColor[0]);
   });
 });

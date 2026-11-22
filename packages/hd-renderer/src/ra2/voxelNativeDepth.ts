@@ -15,7 +15,8 @@ import {
 import { isShadowPass } from '../painterDepth';
 import type { ShaderNode } from '../tsl';
 import { PIXELS_PER_CELL_EDGE } from '../world';
-import { GROUND_DEPTH, nativeCardPush } from './nativeDepth';
+import { CARD_CLEARANCE } from './cardDepth';
+import { GROUND_DEPTH, VERTICAL_DEPTH, nativeCardPush } from './nativeDepth';
 
 /**
  * Native voxel compositing uses a bitmap card, not the rasterizer's internal depth. Retaining six percent of
@@ -168,6 +169,86 @@ export function voxelCardExtent(
   }
   if (out.left === Infinity) out.left = out.right = out.top = out.behindMin = out.behindMax = 0;
   return out;
+}
+
+/** Native rows of rounding clearance between an attached effect card and its owner's 3D part surfaces. */
+export const ATTACHED_VOXEL_CLEARANCE_ROWS = 2;
+
+/**
+ * Extra camera-space nearness (world units, >= 0) an upright effect card attached to a 3D voxel unit (a vehicle,
+ * aircraft, naval vessel or building voxel turret) needs so its pixels over `[cardTopRow, cardBottomRow]` clear every
+ * posed part mesh of its owner. Grounded units write their bitmap card (`nativeDepth.enabled !== 0`); floating and
+ * airborne units write physical 3D depth (`nativeDepth.enabled === 0`). Never exceeds the owner's own posed card plus
+ * ATTACHED_VOXEL_CLEARANCE_ROWS, so foreground buildings, cliffs and trees still occlude normally.
+ */
+export function attachedVoxelDepthBias(
+  cardAnchor: Vector3,
+  cardTopRow: number,
+  cardBottomRow: number,
+  parts: readonly Mesh[],
+  nativeDepth: Readonly<VoxelNativeDepth>,
+  voxelPainterBias = 0,
+  cardPainterBias = 0,
+): number {
+  let hasMesh = false;
+  let minRelForward = Infinity;
+  let maxPhysicalNearness = -Infinity;
+  for (const mesh of parts) {
+    if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+    const local = mesh.geometry.boundingBox;
+    if (!local || local.isEmpty()) continue;
+    hasMesh = true;
+    for (let bits = 0; bits < 8; bits++) {
+      corner
+        .set(
+          bits & 1 ? local.max.x : local.min.x,
+          bits & 2 ? local.max.y : local.min.y,
+          bits & 4 ? local.max.z : local.min.z,
+        )
+        .applyMatrix4(mesh.matrixWorld);
+      if (nativeDepth.enabled) {
+        const rel =
+          (corner.x - nativeDepth.anchor.x) * VIEW_FORWARD.x +
+          (corner.y - nativeDepth.anchor.y) * VIEW_FORWARD.y +
+          (corner.z - nativeDepth.anchor.z) * VIEW_FORWARD.z;
+        if (rel < minRelForward) minRelForward = rel;
+      } else {
+        const near =
+          -(
+            (corner.x - cardAnchor.x) * VIEW_FORWARD.x +
+            (corner.y - cardAnchor.y) * VIEW_FORWARD.y +
+            (corner.z - cardAnchor.z) * VIEW_FORWARD.z
+          );
+        if (near > maxPhysicalNearness) maxPhysicalNearness = near;
+      }
+    }
+  }
+  if (!hasMesh) return 0;
+  const top = Math.min(cardTopRow, cardBottomRow);
+  const bottom = Math.max(cardTopRow, cardBottomRow);
+  const margin = ATTACHED_VOXEL_CLEARANCE_ROWS * GROUND_DEPTH;
+  const cardPushAt = (py: number) =>
+    Math.max(py * GROUND_DEPTH, -py * VERTICAL_DEPTH) + CARD_CLEARANCE + cardPainterBias;
+  if (!nativeDepth.enabled) {
+    const worstPy = Math.max(top, Math.min(bottom, 0));
+    return Math.max(0, maxPhysicalNearness + voxelPainterBias + margin - cardPushAt(worstPy));
+  }
+  const anchorForward =
+    (cardAnchor.x - nativeDepth.anchor.x) * VIEW_FORWARD.x +
+    (cardAnchor.y - nativeDepth.anchor.y) * VIEW_FORWARD.y +
+    (cardAnchor.z - nativeDepth.anchor.z) * VIEW_FORWARD.z;
+  const anchorRow = voxelFragmentRow(cardAnchor, nativeDepth.anchor);
+  const kappaNearness = -VOXEL_CARD_KAPPA * minRelForward;
+  const samples = [top, Math.max(top, Math.min(bottom, 0)), bottom];
+  let required = 0;
+  for (const py of samples) {
+    // Include two rows of margin on the owner's 3-row floor staircase for the bilinear quad fringe.
+    const unitCard =
+      (1 - VOXEL_CARD_KAPPA) * nativeCardPush(anchorRow + py - 2, nativeDepth.bottom, nativeDepth.bonus);
+    const voxelNearness = anchorForward + kappaNearness + unitCard + voxelPainterBias;
+    required = Math.max(required, voxelNearness + margin - cardPushAt(py));
+  }
+  return required;
 }
 
 /**
