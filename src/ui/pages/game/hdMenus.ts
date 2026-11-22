@@ -627,6 +627,10 @@ export async function startHdMenus(
     let localPointer: { x: number; y: number } | null = null;
     let down = false;
     let pressedControl: number | null = null;
+    // The game keeps an activated shell button on its pressed plate until the next dialog replaces it (the release
+    // is not the end of the press). Held pictures and re-verified snapshots of the same dialog show it pressed too.
+    let activated: { hwnd: number; dialog: number; at: number } | null = null;
+    const ACTIVATED_PRESS_MS = 2500;
     // The last verified picture stands in through native redraws and activations (hdMenuHold.ts).
     const hold = new MenuHold<MenuSnapshot>();
     let holdTimer: ReturnType<typeof setTimeout> | undefined;
@@ -951,7 +955,12 @@ export async function startHdMenus(
           const hover = pointer.x >= r.x && pointer.y >= r.y && pointer.x < r.x + r.width && pointer.y < r.y + r.height;
           const state = !control.enabled
             ? 'disabled'
-            : control.pressed || (hover && down && pressedControl === control.hwnd)
+            : control.pressed ||
+                (hover && down && pressedControl === control.hwnd) ||
+                (activated !== null &&
+                  activated.hwnd === control.hwnd &&
+                  activated.dialog === view.dialogHwnd &&
+                  now - activated.at < ACTIVATED_PRESS_MS)
               ? 'pressed'
               : hover
                 ? 'hover'
@@ -1184,6 +1193,11 @@ export async function startHdMenus(
           position.x < control.rect.x + control.rect.width &&
           position.y < control.rect.y + control.rect.height;
         down = false;
+        if (activates && control && snapshot && control.className === 'Button') {
+          activated = { hwnd: control.hwnd, dialog: snapshot.dialogHwnd, at: performance.now() };
+          // Release the plate if no new dialog came; the render reads the expiry.
+          setTimeout(schedule, ACTIVATED_PRESS_MS + 5);
+        }
         pressedControl = null;
       } else if (event instanceof KeyboardEvent) {
         // Games can implement Escape through a custom return button ID.
