@@ -1149,6 +1149,7 @@ export class LiveView {
     private readonly state: RenderState,
   ) {
     hd.enablePainterDepth();
+    hd.warmActiveFormOnly = true;
     hd.beforeDepthCapture = this.classifyFireEngulf;
     hd.waterDeckAt = (x, z) => this.lowBridgeAt(Math.floor(x), Math.floor(z));
     this.root.name = 'live-objects';
@@ -2793,21 +2794,28 @@ export class LiveView {
    * Weather-only building footprints (rain splashes and snow stay off roofs). Occlusion does not read this: the
    * native building depth model replaced the old foundation index, and refinery cells are rebuilt separately.
    */
-  private updateFoundations(objects: readonly LiveObject[], frame: number): void {
+  private updateFoundations(
+    objects: readonly LiveObject[],
+    frame: number,
+    skipVisualFor?: (object: LiveObject) => boolean,
+  ): void {
     const weatherFoundations: WeatherFoundation[] = [];
     for (const object of objects) {
       if (object.kind !== 'building') continue;
-      const visual = this.visualFor(object, this.houseColour.get(object.owner) ?? -1, frame);
-      if (visual.libraryType?.invisible || this.cache.lights?.types[object.type]?.invisible) continue;
+      const visual = skipVisualFor?.(object)
+        ? this.visuals.get(object.uid)
+        : this.visualFor(object, this.houseColour.get(object.owner) ?? -1, frame);
+      const artType = visual ? visual.type : this.artType(object);
+      const libraryType = visual?.libraryType ?? this.library?.type(artType);
+      if (libraryType?.invisible || this.cache.lights?.types[object.type]?.invisible) continue;
+      const spriteId = visual?.sprite ?? `building:${artType}`;
       const foundation =
-        visual.libraryType?.foundation ??
-        (visual.sprite ? this.cache.manifest.sprites[visual.sprite]?.foundation : undefined);
+        libraryType?.foundation ??
+        this.cache.manifest.sprites[spriteId]?.foundation ??
+        this.cache.lights?.types[object.type]?.foundation;
       const x = Math.floor(object.x / LEPTONS_PER_CELL);
       const z = Math.floor(object.y / LEPTONS_PER_CELL);
-      // The light sidecar can know a footprint before art resolves; this fallback affects weather alone.
-      const weatherFoundation = foundation ?? this.cache.lights?.types[object.type]?.foundation;
-      if (weatherFoundation)
-        weatherFoundations.push({ x, z, width: weatherFoundation[0], height: weatherFoundation[1] });
+      if (foundation) weatherFoundations.push({ x, z, width: foundation[0], height: foundation[1] });
     }
     // Snapshots and asynchronous art revisions already rebuild this index; interpolation-only frames do not.
     // The renderer compares footprint keys before touching the texture, including a transition to no buildings.
@@ -2823,8 +2831,18 @@ export class LiveView {
     for (const list of batch.values()) list.length = 0;
     this.spritePool.begin();
     this.heldPictures = this.incompletePictures = 0;
-    // Shown views only: out of sight (preparation, warm frames) every unit is drawn so its shaders get built.
-    const near = this.outOfSight || this.hd.warming ? null : this.nearViewBounds(previous, current);
+    // Out of sight during a running match, cull distant non-local objects so shrouded AI bases across the map never
+    // delay the first HD frame; warm(types) (WARM_FRAME) and local-player objects still prepare everywhere.
+    const viewBounds =
+      this.hd.warming || current.snapshot.frame === WARM_FRAME ? null : this.nearViewBounds(previous, current);
+    const near = this.outOfSight ? null : viewBounds;
+    const localHouse = current.snapshot.localHouse;
+    const cullHiddenNonLocal = this.outOfSight && viewBounds !== null && localHouse !== undefined && localHouse >= 0;
+    const skipHiddenObject = (object: LiveObject) =>
+      cullHiddenNonLocal &&
+      !retained?.has(object.uid) &&
+      object.owner !== localHouse &&
+      !insideBounds(viewBounds, object, object.kind === 'building' ? BUILDING_OFF_VIEW_EXTRA_PX : 0);
     if (this.painterDirty) {
       this.refineryCells = new Set<string>();
       for (const object of current.snapshot.objects) {
@@ -2836,10 +2854,20 @@ export class LiveView {
         addRefineryFoundation(this.refineryCells, true, x, y, type.foundation);
       }
       // Weather exclusions share the drawable building lifetime; native refinery rules use current state above.
-      this.updateFoundations(objects, current.snapshot.frame);
+      this.updateFoundations(objects, current.snapshot.frame, cullHiddenNonLocal ? skipHiddenObject : undefined);
     }
     for (const object of objects) {
       const last = retained?.get(object.uid);
+      if (skipHiddenObject(object)) {
+        const existing = this.visuals.get(object.uid);
+        if (existing) {
+          if (existing.root.visible) this.painterDirty = true;
+          existing.root.visible = false;
+          existing.root.matrixWorldAutoUpdate = false;
+          if (existing.motion) existing.motion.hasShown = false;
+        }
+        continue;
+      }
       const snapshot = last?.snapshot ?? current.snapshot;
       const frame = snapshot.frame;
       const colorIndex = this.houseColour.get(object.owner) ?? -1;

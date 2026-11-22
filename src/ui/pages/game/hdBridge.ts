@@ -301,6 +301,13 @@ const REVEAL_SETTLED_FRAMES = 3;
 const HIDDEN_NEW_ART_PER_FRAME = 1;
 const HIDDEN_UPLOAD_PIXELS = 8 << 20;
 const HIDDEN_WARM_PACE = { budgetMs: 12, maxGroups: 8, maxNew: 1 };
+/**
+ * Active native battlefield preparation while "Preparing…" is shown on a running match (`stateFrame >= 1`): async
+ * pipelines and stand-in graphs keep frame tasks short while admitting opening art and upload strips faster than the
+ * idle/menu pace, still bounded by `HIDDEN_GPU_BACKLOG_MS` so the live original picture never stalls.
+ */
+const BATTLE_PREP_NEW_ART_PER_FRAME = 4;
+const BATTLE_PREP_WARM_PACE = { budgetMs: 24, maxGroups: 16, maxNew: 3 };
 const LOADING_WARM_PACE = { budgetMs: 100, maxGroups: 64, maxNew: 8 };
 /**
  * Out of sight the view waits while the GPU is this far behind (LiveView.hiddenGpuBacklogMs), so its uploads and
@@ -679,14 +686,32 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
     // A menu dialog is interactive: it never gets the loading screen's pace (hdMenuWarm.ts).
     const menuPace = live.outOfSight && nativeDialogSurface && !nativeBattleSurface;
     const loadingPace = live.outOfSight && !nativeBattleSurface && !menuPace && (!viewHadState || emptyState);
-    live.newArtPerFrame = loadingPace ? Infinity : HIDDEN_NEW_ART_PER_FRAME;
-    live.hiddenUploadPixels = loadingPace
-      ? LOADING_UPLOAD_PIXELS
-      : menuPace
-        ? MENU_UPLOAD_PIXELS
-        : HIDDEN_UPLOAD_PIXELS;
+    const battlePrepPace =
+      live.outOfSight &&
+      !loadingPace &&
+      !menuPace &&
+      nativeBattleSurface &&
+      !nativeDialogSurface &&
+      !revealed &&
+      !recoveringState &&
+      stateMap === liveMap &&
+      stateFrame >= 1 &&
+      !prematch;
+    live.newArtPerFrame = loadingPace
+      ? Infinity
+      : battlePrepPace
+        ? BATTLE_PREP_NEW_ART_PER_FRAME
+        : HIDDEN_NEW_ART_PER_FRAME;
+    live.hiddenUploadPixels =
+      loadingPace || battlePrepPace ? LOADING_UPLOAD_PIXELS : menuPace ? MENU_UPLOAD_PIXELS : HIDDEN_UPLOAD_PIXELS;
     live.hiddenGpuBacklogMs = HIDDEN_GPU_BACKLOG_MS;
-    live.hiddenWarmPace = loadingPace ? LOADING_WARM_PACE : menuPace ? MENU_WARM_PACE : HIDDEN_WARM_PACE;
+    live.hiddenWarmPace = loadingPace
+      ? LOADING_WARM_PACE
+      : menuPace
+        ? MENU_WARM_PACE
+        : battlePrepPace
+          ? BATTLE_PREP_WARM_PACE
+          : HIDDEN_WARM_PACE;
   };
   /** Whether the view of the current match was handed its remembered list (once per match). */
   let warmed = false;
@@ -1876,6 +1901,8 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
         const frameSize = host.frameSize();
         loadingFrame = frameSize ? `${frameSize.width}x${frameSize.height}` : null;
         if (fallback?.map === mapId) clearFallback();
+        // Poll on the next animation frame instead of waiting out an earlier IDLE_POLL_MS interval.
+        if (stateMap === mapId) lastPollAt = -Infinity;
         console.info(`[HD] live view ready for ${mapName}`);
       })
       .catch((error) => {
@@ -1904,13 +1931,14 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
   };
 
   const prepareEarly = (now: number) => {
+    const hintInterval = nativeDialogSurface || nativeMenuSurface ? 500 : 150;
     if (
       !enabled ||
       fadeOut ||
       stateMap !== null ||
       !host.vm.getRenderPreparation ||
       preparationAsking ||
-      now - preparationAskedAt < 500 ||
+      now - preparationAskedAt < hintInterval ||
       // Building a view is one long task: in a menu it waits for a pause after the last click or key.
       (nativeDialogSurface && !live && menuInput.pressedWithin(now))
     )

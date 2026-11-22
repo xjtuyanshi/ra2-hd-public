@@ -820,6 +820,9 @@ export class HdRenderer {
   private warmPace: Required<WarmSliceLimits> | null = null;
   /** First-build history belongs to this renderer, across warm-ups and post-graph forms. */
   private readonly warmSeen = new Set<string>();
+  /** When true (LiveView), warm() builds only the active mist form and skips re-slicing groups built on this pipelineKey. */
+  warmActiveFormOnly = false;
+  private warmSeenPipelineKey = '';
   /** The clock a slice frame's cost is measured with (the thread's wall clock; see wallNow). */
   private warmClock: () => number = wallNow;
   /** The tier whose state is applied (see drawTier). */
@@ -2135,13 +2138,23 @@ export class HdRenderer {
     }
     // The form in use comes last: its render targets are the ones that stay.
     const mist = this.mist.amount.value > 0;
-    this.warmQueue = [!mist, mist];
+    this.warmQueue = this.warmActiveFormOnly ? [mist] : [!mist, mist];
     this.warmPace = {
       budgetMs: options.budgetMs ?? WARM_SLICE_MS,
       maxGroups: options.maxGroups ?? 8,
       maxNew: options.maxNew ?? 1,
     };
-    this.warmSlicer = new WarmSlicer({ ...this.warmPace, first: 1, seen: this.warmSeen });
+    let alreadyDone: Set<string> | undefined;
+    if (this.warmActiveFormOnly) {
+      const targetKey = this.settingsPipelineKey();
+      if (this.warmSeenPipelineKey !== targetKey) {
+        this.warmSeen.clear();
+        this.warmSeenPipelineKey = targetKey;
+      } else if (this.warmSeen.size > 0) {
+        alreadyDone = new Set(this.warmSeen);
+      }
+    }
+    this.warmSlicer = new WarmSlicer({ ...this.warmPace, first: 1, seen: this.warmSeen, alreadyDone });
   }
 
   /** Change the current slice limits and those of later forms in this warm-up. */

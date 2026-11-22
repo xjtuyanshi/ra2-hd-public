@@ -84,6 +84,8 @@ export interface WarmSliceLimits {
 export interface WarmSlicerOptions extends WarmSliceLimits {
   /** Group keys handed out by earlier slices, shared across forms and warm-ups by the owner. */
   seen?: Set<string>;
+  /** Group keys already compiled on this exact post-pipeline form in an earlier warm-up (skipped by this slicer). */
+  alreadyDone?: ReadonlySet<string>;
   /** Groups in the first slice, before anything was measured. */
   first?: number;
   /** A slice holds at most this many times the groups of the one before it. */
@@ -120,6 +122,7 @@ export class WarmSlicer {
     this.maxGroups = Math.max(1, Math.floor(options.maxGroups ?? 8));
     this.maxNew = Math.max(1, Math.floor(options.maxNew ?? 1));
     this.seen = options.seen ?? new Set();
+    if (options.alreadyDone) for (const key of options.alreadyDone) this.done.add(key);
     this.size = Math.min(this.size, this.maxGroups);
     this.maxSlices = Math.max(1, options.maxSlices ?? 600);
   }
