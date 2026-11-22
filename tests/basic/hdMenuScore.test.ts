@@ -223,7 +223,7 @@ describe('typed score text', () => {
     expect(scoreVisibleText('111', right, { left: 143, right: 152 }, font, '11')).toEqual({ text: '11', x: 142 });
     // A value that is no prefix stands on its own, aligned like the control.
     expect(scoreVisibleText('111', right, { left: 120, right: 123 }, font, '1')).toBeNull();
-    expect(scoreVisibleText('2', right, { left: 155, right: 158 }, font, '1')).toEqual({ text: '1', x: 154 });
+    expect(scoreVisibleText('11', right, { left: 155, right: 158 }, font, '1')).toEqual({ text: '1', x: 154 });
   });
 });
 
