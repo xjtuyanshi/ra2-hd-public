@@ -77,7 +77,7 @@ import {
   type NativeSpriteDepth,
 } from '../ra2/nativeDepth';
 import type { WeatherFoundation } from '../weatherGroundMask';
-import { HIGH_BRIDGE_HEIGHT, isHighBridge } from '../ra2/bridgeDepth';
+import { HIGH_BRIDGE_HEIGHT, isHighBridge, isLowBridge } from '../ra2/bridgeDepth';
 import { setShadowOrigin } from '../ra2/voxelShadow';
 import { loadRa2World, type HdWorld } from '../ra2/world';
 import { waterPreset, parseWaterStyle, type WaterStyle } from '../ra2/waterLook';
@@ -1136,6 +1136,7 @@ export class LiveView {
   ) {
     hd.enablePainterDepth();
     hd.beforeDepthCapture = this.classifyFireEngulf;
+    hd.waterDeckAt = (x, z) => this.lowBridgeAt(Math.floor(x), Math.floor(z));
     this.root.name = 'live-objects';
     hd.scene.add(this.root);
     this.voxelUnits = new VoxelUnits(hd, world, cache, options.libraryBase, options);
@@ -2456,6 +2457,7 @@ export class LiveView {
 
   dispose(): void {
     if (this.hd.beforeDepthCapture === this.classifyFireEngulf) this.hd.beforeDepthCapture = undefined;
+    this.hd.waterDeckAt = null;
     this.liveBeams.dispose();
     this.projectileTrails.dispose();
     this.glints?.layer.dispose();
@@ -2601,7 +2603,9 @@ export class LiveView {
 
     const libType = this.library?.type(typeId);
     const libSprite = libType?.sprite ? this.library?.library.sprites[libType.sprite] : undefined;
-    const mapSprite = !libSprite ? this.cache.manifest.sprites[`building:${typeId}`] ?? this.cache.manifest.sprites[typeId] : undefined;
+    const mapSprite = !libSprite
+      ? (this.cache.manifest.sprites[`building:${typeId}`] ?? this.cache.manifest.sprites[typeId])
+      : undefined;
     const sprite = libSprite ?? mapSprite;
     const frameArt = sprite?.frames[frame];
     if (!sprite || !frameArt) return null;
@@ -3077,6 +3081,30 @@ export class LiveView {
       (o) => o.kind === 'overlay' && o.x === cx && o.y === cy && isHighBridge(o.type),
     );
   }
+
+  /**
+   * Whether cell (cx, cy) holds a low bridge piece now: the live overlay cells when the host publishes them (a
+   * destroyed piece leaves water), else the map's own overlays.
+   */
+  private lowBridgeAt(cx: number, cy: number): boolean {
+    const cells = this.current?.snapshot.overlays;
+    if (cells) {
+      const dx = cx - cells.originX;
+      const dy = cy - cells.originY;
+      if (dx < 0 || dy < 0 || dx >= cells.width || dy >= cells.height) return false;
+      const type = cells.types[cells.index[dy * cells.width + dx]!];
+      return !!type && isLowBridge(type);
+    }
+    let deck = this.mapLowBridges;
+    if (!deck) {
+      deck = this.mapLowBridges = new Set();
+      for (const o of this.cache.manifest.objects)
+        if (o.kind === 'overlay' && isLowBridge(o.type)) deck.add(o.y * 65536 + o.x);
+    }
+    return deck.has(cy * 65536 + cx);
+  }
+
+  private mapLowBridges: Set<number> | null = null;
 
   /** Refresh only logic/art/visibility inputs. Static cards have physical depth and never join unit uploads. */
   private applyPainterOrder(): void {

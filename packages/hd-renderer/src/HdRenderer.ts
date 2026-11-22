@@ -926,6 +926,11 @@ export class HdRenderer {
   readonly terrainDepth = new TerrainDepth(FRONT_DISTANCE);
   /** Presentation owner may refresh per-object capture membership after this frame's poses and camera are final. */
   beforeDepthCapture?: () => void;
+  /**
+   * Cells (x, z world) where a bridge deck lies at the water's own level (a low bridge): units there stand on the deck,
+   * so they get land shadows and no water foam or reflection twins (ra2/voxelShadow.ts). Set by the live view.
+   */
+  waterDeckAt: ((x: number, z: number) => boolean) | null = null;
   /** Lamp heads and wet-ground reflections. */
   readonly emitters: EmitterLayer;
   readonly emissiveOverlay: EmissiveOverlay;
@@ -1119,7 +1124,10 @@ export class HdRenderer {
       (x, z) => Math.max(this.terrain.surfaceHeightAt?.(x, z) ?? this.terrain.heightAt(x, z), this.waterY),
       LEVEL_HEIGHT * 1.5,
     );
-    shadowGround.waterHeight = this.terrain.waterHeightAt;
+    const waterHeightAt = this.terrain.waterHeightAt;
+    shadowGround.waterHeight = waterHeightAt
+      ? (x, z) => (this.waterDeckAt?.(x, z) ? undefined : waterHeightAt(x, z))
+      : undefined;
     // Building and terrain-object shadows under a ground vehicle (every sprite layer of this context; see
     // SpriteLayer.groundShadowAt): the densest one, for the enhanced look's darken-once and shadow receive.
     const probes = spriteLookFor(this.nodes).shadowProbes;

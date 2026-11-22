@@ -6,6 +6,14 @@ export function isHighBridge(type: string): boolean {
 }
 
 /**
+ * Stock low bridges (wooden and concrete, intact or damaged pieces): flat overlays at the river's own level (the water
+ * cell's level), which units drive across. Where one lies, the surface under a unit is the deck, not water.
+ */
+export function isLowBridge(type: string): boolean {
+  return /^(LOBRDG|LOBRDB|LOBRDGB|LOBRDGE)\d+$/i.test(type);
+}
+
+/**
  * Height of a stock deck over its owner cell: four levels. The deck art itself carries that rise inside its frames
  * (the engine draws them at the cell, see ra2-assets iso.ts overlayDrawOffset), so this only places the deck's depth
  * plane and the ground of what stands on it.

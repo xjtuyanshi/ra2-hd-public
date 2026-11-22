@@ -1602,7 +1602,9 @@ documentation/naming of those generated assets, not shader restrictions. `ra2-as
   south), where the smooth HD hull's lower outline lies up to two pixels inside the engine's splatted voxels and
   bares a strip of footprint the original covers. The sheared projection measured 2.2 to 5 times. Flight, water
   contact and physical-origin overrides keep the earlier rules. Grounded voxel origins on water are identified by the terrain's surface
-  lookup, regardless of unit type: five straight-down twins give 0.3 core contact darkness; five blue-white foam twins
+  lookup, regardless of unit type, except on a low bridge deck (`HdRenderer.waterDeckAt`, set by the live view from the
+  live overlay cells, `isLowBridge`): a vehicle crossing a wooden or concrete low bridge stands on the deck at the
+  river's own level and gets land shadows, never foam or a mirrored hull drawn over the planks. Five straight-down twins give 0.3 core contact darkness; five blue-white foam twins
   retain only source points near the waterline (smooth fade from 0.06 to 0.14 world units above it), scale 1.06 across
   the hull and 1.14 along its forward axis, and break their 0.3 core alpha with drifting 0.1/0.2-cell value noise
   (±0.02 scale and ±3% alpha breathing over two seconds on the renderer clock). One coloured reflection mirrors
