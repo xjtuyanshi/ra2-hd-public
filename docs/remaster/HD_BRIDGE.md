@@ -623,7 +623,7 @@ the shown view draws it:
   draws every frame. The page measures the display it is on from windows of 64 visible animation-frame intervals
   (`src/graphics/displayRefresh.ts`, `src/graphics/refreshEstimate.ts`): a window qualifies when three quarters of
   them are one period apart, or, in a running match that drops callbacks after drawn frames, when two windows in a
-  row show the same period at a lower share; the period is the mean of the shortest clear cluster (never the
+  row show the same period at a lower share; the period is the median of the intervals near the median interval or its half or third (never the
   shortest interval) snapped to a standard rate within 1 %. A page without focus is measured as well (provisional:
   the first focus measures again). The reference is measured again when the window is resized, goes full screen,
   changes screen or device pixel ratio, and when callbacks come clearly faster than it allows; missed refreshes never
@@ -634,7 +634,7 @@ the shown view draws it:
   every refresh and reports 47.95 frames/s. The quality governor uses that same reference, so an on-time refresh
   below 60 Hz does not reduce picture quality. Missed refreshes still count as rendering deficits. Before the
   startup reference is available the pacer estimates the period its own last 32 callbacks clearly show (the
-  mean of the shortest cluster, up to 13 % wide, that holds at least 15 % of them, never the shortest interval itself, which jitter
+  median of those within 25 % of the median interval or its half or third when at least 15 % of them are, never the shortest interval itself, which jitter
   sets), and stride and rate follow the reference from the frame it arrives.
 - Once a second while the view is shown, the bridge asks the emulator for its counters (`getDiagnostics('usage')`,
   one request on its thread) and hands the pacer what the game reached: its logic rate against the rate its speed

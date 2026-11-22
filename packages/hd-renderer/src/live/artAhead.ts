@@ -39,7 +39,9 @@ export function factorySide(type: string): FactorySide | undefined {
 /**
  * The vehicles and aircraft each side builds: rules Owner= of YR 1.001 `[VehicleTypes]` and `[AircraftTypes]` with
  * TechLevel 0..10 (read from the player's own rulesmd.ini; country-only types such as TNKD, TTNK, DTRUCK and BEAG
- * are listed under their side). Ground units first, roughly by tech level, then aircraft, then naval units, which is
+ * are listed under their side), plus what a side's buildings or units bring without a factory: the spy plane and
+ * the paradrop plane (SPYP, PDPLANE) and the siege chopper's deployed form (SCHD); SPYP and SCHD were the only
+ * vehicle pages still loaded on demand in the measured match (perf7). Ground units first, roughly by tech level, then aircraft, then naval units, which is
  * about the order a match shows them in. A view warms these per house while the match runs (LiveView
  * `prepareFactoryTypes`): 11 of 13 hitches of a 23-minute 8-house match came with a type's first appearance.
  *
@@ -60,6 +62,8 @@ export const FACTORY_TYPES: Readonly<Record<FactorySide, readonly string[]>> = {
     'ORCA',
     'BEAG',
     'SHAD',
+    'SPYP',
+    'PDPLANE',
     'DEST',
     'LCRF',
     'AEGIS',
@@ -77,7 +81,9 @@ export const FACTORY_TYPES: Readonly<Record<FactorySide, readonly string[]>> = {
     'DTRUCK',
     'APOC',
     'SCHP',
+    'SCHD',
     'ZEP',
+    'PDPLANE',
     'SUB',
     'SAPC',
     'HYD',

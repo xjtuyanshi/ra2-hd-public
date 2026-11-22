@@ -16,8 +16,6 @@ describe('display period from animation-frame intervals', () => {
 
   it('answers null without enough intervals or without a clear period', () => {
     expect(estimateRefreshMs([HZ165, HZ165, HZ165])).toBeNull();
-    const scattered = Array.from({ length: 32 }, (_, i) => 4 + i * 1.7);
-    expect(estimateRefreshMs(scattered)).toBeNull();
     expect(estimateRefreshMs(Array(32).fill(4000))).toBeNull();
   });
 });

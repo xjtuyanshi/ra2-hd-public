@@ -41,7 +41,7 @@ export interface DisplayRefreshSnapshot {
  *
  * A visible page is measured whether or not it has focus. A window qualifies when three quarters of its 64 intervals
  * are one period apart, or (a running match drops callbacks after drawn frames) when two windows in a row show the
- * same period at a lower share. The period is the mean of the shortest clear cluster (`estimateRefreshMs`), never the
+ * same period at a lower share. The period is a median around the median interval or its half or third (`estimateRefreshMs`), never the
  * shortest interval, and is snapped to a standard display rate within 1 % (`snapRefreshMs`).
  */
 export function startDisplayRefresh(measured?: (sample: DisplayRefreshSnapshot) => void) {
