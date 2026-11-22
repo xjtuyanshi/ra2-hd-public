@@ -630,7 +630,7 @@ the shown view draws it:
   every refresh and reports 47.95 frames/s. The quality governor uses that same reference, so an on-time refresh
   below 60 Hz does not reduce picture quality. Missed refreshes still count as rendering deficits. Before the
   startup reference is available the pacer estimates the period its own last 32 callbacks clearly show (the
-  shortest interval value at least 15 % of them cluster around, never the shortest interval itself, which jitter
+  mean of the shortest cluster, up to 13 % wide, that holds at least 15 % of them, never the shortest interval itself, which jitter
   sets), and stride and rate follow the reference from the frame it arrives.
 - Once a second while the view is shown, the bridge asks the emulator for its counters (`getDiagnostics('usage')`,
   one request on its thread) and hands the pacer what the game reached: its logic rate against the rate its speed

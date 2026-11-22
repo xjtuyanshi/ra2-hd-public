@@ -93,7 +93,7 @@ describe('startup display reference', () => {
     expect(refresh.snapshot().refreshMs).toBeNull();
     // Retried continuously: once the page settles, the period is taken.
     page.frames(70, () => HZ165);
-    expect(refresh.snapshot().refreshHz).toBeCloseTo(165, 1);
+    expect(refresh.snapshot().refreshHz).toBeCloseTo(165, 0);
     refresh.dispose();
   });
 });

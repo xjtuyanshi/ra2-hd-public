@@ -2486,9 +2486,10 @@ export class LiveView {
     if (this.standInWarmHd) for (const texture of Object.values(this.standInWarmHd)) texture.dispose();
     this.standInWarmHd = null;
     for (const visual of this.visuals.values()) this.removeVisual(visual);
-    this.voxelUnits.setProjectionTextureSink(null);
-    this.aheadTextures.length = 0;
-    this.aheadUnits.clear();
+    // Test presentations replace VoxelUnits and skip the constructor.
+    this.voxelUnits.setProjectionTextureSink?.(null);
+    if (this.aheadTextures) this.aheadTextures.length = 0;
+    this.aheadUnits?.clear();
     this.voxelUnits.disposeAll();
     this.pageUploads.dispose();
     this.volumetricBlasts.dispose();

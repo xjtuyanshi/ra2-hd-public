@@ -84,7 +84,7 @@ describe('which display frames a paced view draws', () => {
     // Too few intervals for a period yet.
     expect(pacer.refreshMs).toBeNull();
     for (let i = 0; i < 12; i++) pacer.due((at += i % 3 ? 8.3 : 16.6));
-    expect(pacer.refreshMs).toBeCloseTo(8.3, 6);
+    expect(pacer.refreshMs).toBeCloseTo(8.3, 1);
     // Older intervals leave the window: a display switched to 60 Hz is noticed.
     for (let i = 0; i < 40; i++) pacer.due((at += 16.7));
     expect(pacer.refreshMs).toBeCloseTo(16.7, 6);

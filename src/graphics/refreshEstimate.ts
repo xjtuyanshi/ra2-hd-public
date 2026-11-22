@@ -1,5 +1,5 @@
-/** Intervals a cluster may differ from its centre by and still count as the same display period. */
-const CLUSTER_SPREAD = 0.06;
+/** A cluster spans intervals from its shortest up to this factor of it (timer rounding: 8 and 9 ms at 120 Hz). */
+const CLUSTER_SPAN = 1.13;
 
 export interface RefreshEstimateOptions {
   /** Fewest intervals the estimate needs. Default 16. */
@@ -14,8 +14,8 @@ export interface RefreshEstimateOptions {
  * Callbacks come one refresh apart, or a whole number of refreshes apart when the page missed some, plus timer
  * jitter; an unfocused or loading page also delivers stray short intervals (4.8 ms on a 165 Hz display). The
  * shortest interval is therefore not the period: it is whatever jitter produced. The period is the shortest
- * interval value that a real share of the intervals cluster around (within 6 %), and the estimate is that
- * cluster's median. Stray short intervals are too few to form a cluster; missed refreshes form clusters at
+ * interval value that a real share of the intervals cluster above (up to 13 % longer), and the estimate is that
+ * cluster's mean (callbacks of a clock rounded to whole milliseconds, 8, 8, 9, average to the 8.33 ms period). Stray short intervals are too few to form a cluster; missed refreshes form clusters at
  * multiples, which lie above the period's own cluster as long as some callbacks still come one refresh apart.
  */
 export function estimateRefreshMs(intervals: readonly number[], options: RefreshEstimateOptions = {}): number | null {
@@ -26,13 +26,14 @@ export function estimateRefreshMs(intervals: readonly number[], options: Refresh
   let end = 0;
   for (let start = 0; start < valid.length; start++) {
     // The cluster of values within the spread of this one, upwards (the list is sorted).
-    const limit = valid[start]! * (1 + 2 * CLUSTER_SPREAD);
+    const limit = valid[start]! * CLUSTER_SPAN;
     if (end < start) end = start;
     while (end + 1 < valid.length && valid[end + 1]! <= limit) end++;
     const count = end - start + 1;
     if (count >= needed) {
-      const middle = start + (count - 1) / 2;
-      return (valid[Math.floor(middle)]! + valid[Math.ceil(middle)]!) / 2;
+      let sum = 0;
+      for (let i = start; i <= end; i++) sum += valid[i]!;
+      return sum / count;
     }
   }
   return null;

@@ -153,7 +153,8 @@ export class FramePacer {
 
   /** Frame rate the level can actually draw in whole refreshes, or its configured cap before refresh is known. */
   get rate(): number {
-    const interval = this.pacedIntervalMs;
+    // An estimate from callbacks paces the frames (due) but is not reported: its clock may be rounded (60.15).
+    const interval = this.measuredRefreshMs === null ? null : this.pacedIntervalMs;
     return interval === null ? this.rates[this.current]! : Math.round(100_000 / interval) / 100;
   }
 
