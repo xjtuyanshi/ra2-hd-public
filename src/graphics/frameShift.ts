@@ -270,6 +270,16 @@ export class FrameShifter {
   private readonly grid = new BoxGrid();
   /** Owned pixels of every region, in paint order (reused between calls). */
   private owned = new Int32Array(0);
+  /** The arguments and result of the last call: the same shift drawn again (two draws a frame) is not redone. */
+  private last: {
+    pixels: Uint16Array;
+    width: number;
+    height: number;
+    clip: FrameMarkRect;
+    regions: readonly FrameShiftRegion[];
+    key: number;
+    result: { pixels: Uint16Array; dirty: FrameMarkRect };
+  } | null = null;
 
   apply(
     source: object,
@@ -280,6 +290,22 @@ export class FrameShifter {
     regions: readonly FrameShiftRegion[],
     key: number,
   ): { pixels: Uint16Array; dirty: FrameMarkRect } | null {
+    const last = this.last;
+    if (
+      last &&
+      this.source === source &&
+      last.pixels === pixels &&
+      last.regions === regions &&
+      last.width === width &&
+      last.height === height &&
+      last.key === key &&
+      last.clip.x === clip.x &&
+      last.clip.y === clip.y &&
+      last.clip.width === clip.width &&
+      last.clip.height === clip.height
+    )
+      return last.result;
+    this.last = null;
     const dirty = frameShiftBounds(regions, width, height, clip);
     if (!dirty || pixels.length < width * height) return null;
     if (this.source !== source || !this.buffer || this.buffer.length !== pixels.length) {
@@ -332,10 +358,13 @@ export class FrameShifter {
       }
     }
     this.dirty = dirty;
-    return { pixels: buffer, dirty };
+    const result = { pixels: buffer, dirty };
+    this.last = { pixels, width, height, clip: { ...clip }, regions, key, result };
+    return result;
   }
 
   reset(): void {
+    this.last = null;
     this.source = this.buffer = this.dirty = null;
   }
 }

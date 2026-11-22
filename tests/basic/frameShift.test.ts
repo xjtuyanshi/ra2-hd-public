@@ -285,3 +285,21 @@ describe('FrameShifter with its box grid', () => {
     }
   });
 });
+
+describe('FrameShifter memo', () => {
+  it('returns the last result for the same picture, regions and clip, and works again for new regions', () => {
+    const width = 20,
+      height = 10;
+    const pixels = new Uint16Array(width * height).fill(KEY);
+    pixels[5 * width + 5] = 7;
+    const regions: FrameShiftRegion[] = [{ anchorX: 5, anchorY: 5, left: -3, top: -3, right: 3, bottom: 3, dx: 2, dy: 0 }];
+    const clip = { x: 0, y: 0, width, height };
+    const shifter = new FrameShifter();
+    const first = shifter.apply(pixels, pixels, width, height, clip, regions, KEY)!;
+    expect(shifter.apply(pixels, pixels, width, height, { ...clip }, regions, KEY)).toBe(first);
+    expect(first.pixels[5 * width + 7]).toBe(7);
+    const moved = shifter.apply(pixels, pixels, width, height, clip, [{ ...regions[0]!, dx: 1 }], KEY)!;
+    expect(moved.pixels[5 * width + 6]).toBe(7);
+    expect(moved.pixels[5 * width + 7]).toBe(KEY);
+  });
+});

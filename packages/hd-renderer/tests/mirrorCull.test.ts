@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Box3, Group, OrthographicCamera, Scene, Vector3 } from 'three/webgpu';
-import { MIRROR_CULL_MARGIN, mirrorInView, trackMirrorCullable, withMirrorCull } from '../src/mirrorCull';
+import { MIRROR_CULL_MARGIN, MirrorWaterCells, mirrorInView, trackMirrorCullable, withMirrorCull } from '../src/mirrorCull';
 
 /** A top-down camera over a 40 x 40 cell field: NDC x = (x - 20) / 20, NDC y = (20 - z) / 20. */
 function camera(): OrthographicCamera {
@@ -40,5 +40,27 @@ describe('mirror culling', () => {
     // Removed from the scene: no longer considered.
     scene.remove(far);
     expect(withMirrorCull(camera(), 0, water, () => far.visible)).toBe(true);
+  });
+
+  it('with water cells, keeps only units whose reflections can reach a cell, inside a box that spans the map', () => {
+    const scene = new Scene();
+    const unit = (x: number, z: number) => {
+      const g = new Group();
+      trackMirrorCullable(g);
+      g.position.set(x, 1, z);
+      scene.add(g);
+      return g;
+    };
+    // Two lakes at opposite corners: their union box covers the whole field.
+    const cells = new MirrorWaterCells(new Float32Array([0, 0, 3, 3, 0, 37, 37, 40, 40, 0]));
+    const box = new Box3(new Vector3(0, 0, 0), new Vector3(40, 0, 40));
+    const nearA = unit(5, 2);
+    const nearB = unit(35, 38);
+    const middle = unit(20, 20);
+    scene.updateMatrixWorld();
+    const seen = withMirrorCull(camera(), 0, box, () => [nearA.visible, nearB.visible, middle.visible], cells);
+    expect(seen).toEqual([true, true, false]);
+    expect(middle.visible).toBe(true);
+    scene.clear();
   });
 });

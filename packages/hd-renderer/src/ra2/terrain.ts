@@ -1,4 +1,4 @@
-import { mirrorInView, withMirrorCull } from '../mirrorCull';
+import { MirrorWaterCells, mirrorInView, withMirrorCull } from '../mirrorCull';
 import { uvPositionTexture } from '../uvPositions';
 import { LUSH2_SHORE, LUSH2_MEAN } from './lush2Tone';
 import { surfaceCloudFactor } from '../objectCloudTone';
@@ -480,7 +480,7 @@ export function buildRa2Terrain(cache: Ra2Cache): Ra2TerrainBuild {
       waterPreset.style = style;
       try {
         return withWaterTuning(tuning, () =>
-          createMaterials(cache, wetness, water, waterLevels, { mirrors, tuning, toneMap }),
+          createMaterials(cache, wetness, water, waterLevels, { mirrors, tuning, toneMap, waterCells }),
         );
       } finally {
         waterPreset.style = previous;
@@ -1163,7 +1163,14 @@ function createMaterials(
     mirrors = true,
     tuning = createWaterTuning(waterPreset.style),
     toneMap = null,
-  }: { mirrors?: boolean; tuning?: WaterTuning; toneMap?: CloudToneMap | null } = {},
+    waterCells,
+  }: {
+    mirrors?: boolean;
+    tuning?: WaterTuning;
+    toneMap?: CloudToneMap | null;
+    /** The map's water cells: the mirror leaves out units whose reflections cannot reach any (mirrorCull.ts). */
+    waterCells?: readonly WaterCell[];
+  } = {},
 ): {
   ground: MeshStandardNodeMaterial;
   wall: MeshStandardNodeMaterial;
@@ -1338,13 +1345,17 @@ function createMaterials(
       // Rendered only while some water is in view, without the units whose reflections miss it (mirrorCull.ts).
       const waterBox = new Box3();
       for (const level of waterLevels) waterBox.union(waterLevelBounds(level));
+      // Every water cell widened by a cell, as waterLevelBounds widens a level's box.
+      const rects = new Float32Array((waterCells?.length ?? 0) * 5);
+      (waterCells ?? []).forEach(({ x, y, level }, i) => rects.set([x - 1, y - 1, x + 2, y + 2, level * LEVEL_HEIGHT], i * 5));
+      const mirrorWaterCells = waterCells ? new MirrorWaterCells(rects) : undefined;
       const reflectorNode = (mirror as unknown as { reflector: { updateBefore(frame: NodeFrame): unknown } }).reflector;
       const renderMirror = reflectorNode.updateBefore.bind(reflectorNode);
       reflectorNode.updateBefore = (frame: NodeFrame) => {
         const camera = frame.camera;
         if (!camera) return renderMirror(frame);
         if (!mirrorInView(camera, waterBox)) return false;
-        return withMirrorCull(camera, waterY, waterBox, () => renderMirror(frame));
+        return withMirrorCull(camera, waterY, waterBox, () => renderMirror(frame), mirrorWaterCells);
       };
       mirror.target.rotateX(-Math.PI / 2);
       mirror.target.position.y = waterY;
