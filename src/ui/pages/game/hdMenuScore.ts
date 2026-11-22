@@ -180,6 +180,8 @@ export interface HdMenuScoreRenderer {
 const TOLERANCE = 14;
 /** A text pixel differs from the art under it by more than this sum of channel differences (above 3 x TOLERANCE). */
 const INK_DIFFERENCE = 48;
+/** Any pixel of the chosen text colour that differs from the art at all (beyond RGB565 rounding) is ink. */
+const INK_EDGE = 20;
 
 /** Analysis of one verified picture; exported for tests. */
 export function readScorePlan(
@@ -275,10 +277,12 @@ export function readScorePlan(
           Math.abs(art[i]! - area.rgb[p]!) +
           Math.abs(art[i + 1]! - area.rgb[p + 1]!) +
           Math.abs(art[i + 2]! - area.rgb[p + 2]!);
-        if (diff < INK_DIFFERENCE) continue;
+        // The game pulses some texts towards the bar colour: a pixel of the text colour can sit close to the art.
+        // The colour is chosen from clearly different pixels; the glyph mask takes every pixel of that colour.
+        if (diff < INK_EDGE) continue;
         const key = (area.rgb[p]! << 16) | (area.rgb[p + 1]! << 8) | area.rgb[p + 2]!;
         keys[y * r.width + x] = key;
-        counts.set(key, (counts.get(key) ?? 0) + 1);
+        if (diff >= INK_DIFFERENCE) counts.set(key, (counts.get(key) ?? 0) + 1);
       }
     let best = -1;
     let most = 0;
