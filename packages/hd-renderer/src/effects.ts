@@ -2364,6 +2364,13 @@ export interface BeamSpec {
   seed: number;
   /** False for decorative beams whose owning source already provides the light; also skips impact garnish. */
   flash?: boolean;
+  /**
+   * A one-pixel flanking strand of a thick house laser (LaserDrawClass Thickness > 1): drawn as the line alone, without
+   * the soft halo, because the engine's flank is a single pixel beside the core. With the halo every flank spread the
+   * house colour about four engine pixels wide over the white core (Prism Tank beam read pink where the ORIGINAL is
+   * white with a thin coloured edge).
+   */
+  flank?: boolean;
 }
 
 /** Bolt segment length and sideways/vertical jitter (world units = cells). */
@@ -2467,7 +2474,8 @@ export class BeamLayer {
       const r: ShaderNode = length(vec2(cap, uv().y.sub(0.5).abs().mul(2)));
       const glow: ShaderNode = smoothstep(1.0, 0.0, r);
       const core: ShaderNode = smoothstep(BEAM_CORE, BEAM_CORE * 0.3, r);
-      const original = tint.mul(glow.mul(glow).mul(0.4).add(core.mul(0.9)));
+      const halo: ShaderNode = enhanced.lessThan(0).select(float(0), float(0.4));
+      const original = tint.mul(glow.mul(glow).mul(halo).add(core.mul(0.9)));
       const e = ENHANCED.bolts;
       const hotCore = smoothstep(e.core, 0, r).mul(e.coreGain);
       const inner = smoothstep(e.inner, 0, r).mul(e.innerGain);
@@ -2481,13 +2489,15 @@ export class BeamLayer {
         mx_noise_float(position.mul(e.noiseScale).add(vec3(now.mul(e.flickerRate), 0, 0))).mul(e.flicker),
       );
       const electric = vec3(hotCore).add(tint.mul(inner)).add(outer).mul(flicker);
-      return vec4(mix(original, electric, enhanced), 1);
+      return vec4(mix(original, electric, enhanced.max(0)), 1);
     })();
     this.mesh = new InstancedMesh(new PlaneGeometry(1, 1), material, BEAM_SEGMENTS);
     this.mesh.frustumCulled = false;
     this.mesh.count = 0;
     this.mesh.visible = false;
-    this.mesh.renderOrder = 7;
+    // After the effect passes (ground 6, air 7, top 8): LaserDrawClass::DrawAll and EBolt::DrawAll draw over the
+    // anims, so a Prism beam crosses its own target's explosion as in the ORIGINAL (SREF, frame 967 pair of fx_fix2).
+    this.mesh.renderOrder = 8.2;
     this.mesh.name = 'hd-beams';
   }
 
@@ -2541,11 +2551,12 @@ export class BeamSegmentBuffer {
   set(beams: readonly BeamSpec[], enhanced = false): void {
     let n = 0;
     for (let beamIndex = 0; beamIndex < beams.length && n < BEAM_SEGMENTS; beamIndex++) {
-      const { from, to, colour, bolt, seed } = beams[beamIndex]!;
+      const { from, to, colour, bolt, seed, flank } = beams[beamIndex]!;
       if (!bolt) {
         this.from.setXYZ(n, from.x, from.y, from.z);
         this.to.setXYZ(n, to.x, to.y, to.z);
-        this.enhanced.setX(n, 0);
+        // Negative marks a flank strand: line core only (BeamLayer colour node).
+        this.enhanced.setX(n, flank ? -1 : 0);
         // A straight beam must retain its supplied colour; the target light cannot colour a white strand.
         this.colour.setXYZ(n++, colour.x, colour.y, colour.z);
         continue;

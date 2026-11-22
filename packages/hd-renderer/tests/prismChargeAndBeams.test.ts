@@ -13,7 +13,23 @@ describe('Prism beams and charge-turret pre-warming (Defect 3)', () => {
     expect(material.depthTest).toBe(false);
     expect(material.depthWrite).toBe(false);
     expect(material.transparent).toBe(true);
-    expect(layer.mesh.renderOrder).toBeGreaterThan(0);
+    // Over the effect passes (ground 6, air 7, top 8): the engine draws lasers and bolts after the anims.
+    expect(layer.mesh.renderOrder).toBeGreaterThan(8);
+  });
+
+  it('draws flank strands as a bare line: no halo spreading the house colour over the core', () => {
+    const layer = new BeamLayer(uniform(0), uniform(0));
+    const spec = (flank: boolean): BeamSpec => ({
+      from: new Vector3(0, 0, 0),
+      to: new Vector3(1, 0, 0),
+      colour: new Vector3(1, 0, 1),
+      bolt: false,
+      seed: 1,
+      ...(flank ? { flank } : {}),
+    });
+    layer.setBeams([spec(false), spec(true)]);
+    const enhanced = (layer as unknown as { buffer: { enhanced: { array: Float32Array } } }).buffer.enhanced.array;
+    expect(Array.from(enhanced.slice(0, 2))).toEqual([0, -1]);
   });
 
   it('emits flanking outer-colour strands for thick house lasers while leaving ordinary 1-strand lasers untouched', () => {
@@ -61,6 +77,9 @@ describe('Prism beams and charge-turret pre-warming (Defect 3)', () => {
     expect(specs[0]!.colour.x).toBeGreaterThan(0.95);
     expect(specs[1]!.flash).toBe(false);
     expect(specs[2]!.flash).toBe(false);
+    expect(specs[1]!.flank).toBe(true);
+    expect(specs[2]!.flank).toBe(true);
+    expect(specs[0]!.flank).toBeUndefined();
     expect(specs[1]!.from.distanceTo(specs[0]!.from)).toBeCloseTo(1 / PIXELS_PER_CELL_EDGE, 6);
     expect(specs[2]!.from.distanceTo(specs[0]!.from)).toBeCloseTo(1 / PIXELS_PER_CELL_EDGE, 6);
     expect(specs[3]!.colour.x).toBeGreaterThan(0.8);
@@ -94,8 +113,9 @@ describe('Prism beams and charge-turret pre-warming (Defect 3)', () => {
       root: new Group(),
       alternateWarm: false,
     };
-    const warm = (LiveView.prototype as unknown as { warmAlternate(this: typeof view, v: typeof visual, k: string): void })
-      .warmAlternate;
+    const warm = (
+      LiveView.prototype as unknown as { warmAlternate(this: typeof view, v: typeof visual, k: string): void }
+    ).warmAlternate;
 
     // While projection manifest is still loading, hold alternateWarm = false so variants are retried once loaded.
     warm.call(view, visual, 'p0');

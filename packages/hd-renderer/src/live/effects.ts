@@ -607,6 +607,7 @@ export class LiveEffectsDriver {
               bolt: false,
               seed,
               flash: false,
+              flank: true,
             });
           }
         }
