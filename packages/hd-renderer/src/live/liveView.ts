@@ -732,8 +732,9 @@ export function civilianHouses(
 const CAPTURABLE = new Set(CAPTURABLE_BUILDINGS);
 const NORMALIZED = new Set(NORMALIZED_BUILDINGS);
 
-/** Anims every battle shows (explosions, impacts, muzzle flashes, trail smoke, fires): their pages are preloaded. */
-const COMBAT_ANIMS = /^(TWLT|S_|EXPLO|GUNFIRE|PIFF|MGUN|VTMUZZLE|SMOKEY|FIRE0)/;
+/** Anims every battle shows (fires, smoke puffs, explosions, muzzles, hits, debris, twinkles): preloaded up front. */
+const COMBAT_ANIMS =
+  /^(TWLT0(?:26|36|50|70)|S_|EXPLOSML|EXPLOMED|EXPLOLRG|APOCEXP|VTEXPLOD|XGRY|GUNFIRE|PIFF|MGUN|VTMUZZLE|APMUZZLE|GCMUZZLE|UC|SMOKEY|SMKPUFF|HTRKPUFF|V3T|DURASMOKE|FIRE0|INITFIRE|SGRYSMK1|DBRIS|DBRI-|DBRS10|CRYSTAL|TWNK1|OREGATH|INFDIE|TSTIMPCT|ELECTRO|EMP_FX01)/;
 
 /**
  * Whether a building layer stands still on its first frame although the fallback would play it. Capturable tech
@@ -1170,10 +1171,10 @@ export class LiveView {
     if (this.effectArt) this.effectArt.uploadPage = upload;
     // The pages of the common combat anims and smoke particles load up front, the rest on first use.
     void this.effectArt?.load().then(() => {
-      this.effectArt?.preload(COMBAT_ANIMS, [...new Set(Object.values(SMOKE_SYSTEMS).map((r) => r.particle))]);
+      const smokeParticles = [...new Set(Object.values(SMOKE_SYSTEMS).map((r) => r.particle))];
+      this.effectArt?.preload(COMBAT_ANIMS, smokeParticles);
       this.effectArt?.preloadVoxels();
-      if (this.effectDriver.style === 'enhanced' && this.effectDriver.hdEnabled)
-        void this.effectArt?.loadHd().then(() => this.effectArt?.preloadHd(COMBAT_ANIMS));
+      this.preloadEffectsHd();
     });
     this.effectSprites = this.effectArt
       ? new EffectSpriteLayer(
@@ -2438,12 +2439,18 @@ export class LiveView {
     layer.end();
   }
 
+  private preloadEffectsHd(): void {
+    if (!this.effectArt || !this.effectDriver.hdEnabled) return;
+    const faithfulOnly = this.effectDriver.style !== 'enhanced';
+    const smokeParticles = [...new Set(Object.values(SMOKE_SYSTEMS).map((r) => r.particle))];
+    void this.effectArt.loadHd().then(() => this.effectArt?.preloadHd(COMBAT_ANIMS, smokeParticles, faithfulOnly));
+  }
+
   /** Switch garnish for new effects and card art on the next snapshot (see LiveViewOptions.effects). */
   setEffectStyle(style: EffectStyle): void {
     this.effectDriver.style = style;
     this.liveBeams.update(this.current?.snapshot.effects, style, this.hidden);
-    if (style === 'enhanced' && this.effectDriver.hdEnabled)
-      void this.effectArt?.loadHd().then(() => this.effectArt?.preloadHd(COMBAT_ANIMS));
+    this.preloadEffectsHd();
   }
 
   dispose(): void {
@@ -3119,7 +3126,10 @@ export class LiveView {
     this.effectDriver.smokeCards(this.effectArt, instances);
     this.underlayCards(snapshot, instances);
     const effects = visibleObjectEffects(snapshot);
-    this.projectiles?.update(effects?.bullets ?? [], effects?.voxelAnims ?? [], this.hidden, instances);
+    this.projectiles?.update(effects?.bullets ?? [], effects?.voxelAnims ?? [], this.hidden, instances, {
+      enabled: this.effectDriver.hdEnabled,
+      faithfulOnly: this.effectDriver.style !== 'enhanced',
+    });
     if (effects) this.particleCards(effects, instances);
     // An async art revision, rather than every presentation frame, schedules the next rebuild.
     this.painterDirty = true;
@@ -3127,7 +3137,7 @@ export class LiveView {
 
   /** Art the engine draws inside an object's own picture, under its body (LiveObject.underlay). */
   private underlayCards(snapshot: LiveSnapshot, out: EffectInstance[]): void {
-    const hd = this.effectDriver.style === 'enhanced' && this.effectDriver.hdEnabled;
+    const hd = this.effectDriver.hdEnabled ? { faithfulOnly: this.effectDriver.style !== 'enhanced' } : false;
     for (const object of snapshot.objects) {
       if (!object.underlay) continue;
       const card = objectUnderlayCard(
@@ -3144,13 +3154,22 @@ export class LiveView {
 
   /** Particles the host reports one by one (bridge): their ParticleType art. */
   private particleCards(effects: LiveEffects, out: EffectInstance[]): void {
+    const faithfulOnly = this.effectDriver?.style !== 'enhanced';
     for (const system of effects.particleSystems) {
       for (const particle of system.particles ?? []) {
         if (!particle.type || this.shroud.isLocationShrouded(particle.x, particle.y, particle.z)) continue;
         const found = this.effectArt!.particle(particle.type);
         if (!found) continue;
-        const frame = found.sprite.frames[(particle.frame ?? 0) % found.sprite.frames.length];
+        const index = (particle.frame ?? 0) % found.sprite.frames.length;
+        const frame = found.sprite.frames[index];
         if (!frame || frame.rect[2] <= 0) continue;
+        const rawHd = this.effectDriver?.hdEnabled
+          ? (this.effectArt!.hdParticle?.(particle.type, faithfulOnly) ?? null)
+          : null;
+        const hd = rawHd && (!faithfulOnly || rawHd.faithful) ? rawHd : null;
+        const hdFrame = hd?.frames[index];
+        if (hd && hdFrame === null) continue;
+        const useHd = !!(hd && hdFrame && effectPageLoaded(this.effectArt!.hdPageState(hdFrame.page)));
         const anim: LiveAnim = { id: 0, uid: 0, type: particle.type, ...particle };
         out.push({
           anchor: leptonAnchor(anim.x, anim.y, anim.z, 0, 0, this.particlePool.anchor()),
@@ -3160,11 +3179,27 @@ export class LiveView {
           // own value drops to 25/50 (ParticleClass::Translucency, reported per particle). None of the YR particle
           // types is Translucent=yes, the anim-only staged fade (animAlpha).
           alpha: animAlpha({ translucency: particle.translucency ?? found.art.translucency }),
-          push: cardPush(frame),
+          push: useHd
+            ? cardPush({ rect: [0, 0, hdFrame.rect[2] / hd.scale, hdFrame.rect[3] / hd.scale], offset: hdFrame.offset })
+            : cardPush(frame),
           draw: 'card',
           pass: 'air',
           depth: ((anim.x + anim.y) * 15) / 256 - (anim.z / 104) * 15,
           glow: false,
+          ...(useHd
+            ? {
+                hd: {
+                  frame: hdFrame,
+                  next: null,
+                  scale: hd.scale,
+                  size: 1,
+                  ...(hd.faithful ? { faithful: true } : {}),
+                  blend0: 0,
+                  t0: 0,
+                  stageSeconds: hd.faithful ? -1 : 1,
+                },
+              }
+            : {}),
         });
       }
     }
@@ -4859,7 +4894,7 @@ export const UNDERLAY_DEPTH_PULL = 0.1;
 export function objectUnderlayCard(
   object: Pick<LiveObject, 'underlay' | 'nativeHidden'>,
   art: Pick<EffectArt, 'anim' | 'hdAnim' | 'hdPageState'>,
-  hd: boolean,
+  hd: boolean | { faithfulOnly: boolean },
   hidden: (x: number, y: number, z: number) => boolean,
   toCamera: Vector3,
   anchor = new Vector3(),
@@ -4885,11 +4920,22 @@ export function objectUnderlayCard(
     // extra unit light), but the layer's glow lift turned the pale grains white in frozen pairs; the orange stays.
     glow: false,
   };
-  const redrawn = hd ? art.hdAnim(under.art) : null;
+  const enabled = typeof hd === 'object' ? true : hd;
+  const faithfulOnly = typeof hd === 'object' ? hd.faithfulOnly : false;
+  const rawHd = enabled ? art.hdAnim(under.art, faithfulOnly) : null;
+  const redrawn = rawHd && (!faithfulOnly || rawHd.faithful) ? rawHd : null;
   const hdFrame = redrawn?.frames[under.frame];
   // A redrawn page that is still loading (asking starts the load) leaves the engine's own art on screen meanwhile.
   if (redrawn && hdFrame && effectPageLoaded(art.hdPageState(hdFrame.page)))
-    card.hd = { frame: hdFrame, next: null, scale: redrawn.scale, blend0: 0, t0: 0, stageSeconds: 1 };
+    card.hd = {
+      frame: hdFrame,
+      next: null,
+      scale: redrawn.scale,
+      ...(redrawn.faithful ? { faithful: true } : {}),
+      blend0: 0,
+      t0: 0,
+      stageSeconds: redrawn.faithful ? -1 : 1,
+    };
   return card;
 }
 

@@ -5,7 +5,7 @@ import { painterObject, type PainterObject } from '../ra2/painterOrder';
 import { LEVEL_HEIGHT } from '../world';
 import type { EffectArt } from './effectArt';
 import type { LiveBullet, LiveVoxelAnim } from './effects';
-import { engineAnchor, engineDepth, type EffectInstance } from './effectSprites';
+import { effectPageLoaded, engineAnchor, engineDepth, type EffectInstance } from './effectSprites';
 import type { VoxelUnits } from './voxelUnits';
 
 /**
@@ -59,6 +59,7 @@ export class Projectiles {
     debris: readonly LiveVoxelAnim[],
     hidden: (x: number, y: number, z: number) => boolean,
     out: EffectInstance[],
+    hdOptions?: { enabled: boolean; faithfulOnly: boolean },
   ): void {
     const alive = this.alive;
     alive.clear();
@@ -83,7 +84,8 @@ export class Projectiles {
       }
       const sprite = found.sprite;
       if (!sprite?.frames.length) continue;
-      const frame = sprite.frames[bulletFrame(bullet, sprite.frames.length, !!found.art.rotates)];
+      const frameIndex = bulletFrame(bullet, sprite.frames.length, !!found.art.rotates);
+      const frame = sprite.frames[frameIndex];
       if (!frame || frame.rect[2] <= 0) continue;
       // FirersPalette projectiles (the nuclear missiles) are painted objects in the firing house's unit colours: a
       // solid body like a unit's, never a glowing effect. In the effect palette they came out as coloured noise.
@@ -100,17 +102,39 @@ export class Projectiles {
               : found.art.palette === 'unit'
                 ? this.voxelPalette(undefined)
                 : 'fx:anim';
+      const rawHd =
+        !owned && hdOptions?.enabled ? (this.art.hdBullet?.(bullet.type, hdOptions.faithfulOnly) ?? null) : null;
+      const hd = rawHd && (!hdOptions?.faithfulOnly || rawHd.faithful) ? rawHd : null;
+      const hdFrame = hd?.frames[frameIndex];
+      if (hd && hdFrame === null) continue;
+      const useHd = !!(hd && hdFrame && effectPageLoaded(this.art.hdPageState(hdFrame.page)));
       out.push({
         anchor: engineAnchor(bullet.x, bullet.y, bullet.z),
         frame,
         palette,
         alpha: found.art.translucent ? 0.5 : 1,
-        push: cardPush(frame),
+        push: useHd
+          ? cardPush({ rect: [0, 0, hdFrame.rect[2] / hd.scale, hdFrame.rect[3] / hd.scale], offset: hdFrame.offset })
+          : cardPush(frame),
         draw: 'card',
         pass: 'air',
         depth: engineDepth(bullet.x, bullet.y, bullet.z),
-        // Translucent shells mix like the engine's; only opaque ones may glow.
-        glow: !found.art.translucent && !owned && palette === 'fx:anim',
+        // Translucent shells mix like the engine's; only opaque native ones may glow.
+        glow: !useHd && !found.art.translucent && !owned && palette === 'fx:anim',
+        ...(useHd
+          ? {
+              hd: {
+                frame: hdFrame,
+                next: null,
+                scale: hd.scale,
+                size: 1,
+                ...(hd.faithful ? { faithful: true } : {}),
+                blend0: 0,
+                t0: 0,
+                stageSeconds: hd.faithful ? -1 : 1,
+              },
+            }
+          : {}),
       });
     }
     for (const piece of debris) {

@@ -31,15 +31,18 @@ import {
   animShade,
   packHdScale,
   packHdSize,
+  packHdStageSeconds,
   packNativeStyleFlags,
   unpackHdScale,
   unpackHdSize,
+  unpackHdStageSeconds,
   unpackNativeStyleFlags,
   type EffectInstance,
   type EffectPage,
 } from '../src/live/effectSprites';
 import { EFFECT_TABLE } from '../src/live/effectTable';
 import { hdSize, LiveEffectsDriver, type LiveAnim } from '../src/live/effects';
+import { Projectiles } from '../src/live/projectiles';
 import { LEVEL_HEIGHT } from '../src/world';
 import type { Ra2Cache } from '../src/ra2/cache';
 import { assignPainterBias, painterObject } from '../src/ra2/painterOrder';
@@ -133,7 +136,7 @@ function fixture() {
 }
 
 describe('explicit native effect preset', () => {
-  it('keeps native art and alpha without HD replacement, glow or muzzle garnish', () => {
+  it('ignores non-faithful AI redraws in native preset while drawing faithful 4x-5x HD frames at 1x envelope', () => {
     const f = fixture();
     f.driver.style = 'native';
     f.push({ frame: 0, type: 'GUNFIRE', translucent: false });
@@ -144,8 +147,32 @@ describe('explicit native effect preset', () => {
       glow: false,
     });
     expect(cards.every((c) => !c.hd)).toBe(true);
-    expect(f.hdAnim).not.toHaveBeenCalled();
+    expect(f.hdAnim).toHaveBeenCalledWith('GUNFIRE', true);
     expect(f.muzzleFlash).not.toHaveBeenCalled();
+
+    // When the HD sidecar marks an entry faithful (upscaled from original 1x frames), native/hd-fx=faithful draws it
+    // at exact 1.0x size, exact step animAlpha, no cross-stage blend, and preserves any native shadow.
+    const faithfulHd: EffectHdAnim = { ...flipbook(), scale: 5, faithful: true };
+    f.hdAnim.mockReturnValue(faithfulHd);
+    f.push({ frame: 3, stage: 3, type: 'TWLT070', uid: 9 });
+    const out = f.cards().out.filter((c) => c.anchor.equals(engineAnchor(768, 512, 104, [1.5, -2])));
+    const twltShadow = out.find((c) => c.draw === 'shadow' && c.frame === f.resolved.sprite.frames[3]);
+    const twltCard = out.find((c) => c.draw === 'card' && c.hd?.frame === faithfulHd.frames[3]);
+    expect(twltShadow).toBeDefined();
+    expect(twltCard).toMatchObject({
+      alpha: animAlpha(f.resolved.art, 3, 5),
+      glow: false,
+      hd: {
+        frame: faithfulHd.frames[3],
+        next: null,
+        scale: 5,
+        size: 1,
+        faithful: true,
+        blend0: 0,
+        stageSeconds: -1,
+      },
+    });
+    expect(f.explode).not.toHaveBeenCalled();
   });
 
   it('suppresses added flame and beam light, preserving the native beam on decorative updates', () => {
@@ -427,7 +454,7 @@ describe('live HD flipbook selection', () => {
     expect(f.cards().out[0]!.hd).toMatchObject({ blend0: 0, t0: 4.4 });
   });
 
-  it('leaves faithful and explicitly disabled effects on native cards and shadows without an HD lookup', () => {
+  it('leaves non-faithful redraws in faithful preset and explicitly disabled effects on native cards and shadows', () => {
     const f = fixture();
     f.driver.style = 'faithful';
     f.push({ frame: 3, stage: 3 });
@@ -437,7 +464,8 @@ describe('live HD flipbook selection', () => {
       ['card', undefined],
     ]);
     expect(native[1]!.alpha).toBe(animAlpha(f.resolved.art, 3, 5));
-    expect(f.hdAnim).not.toHaveBeenCalled();
+    expect(f.hdAnim).toHaveBeenCalledWith('TWLT070', true);
+    f.hdAnim.mockClear();
     f.driver.style = 'enhanced';
     f.driver.hdEnabled = false;
     expect(f.cards().out).toEqual(native);
@@ -582,8 +610,8 @@ describe('optional HD sidecar and page lifecycle', () => {
       expect(texture).toMatchObject({
         colorSpace: SRGBColorSpace,
         magFilter: LinearFilter,
-        minFilter: LinearMipmapLinearFilter,
-        generateMipmaps: true,
+        minFilter: LinearFilter,
+        generateMipmaps: false,
         flipY: false,
         premultiplyAlpha: false,
       });
@@ -839,5 +867,130 @@ describe('HD page routing and placement buffers', () => {
     expect(releaseHd).toHaveBeenCalledExactlyOnceWith(0);
     expect(layer.meshStats().meshes).toBe(0);
     atlas.texture.dispose();
+  });
+
+  it('substitutes faithful HD smoke particles and fixed-palette SHP bullets while keeping house-remapped bullets native', () => {
+    expect(unpackHdStageSeconds(packHdStageSeconds(0.25, false))).toEqual({ stageSeconds: 0.25, faithful: false });
+    expect(unpackHdStageSeconds(packHdStageSeconds(0, true))).toEqual({ stageSeconds: 1, faithful: true });
+
+    const hdSmoke: EffectHdAnim = {
+      scale: 5,
+      faithful: true,
+      frames: [{ page: 0, rect: [0, 0, 50, 50], offset: [-5, -5] }],
+    };
+    const hdBullet: EffectHdAnim = {
+      scale: 5,
+      faithful: true,
+      frames: [{ page: 0, rect: [60, 0, 20, 20], offset: [-2, -2] }],
+    };
+    const hdPage: EffectPage = { texture: new DataTexture(new Uint8Array(4), 1, 1), width: 128, height: 64 };
+    const art = {
+      particle: () => ({
+        art: { sprite: 'anim:SGRYSMK1', palette: 'anim', translucency: 50 },
+        sprite: {
+          canvas: [16, 16],
+          palette: 'anim',
+          remap: false,
+          frames: [{ page: 0, rect: [0, 0, 10, 10], offset: [-5, -5] }],
+        },
+      }),
+      hdParticle: vi.fn(() => hdSmoke),
+      bullet: (type: string) => ({
+        art: {
+          sprite: `bullet:${type}`,
+          palette: type === 'DOGJUMP' ? 'unit' : 'palette',
+          frames: 1,
+        },
+        sprite: {
+          canvas: [8, 8],
+          palette: 'palette',
+          remap: type === 'DOGJUMP',
+          frames: [{ page: 0, rect: [0, 0, 4, 4], offset: [-2, -2] }],
+        },
+      }),
+      hdBullet: vi.fn(() => hdBullet),
+      hdPageState: () => hdPage,
+    } as unknown as EffectArt;
+
+    const driver = new LiveEffectsDriver({ setBeams: vi.fn() } as unknown as EffectsLayer, () => false);
+    driver.style = 'native';
+    const sys = { id: 1, uid: 1, type: 'SmallGreySSys', behaviour: 'smoke' as const, x: 512, y: 512, z: 0 };
+    driver.push({ anims: [], bullets: [], particleSystems: [sys] }, 10, 1, new Vector3());
+    driver.push({ anims: [], bullets: [], particleSystems: [sys] }, 16, 1.4, new Vector3());
+    const smokeOut: EffectInstance[] = [];
+    expect(driver.smokeCards(art, smokeOut)).toBeGreaterThan(0);
+    expect(smokeOut[0]).toMatchObject({
+      alpha: 0.5,
+      hd: { frame: hdSmoke.frames[0], next: null, scale: 5, size: 1, faithful: true, stageSeconds: -1 },
+    });
+
+    const proj = new Projectiles(art, {} as never, {} as never, (owner) => `unit:${owner ?? 'base'}`);
+    const bulletOut: EffectInstance[] = [];
+    proj.update(
+      [
+        { id: 1, uid: 1, type: 'CANNON', x: 256, y: 256, z: 0 },
+        { id: 2, uid: 2, type: 'DOGJUMP', x: 512, y: 256, z: 0, owner: 1, ownerPalette: true },
+      ],
+      [],
+      () => false,
+      bulletOut,
+      { enabled: true, faithfulOnly: true },
+    );
+    expect(bulletOut).toHaveLength(2);
+    expect(bulletOut[0]!.hd).toMatchObject({ frame: hdBullet.frames[0], scale: 5, faithful: true, stageSeconds: -1 });
+    expect(bulletOut[1]!.hd).toBeUndefined();
+    expect(bulletOut[1]!.palette).toBe('unit:1');
+    hdPage.texture.dispose();
+  });
+
+  it('switches faithful translucent HD pages to the display-space backdrop material only when backdropMix is enabled', () => {
+    const canvas = { width: 1, height: 1, style: {}, addEventListener() {} } as unknown as HTMLCanvasElement;
+    const renderer = new WebGPURenderer({ canvas });
+    Object.assign(renderer.backend, {
+      device: { limits: { maxUniformBufferBindingSize: 65536 }, features: new Set() },
+      renderer,
+    });
+    renderer.hasFeature = () => false;
+    renderer.hasCompatibility = () => false;
+    const texture = new DataTexture(new Uint8Array(64 * 64 * 4), 64, 64);
+    texture.colorSpace = SRGBColorSpace;
+    texture.magFilter = LinearFilter;
+    texture.minFilter = LinearFilter;
+    const layer = new EffectSpriteLayer(
+      cache,
+      () => null,
+      undefined,
+      () => ({ texture, width: 64, height: 64 }),
+    );
+    const smokeCard: EffectInstance = {
+      ...card(),
+      alpha: 0.5,
+      pass: 'air',
+      hd: {
+        frame: { page: 0, rect: [0, 0, 32, 32], offset: [-4, -4] },
+        next: null,
+        scale: 5,
+        size: 1,
+        faithful: true,
+        blend0: 0,
+        t0: 0,
+        stageSeconds: -1,
+      },
+    };
+    layer.setInstances([smokeCard], 1);
+    expect(layer.meshStats().translucent).toBe(1);
+    const mesh = layer.root.children[0] as InstancedMesh & { material: MeshBasicNodeMaterial };
+    bindSlots(mesh.material);
+    const builder = renderer.backend.createNodeBuilder(mesh, renderer);
+    builder.scene = new Scene();
+    builder.camera = new OrthographicCamera();
+    builder.build();
+    expect(builder.fragmentShader).toContain('@fragment');
+
+    layer.backdropMix = false;
+    layer.setInstances([smokeCard], 2);
+    expect(layer.meshStats().translucent).toBe(0);
+    layer.setInstances([], MESH_IDLE_SECONDS + 3);
+    texture.dispose();
   });
 });

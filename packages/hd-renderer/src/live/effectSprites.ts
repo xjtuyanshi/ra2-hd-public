@@ -118,10 +118,28 @@ export interface EffectInstance {
      * still self-lit at its painted colour and smoke still takes the scene's light.
      */
     asPainted?: boolean;
+    /**
+     * Upscaled faithfully from original 1x frames: exact palette colours, no added glow or temperature grade, no
+     * cross-stage blend, and exact engine stage translucency (mixed in 16-bit display space when backdropMix is on).
+     */
+    faithful?: boolean;
     blend0: number;
     t0: number;
     stageSeconds: number;
   };
+}
+
+/**
+ * The third component of an HD card's timing attribute: seconds per engine stage, negative for a faithful 1x-upscaled
+ * card (EffectInstance.hd.faithful), which holds each engine stage without cross-stage interpolation.
+ */
+export function packHdStageSeconds(stageSeconds: number, faithful: boolean): number {
+  return faithful ? -Math.max(Math.abs(stageSeconds), 1) : stageSeconds;
+}
+
+/** CPU twin of the shader's read of packHdStageSeconds. */
+export function unpackHdStageSeconds(packed: number): { stageSeconds: number; faithful: boolean } {
+  return { stageSeconds: Math.abs(packed), faithful: packed < 0 };
 }
 
 /**
@@ -931,8 +949,8 @@ class PageMesh {
  */
 class HdPageMesh {
   readonly mesh: InstancedQuad;
-  /** HD alpha uses linear premultiplied blending, never the indexed path's display-space backdrop copy. */
-  readonly translucent = false;
+  /** True when faithful cards with alpha < 1 mix against the scene backdrop in 16-bit display space. */
+  translucent = false;
   lastUsed = -Infinity;
   // WebGPU allows 8 vertex buffers per pipeline: the card geometry's positions take one (uv is derived from them), so
   // the per-instance data is packed into six vec4 attributes.
@@ -944,14 +962,15 @@ class HdPageMesh {
   private readonly offsets = new DirtyAttribute(new Float32Array(CAPACITY * 4), 4);
   /** x = draw mode + sphere R/4 (see packEffectDrawRadius); y = push; z = traversal + legacy bias; w = HD scale. */
   private readonly style = new DirtyAttribute(new Float32Array(CAPACITY * 4), 4);
-  /** x = blend at push; y = push time; z = seconds per engine stage; w = display size. */
+  /** x = blend at push; y = push time; z = seconds per engine stage (< 0 = faithful); w = display size. */
   private readonly timing = new DirtyAttribute(new Float32Array(CAPACITY * 4), 4);
-  private readonly material: MeshBasicNodeMaterial;
+  private readonly opaqueMaterial: MeshBasicNodeMaterial;
+  private translucentMaterial: MeshBasicNodeMaterial | null = null;
   readonly graph: EffectGraph;
 
   /** The graph of RGBA pages like `atlas` in `pass`: also what decides which idle meshes can be reused. */
   static graph(layer: EffectSpriteLayer, atlas: EffectPage, pass: EffectPass): EffectGraph {
-    return layer.graph('hd', pass, atlas, (page) => HdPageMesh.buildMaterial(layer, page, pass));
+    return layer.graph('hd', pass, atlas, (page) => HdPageMesh.buildMaterial(layer, page, pass, false));
   }
 
   /** Draw another page of the same kind with this (idle) mesh. */
@@ -962,12 +981,12 @@ class HdPageMesh {
   }
 
   constructor(
-    layer: EffectSpriteLayer,
+    private readonly layer: EffectSpriteLayer,
     private atlas: EffectPage,
-    pass: EffectPass,
+    private readonly pass: EffectPass,
   ) {
     this.graph = HdPageMesh.graph(layer, atlas, pass);
-    this.material = pageMaterial(this.graph, () => this.atlas);
+    this.opaqueMaterial = this.materialFor(false);
     const geometry = instancedQuadGeometry();
     geometry.setAttribute('fxAnchor', this.anchor);
     geometry.setAttribute('fxRect', this.rect);
@@ -975,15 +994,28 @@ class HdPageMesh {
     geometry.setAttribute('fxOffsets', this.offsets);
     geometry.setAttribute('fxStyle', this.style);
     geometry.setAttribute('fxTiming', this.timing);
-    this.mesh = new InstancedQuad(this.material, CAPACITY, geometry);
+    this.mesh = new InstancedQuad(this.opaqueMaterial, CAPACITY, geometry);
     this.mesh.onBeforeRender = bindSlotsBeforeRender;
     this.mesh.renderOrder = RENDER_ORDER[pass];
     this.mesh.name = `live-effects-hd-${pass}`;
     this.mesh.visible = false;
   }
 
+  private materialFor(translucent: boolean): MeshBasicNodeMaterial {
+    const { layer, pass } = this;
+    const graph = translucent
+      ? layer.graph('hd-translucent', pass, this.atlas, (page) => HdPageMesh.buildMaterial(layer, page, pass, true))
+      : this.graph;
+    return pageMaterial(graph, () => this.atlas);
+  }
+
   /** The graph's material: instance data by attribute name from the drawn mesh's geometry, the page from `page`. */
-  private static buildMaterial(layer: EffectSpriteLayer, page: EffectGraph, pass: EffectPass): MeshBasicNodeMaterial {
+  private static buildMaterial(
+    layer: EffectSpriteLayer,
+    page: EffectGraph,
+    pass: EffectPass,
+    translucent = false,
+  ): MeshBasicNodeMaterial {
     const atlas = { texture: page.atlas as unknown as Texture };
     const aAnchor: ShaderNode = attribute('fxAnchor', 'vec4');
     const aRect: ShaderNode = attribute('fxRect', 'vec4');
@@ -995,6 +1027,9 @@ class HdPageMesh {
     // packHdScale: the magnitude is the page scale, a negative sign marks a card lit by the scene only.
     const scale: ShaderNode = abs(aStyle.w);
     const sceneLit: ShaderNode = step(aStyle.w, float(0));
+    // packHdStageSeconds: a negative stage length marks a faithful 1x-upscaled card (no cross-stage blend, no grade).
+    const faithful: ShaderNode = aTiming.z.lessThan(0).select(float(1), float(0));
+    const stageLen: ShaderNode = max(abs(aTiming.z), 1e-4);
     // Union of the current and next frame rects in native pixels (top-left, size).
     const lo: ShaderNode = min(aOffsets.xy, aOffsets.zw);
     const hi: ShaderNode = max(aOffsets.xy.add(aRect.zw.div(scale)), aOffsets.zw.add(aNextRect.zw.div(scale)));
@@ -1066,8 +1101,9 @@ class HdPageMesh {
       };
       const current = sample(aRect, aOffsets.xy);
       const next = sample(aNextRect, aOffsets.zw);
-      const stage = clamp(aTiming.x.add(layer.now.sub(aTiming.y).div(max(aTiming.z, 1e-4))), 0, 1);
-      const blend = smoothstep(float(0.5).sub(layer.hdBlendWidth), float(0.5).add(layer.hdBlendWidth), stage);
+      const stage = clamp(aTiming.x.add(layer.now.sub(aTiming.y).div(stageLen)), 0, 1);
+      const rawBlend = smoothstep(float(0.5).sub(layer.hdBlendWidth), float(0.5).add(layer.hdBlendWidth), stage);
+      const blend = rawBlend.mul(float(1).sub(faithful));
       const rgba: ShaderNode = mix(current, next, blend);
       // Judge fire on the straight display-referred colour; light with little coverage (glow, arcs) is emissive too.
       const rgb = rgba.rgb.div(max(rgba.a, 0.02)).min(1);
@@ -1083,37 +1119,27 @@ class HdPageMesh {
       // White-hot cores (every display channel near 1) carry no red-over-blue excess, so the fire test above misses
       // them; scene-lit they turned grey by day and moonlit blue at night. Lit smoke tops stay below this threshold.
       const whiteHot = smoothstep(0.86, 0.96, min(s0.r, min(s0.g, s0.b)));
-      // A card lit like the engine's anim (the Chaos Drone's gas) is never emissive: the engine darkens that art with
-      // its cell's light like any other anim. `flame` (unchanged) still picks the fade exponent below, so the flag
-      // changes the light only; Translucent=no art such as CDGAS never fades anyway.
+      // A card lit like the engine's anim (the Chaos Drone's gas) or upscaled faithfully from 1x art takes the layer's
+      // event-free illumination (1.0x original palette colour at clear noon, with zero added glow or hot gain).
       const flame = max(max(fire, glow), whiteHot);
-      const e = flame.mul(float(1).sub(sceneLit));
-      // Flame grade: the redrawn fireballs (like the original's) spend their first frames as a pale yellow-white blob.
-      // Re-map flame pixels through a temperature ramp with a gamma on their heat, so only the hottest texels stay
-      // white-yellow and the rest spread over yellow, orange and red while keeping the drawn texture. Pixels with
-      // little coverage (additive glow) keep their colour: their straight colour is not recoverable.
+      const e = flame.mul(float(1).sub(sceneLit)).mul(float(1).sub(faithful));
       const heat = s0.dot(vec3(0.25, 0.5, 0.25));
       const graded: ShaderNode = flameRampDisplay(pow(heat, layer.hdFireGamma));
-      // A card shown as painted (the nuclear mushroom's yellow stem, the Chaos Drone's pink gas) skips the re-map.
       const gradeWeight = fire
         .mul(smoothstep(0.15, 0.45, rgba.a))
         .mul(layer.hdFireGrade)
-        .mul(float(1).sub(asPainted));
+        .mul(float(1).sub(asPainted))
+        .mul(float(1).sub(faithful));
       const s = mix(s0, graded, gradeWeight);
       const colour = mix(
         rgba.rgb,
         pow(s, vec3(2.2)).mul(rgba.a),
         gradeWeight.greaterThan(0).select(float(1), float(0)),
       );
-      // White-hot: the pale core of the flame (display green and blue both high); orange and red keep their hue.
-      // Not for a card shown as painted: the gain would clip its pale yellows to white.
       const hot = smoothstep(0.72, 0.95, s.g)
         .mul(smoothstep(0.35, 0.75, s.b))
         .mul(float(1).sub(asPainted));
       const gain: ShaderNode = mix(layer.hdFireGain, layer.hdHotGain, hot).mul(layer.displayScale);
-      // The scene-lit share: a sceneLit card first takes its cell's object light through ANIM.PAL's rows (animShade),
-      // like the engine; without it the gas drew at its full palette colour over ground the map darkens (ALL01UMD,
-      // object level 0.78: about 1.27x the original's red). Other cards keep the plain scene light.
       const cellLit: ShaderNode = mix(
         colour,
         paletteLightNode(colour, rgba.a, animShadeNode(objectLevelAt(layer.mapLight, aAnchor.xz))),
@@ -1123,11 +1149,17 @@ class HdPageMesh {
         pass === 'top'
           ? colour.mul(vec3(layer.displayScale))
           : mix(cellLit.mul(layer.light), colour.mul(vec3(gain)), e);
-      // The anim's translucency fade (animAlphaSmooth) is the engine's stand-in for a dissipating cloud; the redrawn
-      // frames already thin out, so smoke keeps more body (sqrt of the fade) and flame most of it (fourth root): a
-      // half-transparent fireball over grass mixes to an olive murk, and half-transparent smoke reads as a grey veil.
-      const fade: ShaderNode = pow(aAnchor.w, mix(layer.hdSmokeFade, layer.hdFlameFade, flame));
-      return vec4(lit.mul(fade), rgba.a.mul(fade));
+      const legacyFade: ShaderNode = pow(aAnchor.w, mix(layer.hdSmokeFade, layer.hdFlameFade, flame));
+      const fade: ShaderNode = mix(legacyFade, aAnchor.w, faithful);
+      const plainOut: ShaderNode = vec4(lit.mul(fade), rgba.a.mul(fade));
+      if (!translucent || pass === 'top') return plainOut;
+      // Faithful translucent cards mix with the scene below in 16-bit display space, matching gamemd.exe's blitter
+      // while keeping linear premultiplied anti-aliased silhouette coverage `rgba.a` on edges.
+      const below: ShaderNode = layer.backdrop.rgb.max(0);
+      const belowDisplay: ShaderNode = sRGBTransferOETF(below);
+      const artDisplay: ShaderNode = sRGBTransferOETF(lit.div(max(rgba.a, 1e-4)).max(0));
+      const mixed: ShaderNode = sRGBTransferEOTF(mix(belowDisplay, artDisplay, aAnchor.w));
+      return mix(plainOut, vec4(mixed.mul(rgba.a), rgba.a), faithful);
     })();
     return material;
   }
@@ -1137,6 +1169,7 @@ class HdPageMesh {
     if (instances.length === 0 && this.mesh.instances === 0) return;
     instances.sort(compareCards);
     const count = Math.min(instances.length, CAPACITY);
+    let translucent = false;
     for (let i = 0; i < count; i++) {
       const s = instances[i]!;
       const hd = s.hd!;
@@ -1154,7 +1187,14 @@ class HdPageMesh {
         cardPainterBias(s) + (s.depthBias ?? 0),
         packHdScale(hd.scale, s.sceneLit === true),
       );
-      this.timing.setXYZW(i, hd.blend0, hd.t0, hd.stageSeconds, packHdSize(hd.size ?? 1, hd.asPainted === true));
+      this.timing.setXYZW(
+        i,
+        hd.blend0,
+        hd.t0,
+        packHdStageSeconds(hd.stageSeconds, hd.faithful === true),
+        packHdSize(hd.size ?? 1, hd.asPainted === true),
+      );
+      if (hd.faithful && s.alpha < 1) translucent = true;
     }
     this.anchor.flush();
     this.rect.flush();
@@ -1162,13 +1202,18 @@ class HdPageMesh {
     this.offsets.flush();
     this.style.flush();
     this.timing.flush();
+    translucent &&= this.layer.backdropMix && this.pass !== 'top';
+    this.translucent = translucent;
+    if (translucent) this.translucentMaterial ??= this.materialFor(true);
+    this.mesh.material = translucent ? this.translucentMaterial! : this.opaqueMaterial;
     this.mesh.instances = count;
     this.mesh.visible = count > 0;
   }
 
   dispose(): void {
     this.mesh.geometry.dispose();
-    this.material.dispose();
+    this.opaqueMaterial.dispose();
+    this.translucentMaterial?.dispose();
     this.mesh.dispose();
   }
 }

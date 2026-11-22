@@ -1,6 +1,6 @@
 import { loadBlockVariant, type CompressedSource } from '../compressedTexture';
 import type { PageUpload } from '../pageUpload';
-import { LinearFilter, LinearMipmapLinearFilter, SRGBColorSpace, Texture } from 'three/webgpu';
+import { LinearFilter, SRGBColorSpace, Texture } from 'three/webgpu';
 import type {
   EffectAnim,
   EffectBullet,
@@ -131,13 +131,39 @@ export class EffectArt {
       }));
   }
 
-  /** Redrawn frames of an anim, or null until the optional index loads (or when it has no replacement). */
-  hdAnim(type: string): EffectHdAnim | null {
+  /** Redrawn or faithful-upscaled frames of an anim, or null until the optional index loads (or without replacement). */
+  hdAnim(type: string, faithfulOnly = false): EffectHdAnim | null {
     if (!this.hdLibrary) {
       void this.loadHd();
       return null;
     }
-    return this.hdLibrary.anims[type] ?? this.hdLibrary.anims[type.toUpperCase()] ?? null;
+    const found = this.hdLibrary.anims[type] ?? this.hdLibrary.anims[type.toUpperCase()] ?? null;
+    return found && (!faithfulOnly || found.faithful) ? found : null;
+  }
+
+  /** Faithful HD frames of a ParticleType (or its backing anim sprite), or null when unavailable. */
+  hdParticle(type: string, faithfulOnly = false): EffectHdAnim | null {
+    if (!this.hdLibrary) {
+      void this.loadHd();
+      return null;
+    }
+    const direct = this.hdLibrary.particles?.[type] ?? null;
+    if (direct) return !faithfulOnly || direct.faithful ? direct : null;
+    const sprite = this.library?.particles[type]?.sprite;
+    if (typeof sprite === 'string' && sprite.startsWith('anim:')) {
+      return this.hdAnim(sprite.slice(5), faithfulOnly);
+    }
+    return null;
+  }
+
+  /** Faithful HD frames of a non-remapped SHP BulletType, or null when unavailable. */
+  hdBullet(type: string, faithfulOnly = false): EffectHdAnim | null {
+    if (!this.hdLibrary) {
+      void this.loadHd();
+      return null;
+    }
+    const found = this.hdLibrary.bullets?.[type] ?? this.hdLibrary.bullets?.[type.toUpperCase()] ?? null;
+    return found && (!faithfulOnly || found.faithful) ? found : null;
   }
 
   get ready(): boolean {
@@ -328,12 +354,17 @@ export class EffectArt {
     return [...pages].sort((a, b) => a - b);
   }
 
-  /** Pin and request every HD page used by matching anims after loadHd() settles, skipping empty frames. */
-  preloadHd(anims: RegExp): number[] {
+  /** Pin and request every HD page used by matching anims, particles and bullets after loadHd() settles. */
+  preloadHd(anims: RegExp, particles: readonly string[] = [], faithfulOnly = false): number[] {
     if (!this.hdLibrary) return [];
     const pages = new Set<number>();
-    for (const [id, anim] of Object.entries(this.hdLibrary.anims))
-      if (anims.test(id)) for (const frame of anim.frames) if (frame) pages.add(frame.page);
+    const collect = (anim: EffectHdAnim | null | undefined) => {
+      if (!anim || (faithfulOnly && !anim.faithful)) return;
+      for (const frame of anim.frames) if (frame) pages.add(frame.page);
+    };
+    for (const [id, anim] of Object.entries(this.hdLibrary.anims)) if (anims.test(id)) collect(anim);
+    for (const id of particles) collect(this.hdParticle(id, faithfulOnly));
+    if (this.hdLibrary.bullets) for (const bullet of Object.values(this.hdLibrary.bullets)) collect(bullet);
     for (const page of pages) {
       this.hdPinned.add(page);
       this.hdPageState(page);
@@ -417,8 +448,9 @@ async function loadHdPage(
   const texture = new Texture(bitmap as unknown as HTMLImageElement);
   texture.colorSpace = SRGBColorSpace;
   texture.magFilter = LinearFilter;
-  texture.minFilter = LinearMipmapLinearFilter;
-  texture.generateMipmaps = true;
+  // HdPageMesh samples level 0 explicitly; omitting unused mipmaps saves 25 % GPU memory per RGBA effect page.
+  texture.minFilter = LinearFilter;
+  texture.generateMipmaps = false;
   texture.flipY = false;
   texture.premultiplyAlpha = false;
   const release = () => {
