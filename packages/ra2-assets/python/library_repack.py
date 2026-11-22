@@ -134,9 +134,15 @@ def bundle_small(families, bundle_below, max_side, gutter=4):
     return large + merged
 
 
-def repack(source, output, max_side=1024, bundle_below=0, keep_single_family=True, sides=None):
+def repack(source, output, max_side=1024, bundle_below=0, keep_single_family=True, sides=None, compact_below=0.0):
     """`sides` (rules_sides) orders the families of a source page by side, then kind, then name before bundling, so a
-    bundle holds types a match tends to show together; without it the order is by name."""
+    bundle holds types a match tends to show together; without it the order is by name.
+
+    `compact_below` > 0 switches to compaction instead of regrouping: a source page whose frames (with their gutters)
+    fill less than this fraction of it is rewritten as ONE page holding all of its frames, packed tight; every other
+    page stays as it is. The page count, and so the sprite layers and draws per frame, do not change; only the empty
+    page area goes (the legacy whole-library pages lost most of their frames to later 4x/5x redraw pages and kept
+    their size). The old page is no longer referenced and so never loaded."""
     start = time.monotonic()
     library = json.loads((source / 'library.json').read_text())
     if not isinstance(library.get('spriteAtlasesHd'), list) or len(library['spriteAtlasesHd']) != len(library['spriteAtlases']):
@@ -165,10 +171,20 @@ def repack(source, output, max_side=1024, bundle_below=0, keep_single_family=Tru
     kept_pages = []
     aliases = 0
     for old_page, families in sorted(source_groups.items()):
+        page_side = max_side
+        if compact_below:
+            native_ref = library['spriteAtlases'][old_page]
+            unique = {record[3] for _, records in families for record in records}
+            fill = sum((r[2] + 8) * (r[3] + 8) for r in unique) / (native_ref['width'] * native_ref['height'])
+            if fill >= compact_below:
+                kept_pages.append(old_page)
+                continue
+            families = [(f'page:{old_page}', [record for _, records in families for record in records])]
+            page_side = -(-max(native_ref['width'], native_ref['height']) // MIP_ALIGN) * MIP_ALIGN
         # A page that already holds one type family is as residency-efficient as it can be: its frames and files stay
         # exactly as they are. Moving them would only shift their texels against the page's mip grid (an odd-density
         # page, minified on screen, then shows different edge texels than the source did).
-        if keep_single_family and len(families) == 1:
+        if not compact_below and keep_single_family and len(families) == 1:
             kept_pages.append(old_page)
             continue
         native_ref = library['spriteAtlases'][old_page]
@@ -202,13 +218,13 @@ def repack(source, output, max_side=1024, bundle_below=0, keep_single_family=Tru
                     raise ValueError(f'{file}: invalid page dimensions')
             kinds = {t: spec.get('kind', '') for t, spec in library['types'].items()}
             order = (lambda f: ((sides or {}).get(f, '~'), kinds.get(f, '~'), f[0])) if sides is not None else (lambda f: f)
-            for family, records in bundle_small(sorted(families, key=lambda fr: order(fr[0])), bundle_below, max_side):
+            for family, records in bundle_small(sorted(families, key=lambda fr: order(fr[0])), 0 if compact_below else bundle_below, page_side):
                 rects = list(dict.fromkeys(record[3] for record in records))
                 aliases += len(records) - len(rects)
                 # Four native pixels reproduce bilinear neighborhoods and the first mip levels.
                 # The transfer includes the old gutters rather than inventing edge colours.
                 gutter = 4
-                placements, sizes_out = aligned_pack(rects, gutter, max_side)
+                placements, sizes_out = aligned_pack(rects, gutter, page_side)
                 indices = []
                 for local_page, size_out in enumerate(sizes_out):
                     page = len(library['spriteAtlases']); indices.append(page)
@@ -262,7 +278,7 @@ def repack(source, output, max_side=1024, bundle_below=0, keep_single_family=Tru
     write_new(output/'library.json',(json.dumps(library,separators=(',',':'))+'\n').encode())
     write_new(output/'normals.json',(json.dumps(normals,separators=(',',':'))+'\n').encode())
     if windows: write_new(output/'windows.json',(json.dumps(windows,separators=(',',':'))+'\n').encode())
-    receipt={'seconds':time.monotonic()-start,'mip_align':MIP_ALIGN,'max_side':max_side,'bundle_below':bundle_below,'ordered_by_side':sides is not None,'source_library_sha256':hashlib.sha256((source/'library.json').read_bytes()).hexdigest(),'source':str(source),'pages':page_meta,'kept_single_family_pages':kept_pages,'aliases_shared':aliases,'exact_transfers':len(ledger),'transfers':ledger}
+    receipt={'seconds':time.monotonic()-start,'mip_align':MIP_ALIGN,'max_side':max_side,'bundle_below':bundle_below,'compact_below':compact_below,'ordered_by_side':sides is not None,'source_library_sha256':hashlib.sha256((source/'library.json').read_bytes()).hexdigest(),'source':str(source),'pages':page_meta,'kept_single_family_pages':kept_pages,'aliases_shared':aliases,'exact_transfers':len(ledger),'transfers':ledger}
     write_new(output/'memory-repack.json',(json.dumps(receipt,separators=(',',':'))+'\n').encode())
     return {k:v for k,v in receipt.items() if k not in ('transfers','pages','kept_single_family_pages')}
 
@@ -273,6 +289,7 @@ def main():
     p.add_argument('--theaters',nargs='+',default=['newurban']);p.add_argument('--max-side',type=int,default=1024)
     p.add_argument('--bundle-below',type=int,default=0,help='native pixel area below which a type family shares pages with other small families of its source page (0: one family per page)')
     p.add_argument('--rules',type=Path,help="the game's rules (rulesmd.ini, from the player's own files): bundle types of the same side together")
+    p.add_argument('--compact-below',type=float,default=0.0,help='compact instead of regroup: rewrite each page filled below this fraction as one tight page (0: off)')
     a=p.parse_args()
     source=a.source.absolute(); out=a.out.absolute()
     if out.exists() or out.is_symlink(): raise ValueError('output farm must be new')
@@ -291,7 +308,7 @@ def main():
                 else: (out/child.name/lib.name).symlink_to(lib.absolute())
         else: (out/child.name).symlink_to(child.absolute())
     sides=rules_sides(a.rules.read_text(encoding='latin-1')) if a.rules else None
-    result={theater:repack(source/'_library'/theater,out/'_library'/theater,a.max_side,a.bundle_below,sides=sides) for theater in a.theaters}
+    result={theater:repack(source/'_library'/theater,out/'_library'/theater,a.max_side,a.bundle_below,sides=sides,compact_below=a.compact_below) for theater in a.theaters}
     print(json.dumps(result,indent=2))
 
 if __name__ == '__main__': main()
