@@ -1,3 +1,4 @@
+import { trackMirrorCullable } from '../mirrorCull';
 import { setObjectGroundAnchor } from '../objectGroundAnchor';
 import type { VoxelArticulation, VoxelSurfaceTilt } from './voxelArticulation';
 import {
@@ -25,6 +26,7 @@ import {
   inheritContactAO,
   SHADOW_COPIES,
   SILHOUETTE_FOOTPRINT,
+  VoxelShadowBatch,
   VoxelShadowMesh,
   VoxelSoftContactMesh,
   VoxelWaterMesh,
@@ -691,6 +693,8 @@ export class VoxelUnit extends Group {
   constructor() {
     super();
     this.painterDepth.bias = VOXEL_CLEARANCE;
+    // Left out of water mirror renders whose water its reflection cannot reach (mirrorCull.ts).
+    trackMirrorCullable(this);
   }
 
   /** Real meshes share card state and painter bias; shadow twins retain ordinary ground depth. */
@@ -981,12 +985,22 @@ export function instantiateVoxel(
     turret.add(mesh);
   }
   // Surface twins after all parts: the scene graph updates children in order, so source world matrices are current.
+  const penumbra = new Map<Mesh, VoxelShadowMesh[]>();
   for (let copy = 0; copy < SHADOW_COPIES.length; copy++)
-    for (const mesh of meshes) root.add(new VoxelShadowMesh(mesh, nodes, copy));
+    for (const mesh of meshes) {
+      const twin = root.add(new VoxelShadowMesh(mesh, nodes, copy)).children.at(-1) as VoxelShadowMesh;
+      if (copy > 0) penumbra.set(mesh, [...(penumbra.get(mesh) ?? []), twin]);
+    }
   for (let copy = 0; copy < SHADOW_COPIES.length; copy++)
     for (const mesh of meshes) root.add(new VoxelWaterMesh(mesh, nodes, 'foam', copy));
   for (const mesh of meshes) root.add(new VoxelWaterMesh(mesh, nodes, 'reflection'));
   const hull = meshes.find((mesh) => mesh.parent === root);
   if (hull) root.add(new VoxelSoftContactMesh(hull, nodes));
+  // After every twin: a batch decides from its twins' state of the frame (see VoxelShadowBatch).
+  for (const twins of penumbra.values()) {
+    const batch = new VoxelShadowBatch(twins, nodes);
+    root.add(batch);
+    root.addEventListener('removed', () => batch.release());
+  }
   return { root, turret };
 }

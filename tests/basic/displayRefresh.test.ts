@@ -129,6 +129,54 @@ describe('startup display reference', () => {
   });
 });
 
+describe('a heavy scene first (stress2 600-unit clash)', () => {
+  it('never takes a steady loaded cadence as the display, and takes the display once the load drops', () => {
+    const page = fakePage(true);
+    const seen: DisplayRefreshSnapshot[] = [];
+    const refresh = startDisplayRefresh((sample) => seen.push(sample));
+    // 120 Hz panel, every callback three or four refreshes apart for ten seconds (39.8 / 34.8 Hz in stress2 r2/r3).
+    page.frames(400, (i) => (i % 9 === 4 ? 4000 / 120 : 3000 / 120) + (i % 2 ? 0.2 : -0.2));
+    page.frames(400, () => 4000 / 120);
+    expect(refresh.snapshot().refreshMs).toBeNull();
+    expect(seen).toHaveLength(0);
+    page.frames(140, () => 1000 / 120);
+    expect(refresh.snapshot().refreshHz).toBeCloseTo(120, 6);
+    refresh.dispose();
+  });
+
+  it('replaces a loaded 60 by the faster display and never goes back below it on the same display', () => {
+    const page = fakePage(true);
+    const refresh = startDisplayRefresh();
+    page.frames(70, () => 2000 / 120);
+    expect(refresh.snapshot().refreshHz).toBeCloseTo(60, 6);
+    page.frames(140, () => 1000 / 120);
+    expect(refresh.snapshot().refreshHz).toBeCloseTo(120, 6);
+    // Focus lost and back: a measurement during a fight at two refreshes per callback is not taken.
+    page.focus(false);
+    page.focus(true);
+    page.frames(400, () => 2000 / 120);
+    expect(refresh.snapshot().refreshHz).toBeCloseTo(120, 6);
+    refresh.dispose();
+  });
+});
+
+describe('the fastest clean cadence over time', () => {
+  it('replaces a reference read low under load by a faster clean window, never by a slower one', () => {
+    const page = fakePage(true);
+    const refresh = startDisplayRefresh();
+    page.frames(70, () => 1000 / 115.61);
+    expect(refresh.snapshot().refreshHz).toBeCloseTo(115.61, 2);
+    page.frames(140, () => 1000 / 120.2);
+    expect(refresh.snapshot().refreshHz).toBeCloseTo(120, 6);
+    page.frames(140, () => 1000 / 117);
+    expect(refresh.snapshot().refreshHz).toBeCloseTo(120, 6);
+    // A faster but unusual cadence (jitter read as 125 Hz) does not replace a standard rate.
+    page.frames(140, () => 1000 / 125);
+    expect(refresh.snapshot().refreshHz).toBeCloseTo(120, 6);
+    refresh.dispose();
+  });
+});
+
 describe('standard display rates', () => {
   it('snaps a measured period to a standard rate within 1 % and keeps an unusual one', () => {
     expect(1000 / snapRefreshMs(1000 / 165.29)).toBeCloseTo(165, 6);

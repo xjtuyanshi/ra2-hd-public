@@ -631,7 +631,12 @@ the shown view draws it:
   the first focus measures again). The reference is measured again when the window is resized, goes full screen,
   changes screen or device pixel ratio, and when callbacks come clearly faster than it allows; missed refreshes never
   lower it. (The owner's session of 2026-11-22 kept 120.48 Hz measured before full screen on the 165 Hz display and
-  drew 55 a second for 40 minutes.) Below 55 Hz it gives one nonblocking Chinese notice with
+  drew 55 a second for 40 minutes.) A period slower than 47.9 Hz is never taken as the reference (a heavy scene's
+  steady cadence: stress2 read a 600-unit clash as 34.8 and 39.8 Hz on the 120 Hz panel and capped HD there), and on
+  one display the reference is only replaced by a faster one, except after a display change or arriving focus;
+  browsers expose no refresh rate to ask instead. A later clean window faster than the reference replaces it (the fastest clean
+  cadence over time: references read low under load, 115.6 and 117.7 Hz on the 120 Hz panel, had let the pacer draw 116 frames
+  a second instead of 60). Below 55 Hz it gives one nonblocking Chinese notice with
   the measured rate and the macOS display-settings path. This is a browser cadence estimate, not a physical
   scan-out measurement; later workload stalls do not lower the reference. At 47.95 Hz the first pacing level draws
   every refresh and reports 47.95 frames/s. The quality governor uses that same reference, so an on-time refresh
@@ -698,6 +703,15 @@ In native play the fastest level draws at least 60 frames a second where the dis
 `fastestAtLeast`): every second refresh of a 144 or 165 Hz display (72 / 82.5) instead of every third (48 / 55); 60,
 120 and 240 Hz displays draw 60 either way and a slower display every refresh. The emulator backend keeps the "at most
 60" rule, because its frames cost the game speed. The lower levels are unchanged.
+
+**Main-thread cost of a big on-screen battle** (perf8, staged 600-unit clash). Three's per-draw work is most of the
+frame, so draws are kept down without changing pixels: the four penumbra twins of a part's ground shadow draw as one
+4-instance draw (`VoxelShadowBatch` in `packages/hd-renderer/src/ra2/voxelShadow.ts`: each instance carries its twin's
+world matrix and depth plane, twin order kept); the water mirror is not rendered while no water is in view and leaves out
+units whose mirrored box (plus a 0.3 NDC ripple margin) reaches no water cell on screen (`mirrorCull.ts`); the frame copy
+of translucent effects keeps one texture per drawing size (`viewportBackdrop.ts`, three's shared copy was reallocated on
+every copy at the mirror's size). `globalThis.__hdShadowBatch = false` and `globalThis.__hdMirrorCull = false` switch the
+first two off for same-frame comparisons.
 
 `?hd-scale=<0.5..1>` draws the HD scene at that share of the device pixels per axis and lets the compositor scale the
 canvas up; the default 1 is one buffer pixel per device pixel. It is an opt-in quality trade for GPUs that cannot fill

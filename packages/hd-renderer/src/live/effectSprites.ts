@@ -36,8 +36,8 @@ import {
   vec2,
   vec3,
   vec4,
-  viewportSharedTexture,
 } from 'three/tsl';
+import { viewportBackdrop } from '../viewportBackdrop';
 import type { EffectHdFrame } from '../../../ra2-assets/src/effects';
 import type { SpriteFrame } from '../../../ra2-assets/src/manifest';
 import { DirtyAttribute } from '../dirtyAttribute';
@@ -404,7 +404,7 @@ export class EffectSpriteLayer {
    * drawn after it blends linearly with those, a small difference. Meshes with only opaque cards use a material without
    * it, and empty meshes are hidden, so a frame without translucent cards copies nothing.
    */
-  readonly backdrop: ShaderNode = viewportSharedTexture(screenUV);
+  readonly backdrop: ShaderNode = viewportBackdrop(screenUV);
   /**
    * Whether translucent cards mix with the scene in display space (see `backdrop`). Off, they blend in linear light
    * like every other card and no copy of the frame is made: half-transparent art over mid-tones comes out a little

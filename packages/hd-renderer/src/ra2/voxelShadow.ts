@@ -5,6 +5,9 @@ import {
   BufferGeometry,
   BufferAttribute,
   Color,
+  InstancedBufferAttribute,
+  InstancedBufferGeometry,
+  Sphere,
   DoubleSide,
   LessDepth,
   Matrix4,
@@ -21,7 +24,10 @@ import {
 } from 'three/webgpu';
 import {
   abs,
+  attribute,
   clamp,
+  mat4,
+  varying,
   dot,
   exp,
   uv,
@@ -707,10 +713,29 @@ function voxelSurfaceMaterial(nodes: AtmosphereNodes, layer: SurfaceLayer): Mesh
   return material;
 }
 
+/** The shadow material of VoxelShadowBatch (one per renderer context, like the twins' own). */
+function voxelShadowBatchMaterial(nodes: AtmosphereNodes): MeshBasicNodeMaterial {
+  let materials = sharedMaterials.get(nodes);
+  if (!materials) sharedMaterials.set(nodes, (materials = new Map()));
+  const key = 'shadow-batch' as SurfaceLayer;
+  const shared = materials.get(key);
+  if (shared) return shared;
+  const material = createSurfaceMaterial(nodes, 'shadow', undefined, true);
+  materials.set(key, material);
+  return material;
+}
+
+/** The twin whose state a surface material reads for `object`: the twin itself, or a batch's first twin. */
+function surfaceMeshOf(object: unknown): VoxelSurfaceMesh | undefined {
+  if (object instanceof VoxelSurfaceMesh) return object;
+  return object instanceof VoxelShadowBatch ? object.representative : undefined;
+}
+
 function createSurfaceMaterial(
   nodes: AtmosphereNodes,
   layer: SurfaceLayer,
   sourceMaterial?: Material,
+  batched = false,
 ): MeshBasicNodeMaterial {
   const material = new MeshBasicNodeMaterial({
     color: layer === 'foam' ? 0xddeef5 : layer === 'reflection' ? new Color(0.16, 0.19, 0.22) : 0x000000,
@@ -721,7 +746,7 @@ function createSurfaceMaterial(
   const look = spriteLookFor(nodes);
   const mode = voxelShadowFor(nodes);
   const opacity = uniform(SHADOW_OPACITY).onObjectUpdate(({ object }) => {
-    const surface = object instanceof VoxelSurfaceMesh ? object : undefined;
+    const surface = surfaceMeshOf(object);
     if (layer === 'reflection') return sourceMaterial ? WATER_REFLECTION_OPACITY : WATER_FLAT_REFLECTION_OPACITY;
     if (layer === 'foam') return shadowCopyOpacity(WATER_FOAM_OPACITY * (1 + 0.03 * (surface?.foamPulse ?? 0)));
     if (surface?.onWater) return shadowCopyOpacity(WATER_CONTACT_OPACITY * nodes.weatherSunShare.value);
@@ -932,6 +957,29 @@ function createSurfaceMaterial(
   }
   material.depthWrite = true;
   material.depthFunc = LessDepth;
+  if (batched) {
+    // VoxelShadowBatch: each instance is one penumbra twin, drawn with that twin's world matrix and depth plane
+    // (instance attributes written per draw from the twins themselves); the mesh's own matrix is the identity.
+    material.name = `voxel-${layer}-batch`;
+    material.positionNode = mat4(
+      attribute('shadowMatrix0', 'vec4'),
+      attribute('shadowMatrix1', 'vec4'),
+      attribute('shadowMatrix2', 'vec4'),
+      attribute('shadowMatrix3', 'vec4'),
+    )
+      .mul(vec4(positionGeometry, 1))
+      .xyz;
+    // Constant over an instance: flat, so every fragment reads exactly the twin's own plane.
+    const own: ShaderNode = varying(attribute('shadowPlane', 'vec4'), 'shadowPlaneFlat').setInterpolation(
+      'flat',
+      'either',
+    );
+    material.depthNode = floor(
+      own.x.add(own.y.mul(screenCoordinate.x)).add(own.z.mul(screenCoordinate.y)).sub(own.w).mul(SHADOW_DEPTH_STEPS),
+    ).div(SHADOW_DEPTH_STEPS);
+    nodes.own(material);
+    return material;
+  }
   const plane = uniform(new Vector4());
   plane.onObjectUpdate(({ object, camera, renderer }) => {
     if (!renderer || !camera) return;
@@ -1207,6 +1255,16 @@ class VoxelSurfaceMesh extends Mesh {
       this.show(land);
       super.updateMatrixWorld(force);
       return false;
+    }
+    // Foam and reflection twins draw only on water. Off water they end hidden below, after a ground query each: two of
+    // a part's three non-shadow twins on every land unit, the largest share of this function's work and allocations
+    // in a 600-unit battle (perf8 profile). Same outcome, decided first.
+    if (this.layer !== 'shadow') {
+      const m = parent.matrixWorld.elements;
+      if (shadowOrigins.has(parent) || !this.mode.naval || ground.waterHeight?.(m[12]!, m[14]!) === undefined) {
+        this.show(false);
+        return false;
+      }
     }
     // An override casts from a physical origin instead of a render-offset root, always with ground shear. Otherwise
     // vehicles use their own origin; aircraft and jumpjets drop onto the terrain/water and shrink with their height.
@@ -1509,6 +1567,145 @@ function placePartsOf(twin: VoxelSurfaceMesh, parent: Object3D, groundY: number)
 
 /** Land/air shadow twin, switching to straight-down contact darkening at a grounded water origin. */
 export class VoxelShadowMesh extends VoxelSurfaceMesh {}
+
+const batchPlane = new Vector4();
+const batchSize = new Vector2();
+
+/**
+ * One draw for the four penumbra twins (copies 1-4) of a part's ground shadow, when all four draw this frame with
+ * the same geometry and material: 4 instances, each with its twin's own world matrix and depth plane, in twin order
+ * (WebGPU blends and depth-tests the instances of a draw in order, so the LessDepth "once per layer" rule holds as
+ * between the separate draws). The twins keep placing themselves (VoxelSurfaceMesh.updateMatrixWorld) and only leave
+ * the camera's layers while the batch draws for them. The batch sorts where its first twin sorted (same bounding
+ * sphere centre in world space); its last three twins sorted after every unit's first twin before.
+ *
+ * In a 600-unit battle 1,435 of the 2,179 drawable meshes were shadow twins (perf8 census, 2026-11-22), and three's
+ * per-draw cost dominated the page's main thread.
+ */
+export class VoxelShadowBatch extends Mesh {
+  /** The twin whose state (opacity, cast, contact) the batch material reads: copy 1. */
+  readonly representative: VoxelSurfaceMesh;
+  /** The part the twins are of: per-object readers of a twin's part (vpl.ts, the look class) see the batch as one. */
+  get source(): Mesh {
+    return this.representative.source;
+  }
+  private readonly wrappers = new Map<BufferGeometry, InstancedBufferGeometry>();
+  private batching = false;
+  private readonly centre = new Vector3();
+
+  constructor(
+    readonly twins: readonly VoxelSurfaceMesh[],
+    private readonly nodes = DEFAULT_ATMOSPHERE_NODES,
+  ) {
+    super(new InstancedBufferGeometry(), voxelShadowBatchMaterial(nodes));
+    this.representative = twins[0]!;
+    // Always drawable (a warm frame shows hidden meshes to build their shaders): zero matrices draw nothing.
+    this.geometry = this.wrapper(this.representative.geometry);
+    this.name = 'voxel-shadow-batch';
+    this.visible = false;
+    // The matrix stays the identity; updateMatrixWorld (still called by the parent) only decides the batch.
+    this.matrixAutoUpdate = false;
+    this.castShadow = false;
+    this.receiveShadow = false;
+    // Instance matrices are world matrices: three's bounding test would see the identity's sphere.
+    this.frustumCulled = false;
+    this.layers.set(MIRROR_SKIP_LAYER);
+    this.renderOrder = this.representative.renderOrder;
+  }
+
+  private wrapper(source: BufferGeometry): InstancedBufferGeometry {
+    let geometry = this.wrappers.get(source);
+    if (!geometry) {
+      geometry = new InstancedBufferGeometry();
+      // Own copies of the shared silhouette's buffers: disposing a wrapper must not free buffers other twins draw.
+      if (source.index) geometry.setIndex(source.index.clone());
+      const position = source.getAttribute('position') as BufferAttribute | undefined;
+      if (position) geometry.setAttribute('position', position.clone());
+      geometry.setDrawRange(source.drawRange.start, source.drawRange.count);
+      for (let column = 0; column < 4; column++)
+        geometry.setAttribute(`shadowMatrix${column}`, new InstancedBufferAttribute(new Float32Array(16), 4));
+      geometry.setAttribute('shadowPlane', new InstancedBufferAttribute(new Float32Array(16), 4));
+      geometry.instanceCount = this.twins.length;
+      if (!source.boundingSphere) source.computeBoundingSphere();
+      geometry.boundingSphere = new Sphere();
+      this.wrappers.set(source, geometry);
+    }
+    return geometry;
+  }
+
+  /** Frees the wrappers' buffers (the unit left the scene); they are made again on demand. */
+  release(): void {
+    for (const geometry of this.wrappers.values()) geometry.dispose();
+    this.wrappers.clear();
+    this.geometry = this.wrapper(this.representative.geometry);
+  }
+
+  /** Runs after the twins' own updates (the batch is added after them): decides whether it draws for them. */
+  override updateMatrixWorld(): void {
+    const first = this.twins[0]!;
+    // Review switch (`globalThis.__hdShadowBatch = false`): every twin draws itself, for same-frame comparisons.
+    let batch = this.parent !== null && (globalThis as { __hdShadowBatch?: boolean }).__hdShadowBatch !== false;
+    for (const twin of this.twins)
+      if (!twin.visible || twin.geometry !== first.geometry || twin.material !== first.material) batch = false;
+    // Only the plain shadow twins: water and contact-AO materials keep their own draws.
+    if (batch && first.material !== voxelSurfaceMaterial(this.nodes, 'shadow')) batch = false;
+    if (batch !== this.batching) {
+      this.batching = batch;
+      for (const twin of this.twins) twin.layers.mask = batch ? 0 : 1 << MIRROR_SKIP_LAYER;
+    }
+    this.visible = batch;
+    if (!batch) return;
+    const geometry = this.wrapper(first.geometry);
+    if (this.geometry !== geometry) this.geometry = geometry;
+    for (let column = 0; column < 4; column++) {
+      const attribute = geometry.getAttribute(`shadowMatrix${column}`) as InstancedBufferAttribute;
+      const array = attribute.array as Float32Array;
+      for (let instance = 0; instance < this.twins.length; instance++) {
+        const e = this.twins[instance]!.matrixWorld.elements;
+        for (let row = 0; row < 4; row++) array[instance * 4 + row] = e[column * 4 + row]!;
+      }
+      attribute.needsUpdate = true;
+    }
+    // Sorted where the first twin sorted: three takes the geometry's bounding sphere centre through the matrix.
+    const source = first.geometry;
+    if (!source.boundingSphere) source.computeBoundingSphere();
+    this.centre.copy(source.boundingSphere!.center).applyMatrix4(first.matrixWorld);
+    geometry.boundingSphere!.center.copy(this.centre);
+    geometry.boundingSphere!.radius = source.boundingSphere!.radius;
+  }
+
+  /** Each twin's depth plane for this render's camera and target, as the twin's own draw computes it. */
+  override onBeforeRender = (renderer: unknown, _scene: unknown, camera: unknown): void => {
+    const r = renderer as {
+      getRenderTarget(): { width: number; height: number } | null;
+      getDrawingBufferSize(out: Vector2): Vector2;
+    };
+    const target = r.getRenderTarget();
+    if (target) batchSize.set(target.width, target.height);
+    else r.getDrawingBufferSize(batchSize);
+    const attribute = (this.geometry as InstancedBufferGeometry).getAttribute('shadowPlane') as
+      | InstancedBufferAttribute
+      | undefined;
+    if (!attribute) return;
+    const array = attribute.array as Float32Array;
+    for (let instance = 0; instance < this.twins.length; instance++) {
+      const twin = this.twins[instance]!;
+      shadowPlaneDepth(
+        camera as OrthographicCamera,
+        batchSize.x,
+        batchSize.y,
+        twin.planeNormal,
+        twin.planeConstant,
+        batchPlane,
+      );
+      array[instance * 4] = batchPlane.x;
+      array[instance * 4 + 1] = batchPlane.y;
+      array[instance * 4 + 2] = batchPlane.z;
+      array[instance * 4 + 3] = batchPlane.w;
+    }
+    attribute.needsUpdate = true;
+  };
+}
 
 /** Water-only twins; hidden on land, in flight, for physical-origin overrides and in old naval review mode. */
 export class VoxelWaterMesh extends VoxelSurfaceMesh {

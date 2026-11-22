@@ -12,6 +12,14 @@ const BUSY_SHARE = 0.3;
 const AGREE = 0.02;
 /** A window whose period is this much shorter than the reference shows a faster display: measure again. */
 const FASTER = 0.9;
+/**
+ * Slowest period a reference may have (47.9 Hz, below ProMotion's 47.95). A page busy with a heavy scene gets its
+ * callbacks a steady two to four refreshes apart: stress2 (2026-11-22) saw a 600-unit clash read as 34.8 and 39.8 Hz on
+ * the 120 Hz panel and the pacer kept that rate for the session. Nothing slower is ever taken as the display; the pacer
+ * then paces from its own rolling estimate, which follows the callbacks as soon as the load drops. Browsers expose no
+ * refresh rate to ask instead (the Screen API has none), so the period is always learnt from callbacks.
+ */
+const SLOWEST_MS = 1000 / 47.9;
 
 export interface DisplayRefreshSnapshot {
   /** rAF cadence of the display the page is on, not a physical display-mode or scan-out measurement. */
@@ -42,7 +50,9 @@ export interface DisplayRefreshSnapshot {
  * A visible page is measured whether or not it has focus. A window qualifies when three quarters of its 64 intervals
  * are one period apart, or (a running match drops callbacks after drawn frames) when two windows in a row show the
  * same period at a lower share. The period is a median around the median interval or its half or third (`estimateRefreshMs`), never the
- * shortest interval, and is snapped to a standard display rate within 1 % (`snapRefreshMs`).
+ * shortest interval, and is snapped to a standard display rate within 1 % (`snapRefreshMs`). A period slower than
+ * 47.9 Hz is never taken (a heavy scene's steady cadence), and on one display a reference is only ever replaced by a
+ * faster one, so a loaded start can delay the reference but never cap the pacer below the display.
  */
 export function startDisplayRefresh(measured?: (sample: DisplayRefreshSnapshot) => void) {
   const intervals: number[] = [];
@@ -52,6 +62,13 @@ export function startDisplayRefresh(measured?: (sample: DisplayRefreshSnapshot) 
   let measurements = 0;
   /** A new measurement is wanted although a reference exists. */
   let stale = false;
+  /**
+   * Fastest reference taken on this display. Later measurements never replace it by a slower one (a loaded stretch at
+   * two refreshes per callback reads 60 on a 120 Hz panel); only a display change or arriving focus may.
+   */
+  let fastestMs: number | null = null;
+  /** The next accepted measurement may be slower than `fastestMs` (the display or focus changed). */
+  let mayBeSlower = true;
   /** The period of the last busy window, for the agreeing pair. */
   let lastBusy: number | null = null;
   let callbacks = 0;
@@ -95,15 +112,28 @@ export function startDisplayRefresh(measured?: (sample: DisplayRefreshSnapshot) 
     const gainedFocus = !focused && document.hasFocus();
     focused = document.hasFocus();
     // A reference taken without focus is measured again once focus arrives.
-    if (gainedFocus && measuredFocused === false) stale = true;
+    if (gainedFocus && measuredFocused === false) {
+      stale = true;
+      mayBeSlower = true;
+    }
     restart();
   };
   const displayChanged = () => {
     if (refreshMs !== null) stale = true;
+    fastestMs = null;
+    mayBeSlower = true;
     restart();
   };
   const accept = (period: number) => {
     const snapped = snapRefreshMs(period);
+    // A loaded stretch, not a display: keep measuring.
+    if (snapped > SLOWEST_MS) return;
+    if (!mayBeSlower && fastestMs !== null && snapped > fastestMs * 1.005) {
+      stale = false;
+      return;
+    }
+    fastestMs = fastestMs === null || mayBeSlower ? snapped : Math.min(fastestMs, snapped);
+    mayBeSlower = false;
     const changed = refreshMs === null || Math.abs(snapped - refreshMs) > refreshMs * 0.005;
     refreshMs = snapped;
     measuredAtMs = performance.now();
@@ -119,6 +149,11 @@ export function startDisplayRefresh(measured?: (sample: DisplayRefreshSnapshot) 
     const previousBusy = lastBusy;
     lastBusy = clean === null ? busy : null;
     if (refreshMs !== null && !stale) {
+      // The fastest clean cadence over time: a reference read low under load (115.6 and 117.7 Hz on the 120 Hz panel in
+      // perf8's battle runs, which took the pacer from 60 to 116 frames a second) is replaced by a faster clean window.
+      // Only a standard rate (the clean period snaps to one): run perf8 p8f took a jittery 8.0 ms window for 125 Hz.
+      if (clean !== null && snapRefreshMs(clean) !== clean && snapRefreshMs(clean) < refreshMs * 0.995)
+        return accept(clean);
       // Kept unless the callbacks come clearly faster than the reference allows: a faster display.
       if (busy !== null && busy < refreshMs * FASTER) stale = true;
       else return;

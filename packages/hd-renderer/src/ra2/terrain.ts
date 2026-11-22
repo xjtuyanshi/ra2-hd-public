@@ -1,3 +1,4 @@
+import { MirrorWaterCells, mirrorInView, withMirrorCull } from '../mirrorCull';
 import { uvPositionTexture } from '../uvPositions';
 import { LUSH2_SHORE, LUSH2_MEAN } from './lush2Tone';
 import { surfaceCloudFactor } from '../objectCloudTone';
@@ -33,6 +34,7 @@ import {
   type NodeBuilder,
   RGBAFormat,
 } from 'three/webgpu';
+import type { NodeFrame } from 'three/webgpu';
 import {
   BRDF_GGX,
   BRDF_Lambert,
@@ -180,15 +182,13 @@ export function buildRa2Terrain(cache: Ra2Cache): Ra2TerrainBuild {
     const h = baseLevel(x, y);
     const t = tileAt(x, y);
     if (!t || t.rampType === 0) return h;
+    // The four cells sharing the corner, unrolled: this runs for every ground-height query of a frame (shadow twins,
+    // native depth), and the list of pairs it built was a fifth of the main thread's allocations in a 600-unit battle.
     let highest = h;
-    for (const [nx, ny] of [
-      [cx - 1, cy - 1],
-      [cx, cy - 1],
-      [cx - 1, cy],
-      [cx, cy],
-    ] as const) {
-      if (cellExists(nx, ny)) highest = Math.max(highest, Math.min(h + 1, baseLevel(nx, ny)));
-    }
+    if (cellExists(cx - 1, cy - 1)) highest = Math.max(highest, Math.min(h + 1, baseLevel(cx - 1, cy - 1)));
+    if (cellExists(cx, cy - 1)) highest = Math.max(highest, Math.min(h + 1, baseLevel(cx, cy - 1)));
+    if (cellExists(cx - 1, cy)) highest = Math.max(highest, Math.min(h + 1, baseLevel(cx - 1, cy)));
+    if (cellExists(cx, cy)) highest = Math.max(highest, Math.min(h + 1, baseLevel(cx, cy)));
     return highest;
   };
   const surfaceLevel = (x: number, y: number, corner: number) => corner - (isWater(x, y) ? SEABED_DEPTH : 0);
@@ -480,7 +480,7 @@ export function buildRa2Terrain(cache: Ra2Cache): Ra2TerrainBuild {
       waterPreset.style = style;
       try {
         return withWaterTuning(tuning, () =>
-          createMaterials(cache, wetness, water, waterLevels, { mirrors, tuning, toneMap }),
+          createMaterials(cache, wetness, water, waterLevels, { mirrors, tuning, toneMap, waterCells }),
         );
       } finally {
         waterPreset.style = previous;
@@ -1163,7 +1163,14 @@ function createMaterials(
     mirrors = true,
     tuning = createWaterTuning(waterPreset.style),
     toneMap = null,
-  }: { mirrors?: boolean; tuning?: WaterTuning; toneMap?: CloudToneMap | null } = {},
+    waterCells,
+  }: {
+    mirrors?: boolean;
+    tuning?: WaterTuning;
+    toneMap?: CloudToneMap | null;
+    /** The map's water cells: the mirror leaves out units whose reflections cannot reach any (mirrorCull.ts). */
+    waterCells?: readonly WaterCell[];
+  } = {},
 ): {
   ground: MeshStandardNodeMaterial;
   wall: MeshStandardNodeMaterial;
@@ -1335,6 +1342,21 @@ function createMaterials(
       const mirror = reflector({ resolutionScale: 0.5, depth: true });
       // Like the mirror atlas, leave out flat shadows and decals on the water itself (see MIRROR_SKIP_LAYER).
       skipMirrorLayer((mirror as unknown as { reflector: Parameters<typeof skipMirrorLayer>[0] }).reflector);
+      // Rendered only while some water is in view, without the units whose reflections miss it (mirrorCull.ts).
+      const waterBox = new Box3();
+      for (const level of waterLevels) waterBox.union(waterLevelBounds(level));
+      // Every water cell widened by a cell, as waterLevelBounds widens a level's box.
+      const rects = new Float32Array((waterCells?.length ?? 0) * 5);
+      (waterCells ?? []).forEach(({ x, y, level }, i) => rects.set([x - 1, y - 1, x + 2, y + 2, level * LEVEL_HEIGHT], i * 5));
+      const mirrorWaterCells = waterCells ? new MirrorWaterCells(rects) : undefined;
+      const reflectorNode = (mirror as unknown as { reflector: { updateBefore(frame: NodeFrame): unknown } }).reflector;
+      const renderMirror = reflectorNode.updateBefore.bind(reflectorNode);
+      reflectorNode.updateBefore = (frame: NodeFrame) => {
+        const camera = frame.camera;
+        if (!camera) return renderMirror(frame);
+        if (!mirrorInView(camera, waterBox)) return false;
+        return withMirrorCull(camera, waterY, waterBox, () => renderMirror(frame), mirrorWaterCells);
+      };
       mirror.target.rotateX(-Math.PI / 2);
       mirror.target.position.y = waterY;
       if (waterPreset.style === 'clear') {

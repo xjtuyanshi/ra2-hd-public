@@ -39,9 +39,9 @@ import {
   vec2,
   vec3,
   vec4,
-  viewportSharedTexture,
   uniform,
 } from 'three/tsl';
+import { viewportBackdrop } from './viewportBackdrop';
 import { DirtyAttribute } from './dirtyAttribute';
 import { orbOccluderDistances, type OrbOccluder, type OverlayPoint, type OverlayRgb } from './emissiveOverlay';
 import { InstancedQuad } from './instancedQuad';
@@ -381,7 +381,7 @@ export class EnergyOrbLayer {
         0.001,
         0.999,
       );
-      const bgScene: ShaderNode = viewportSharedTexture(refractUv).rgb.max(0).toVar();
+      const bgScene: ShaderNode = viewportBackdrop(refractUv).rgb.max(0).toVar();
       // Normalize background to exposed linear scale so cobalt glass absorption behaves identically day and night.
       const bgExposed = bgScene.div(max(this.hdrScale, 1e-3));
       const bgCompressed = bgExposed.div(float(1).add(bgExposed.mul(4.0)));
