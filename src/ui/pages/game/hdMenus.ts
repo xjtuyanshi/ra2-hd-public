@@ -1182,7 +1182,9 @@ export async function startHdMenus(
         pointer(event);
         const position =
           (document.pointerLockElement === host.screen ? host.pointerPosition?.() : null) ?? localPointer;
-        const control = snapshot?.controls.find((control) => control.hwnd === pressedControl);
+        // A poll may have just withdrawn the snapshot; the press landed on the dialog last drawn.
+        const target = snapshot ?? hold.lastShown;
+        const control = target?.controls.find((control) => control.hwnd === pressedControl);
         activates =
           event.button === 0 &&
           !!position &&
@@ -1193,8 +1195,8 @@ export async function startHdMenus(
           position.x < control.rect.x + control.rect.width &&
           position.y < control.rect.y + control.rect.height;
         down = false;
-        if (activates && control && snapshot && control.className === 'Button') {
-          activated = { hwnd: control.hwnd, dialog: snapshot.dialogHwnd, at: performance.now() };
+        if (activates && control && target && control.className === 'Button') {
+          activated = { hwnd: control.hwnd, dialog: target.dialogHwnd, at: performance.now() };
           // Release the plate if no new dialog came; the render reads the expiry.
           setTimeout(schedule, ACTIVATED_PRESS_MS + 5);
         }
