@@ -966,7 +966,9 @@ function createSurfaceMaterial(
       attribute('shadowMatrix1', 'vec4'),
       attribute('shadowMatrix2', 'vec4'),
       attribute('shadowMatrix3', 'vec4'),
-    ).mul(vec4(positionGeometry, 1)).xyz;
+    )
+      .mul(vec4(positionGeometry, 1))
+      .xyz;
     // Constant over an instance: flat, so every fragment reads exactly the twin's own plane.
     const own: ShaderNode = varying(attribute('shadowPlane', 'vec4'), 'shadowPlaneFlat').setInterpolation(
       'flat',
@@ -1682,7 +1684,8 @@ export class VoxelShadowBatch extends Mesh {
     if (target) batchSize.set(target.width, target.height);
     else r.getDrawingBufferSize(batchSize);
     const attribute = (this.geometry as InstancedBufferGeometry).getAttribute('shadowPlane') as
-      InstancedBufferAttribute | undefined;
+      | InstancedBufferAttribute
+      | undefined;
     if (!attribute) return;
     const array = attribute.array as Float32Array;
     for (let instance = 0; instance < this.twins.length; instance++) {
