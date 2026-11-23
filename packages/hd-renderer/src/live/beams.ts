@@ -1,6 +1,8 @@
 import {
   AdditiveBlending,
-  NormalBlending,
+  CustomBlending,
+  OneFactor,
+  OneMinusSrcAlphaFactor,
   Color as ThreeColor,
   DoubleSide,
   MeshBasicNodeMaterial,
@@ -255,10 +257,11 @@ export const NATIVE_LINE_QUAD = 1.6 / PIXELS_PER_CELL_EDGE;
 export const NATIVE_LINE_CAPACITY = 2048;
 
 /**
- * Opaque one-engine-pixel lines in a solid colour, as the engine's RadBeam draws them (polish5): the ORIGINAL's
- * Desolator/Chrono beam is a 1-px line whose pixels are REPLACED by RadColor scaled by the segment's height
- * (live XMP27T8 pair: beam pixels (7,201,7) over grass), not an additive glow. The HD ribbon (12-px halo, white-hot core)
- * drew a pale glowing band instead. Display colour is pre-divided by the exposure (displayScale) like the other lights.
+ * Opaque one-engine-pixel lines in a solid display colour, as the engine's RadBeam / mind-control link draw them: the
+ * ORIGINAL's Desolator/Chrono beam is a 1-px line whose pixels are REPLACED by RadColor scaled by the segment's height
+ * (live XMP27T8 pair: beam pixels (7,201,7) over grass), not an additive glow. Since round 2 the mesh belongs to the
+ * renderer's display pass (HdRenderer.displayAddScene): colour is the final sRGB value, premultiplied over the finished
+ * picture (no exposure, tone or grade), so the line shows the engine's colour on any ground and lighting.
  */
 export class LiveNativeLines {
   readonly mesh: InstancedQuad;
@@ -269,11 +272,17 @@ export class LiveNativeLines {
   private readonly flow = new DirtyAttribute(new Float32Array(NATIVE_LINE_CAPACITY), 1);
   count = 0;
 
-  constructor(cameraRight: ShaderNode, cameraUp: ShaderNode, displayScale: ShaderNode, now: ShaderNode) {
+  constructor(cameraRight: ShaderNode, cameraUp: ShaderNode, now: ShaderNode) {
     const material = new MeshBasicNodeMaterial();
     material.transparent = true;
     material.depthWrite = false;
-    material.blending = NormalBlending;
+    // Premultiplied "over" in the display pass: colour One / OneMinusSrcAlpha, coverage likewise (HdRenderer composite).
+    material.blending = CustomBlending;
+    material.blendSrc = OneFactor;
+    material.blendDst = OneMinusSrcAlphaFactor;
+    material.blendSrcAlpha = OneFactor;
+    material.blendDstAlpha = OneMinusSrcAlphaFactor;
+    material.depthTest = false;
     material.side = DoubleSide;
     const a: ShaderNode = instancedBufferAttribute(this.from, 'vec3');
     const b: ShaderNode = instancedBufferAttribute(this.to, 'vec3');
@@ -292,7 +301,7 @@ export class LiveNativeLines {
     material.colorNode = Fn(() => {
       // positionGeometry.y in -0.5..0.5 spans 1.6 px: the box is |y| <= 0.5 px = 0.3125, edges softened by 0.1 px.
       const y: ShaderNode = varying(positionGeometry.y).abs();
-      const box: ShaderNode = smoothstep(0.3125 + 0.0625, 0.3125 - 0.0625, y);
+      const box: ShaderNode = smoothstep(0.3125 + 0.03, 0.3125 - 0.03, y);
       // Native links sweep a house-colour -> white highlight along their 32 segments every 1.024 s (as LiveBeams).
       const phase: ShaderNode = fract(flow.add(varying(positionGeometry.x.add(0.5)).div(64)).sub(now.div(1.024)));
       const highlight: ShaderNode = phase
@@ -300,7 +309,7 @@ export class LiveNativeLines {
         .mul(smoothstep(0.5, 0.45, phase))
         .mul(step(0, flow))
         .min(1);
-      return vec4(mix(tint, vec3(1), highlight).mul(displayScale), box);
+      return vec4(mix(tint, vec3(1), highlight).mul(box), box);
     })();
     this.mesh = new InstancedQuad(material, NATIVE_LINE_CAPACITY);
     this.mesh.name = 'live-native-lines';
@@ -320,7 +329,7 @@ export class LiveNativeLines {
       const n = this.count++;
       const a = points[i - 1]!,
         b = points[i]!,
-        c = beamColor(srgb[i - 1] ?? srgb[0]!);
+        c = (srgb[i - 1] ?? srgb[0]!).map((v) => Math.min(255, Math.max(0, v)) / 255);
       this.from.setXYZ(n, a.x, a.y, a.z);
       this.to.setXYZ(n, b.x, b.y, b.z);
       this.colour.setXYZ(n, c[0], c[1], c[2]);
@@ -357,7 +366,7 @@ export class LiveBeams {
   readonly lines: LiveNativeLines;
 
   constructor(cameraRight: ShaderNode, cameraUp: ShaderNode, now: ShaderNode) {
-    this.lines = new LiveNativeLines(cameraRight, cameraUp, this.displayScale, now);
+    this.lines = new LiveNativeLines(cameraRight, cameraUp, now);
     const material = new MeshBasicNodeMaterial();
     material.transparent = true;
     material.depthWrite = false;

@@ -185,7 +185,8 @@ describe('HD native beam geometry and publications', () => {
     expect(beams.lines.mesh.count).toBe(LINK_SEGMENTS);
     const native = beams.lines as unknown as { flow: InstancedBufferAttribute; colour: InstancedBufferAttribute };
     expect(native.flow.getX(31)).toBe(31 / 64);
-    beamColor(link.color).forEach((value, i) => expect(native.colour.getComponent(0, i)).toBeCloseTo(value, 6));
+    // Final display sRGB (round 2: drawn in the renderer's display pass).
+    link.color.forEach((value, i) => expect(native.colour.getComponent(0, i)).toBeCloseTo(value / 255, 6));
     // The enhanced style keeps the glowing ribbon below.
     beams.update(effects([], [], [link]), 'enhanced', () => true);
     // The native auxiliary-link observer, rather than endpoint shroud filtering or a host timer, owns visibility.

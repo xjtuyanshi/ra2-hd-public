@@ -254,11 +254,11 @@ const css = (pixel: number, light = 1) =>
 const scaleRgb = (pixel: number, light: number) =>
   pixel === 0 || light >= 1
     ? pixel
-    : (((255 << 24) |
+    : ((255 << 24) |
         (Math.round(((pixel >>> 16) & 255) * light) << 16) |
         (Math.round(((pixel >>> 8) & 255) * light) << 8) |
         Math.round((pixel & 255) * light)) >>>
-      0);
+      0;
 /** Scale2x steps for diagonal frames: 8x the source, resampled down to the device size. */
 const SMOOTH_STEPS = 3;
 
@@ -270,8 +270,18 @@ export function composeMarks(
   light = 1,
 ): MarkSprite {
   const blocks = placed.filter((mark) => mark.frame.rectilinear);
-  const latticeX = blocks.length ? markLattice(blocks.map((m) => [m.left, m.frame.width] as const), scale) : null;
-  const latticeY = blocks.length ? markLattice(blocks.map((m) => [m.top, m.frame.height] as const), scale) : null;
+  const latticeX = blocks.length
+    ? markLattice(
+        blocks.map((m) => [m.left, m.frame.width] as const),
+        scale,
+      )
+    : null;
+  const latticeY = blocks.length
+    ? markLattice(
+        blocks.map((m) => [m.top, m.frame.height] as const),
+        scale,
+      )
+    : null;
   const originX = latticeX ? latticeX.origin : placed[0]!.left,
     originY = latticeY ? latticeY.origin : placed[0]!.top;
   const boxes = placed.map((mark) => {
@@ -307,7 +317,7 @@ export function composeMarks(
       for (let y = 0; y < frame.height; y++) {
         const y0 = latticeAt(latticeY, mark.top + y) - dy,
           y1 = latticeAt(latticeY, mark.top + y + 1) - dy;
-        for (let x = 0; x < frame.width; ) {
+        for (let x = 0; x < frame.width;) {
           const pixel = frame.pixels[y * frame.width + x]!;
           let end = x + 1;
           while (end < frame.width && frame.pixels[y * frame.width + end] === pixel) end++;
@@ -321,10 +331,7 @@ export function composeMarks(
       }
       return;
     }
-    let pixels =
-        light < 1
-          ? Uint32Array.from(frame.pixels, (pixel) => scaleRgb(pixel, light))
-          : frame.pixels,
+    let pixels = light < 1 ? Uint32Array.from(frame.pixels, (pixel) => scaleRgb(pixel, light)) : frame.pixels,
       w = frame.width,
       h = frame.height;
     for (let step = 0; step < SMOOTH_STEPS; step++) {
@@ -404,7 +411,7 @@ export function drawCommandMarks(
     cache.art = art;
     cache.sprites.clear();
   }
-  for (let start = 0; start < marks.length; ) {
+  for (let start = 0; start < marks.length;) {
     const first = marks[start]!;
     if (first.group === 'waypoint') {
       start++;
@@ -412,12 +419,7 @@ export function drawCommandMarks(
     }
     const firstGroup = first.group ?? '';
     let end = start + 1;
-    while (
-      end < marks.length &&
-      marks[end]!.owner === first.owner &&
-      (marks[end]!.group ?? '') === firstGroup
-    )
-      end++;
+    while (end < marks.length && marks[end]!.owner === first.owner && (marks[end]!.group ?? '') === firstGroup) end++;
     const placed: PlacedMark[] = [];
     let key = firstGroup ? `${firstGroup}:` : '';
     let baseX = 0,

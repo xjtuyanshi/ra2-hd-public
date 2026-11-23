@@ -588,11 +588,11 @@ export class LiveEffectsDriver {
       native.push({
         from,
         to,
-        colour: bolt ? toLinear(srgb) : laserAdd(srgb).multiplyScalar(LASER_CORE_SHARE),
+        colour: bolt ? toLinear(srgb) : laserDisplayAdd(srgb),
         bolt,
         seed,
         // A laser is the engine's additive one-pixel line (LaserDrawClass, see yrHouseLaserColors): no soft halo.
-        ...(bolt ? {} : { flank: true }),
+        ...(bolt ? {} : { flank: true, display: true }),
       });
       // Thick house lasers (Prism Tank/Tower, Thickness > 1): each further pass one engine pixel further out on both
       // sides at half the previous pass's colour, until every channel is below 8 (0x550F6A).
@@ -603,7 +603,7 @@ export class LiveEffectsDriver {
         let pass: [number, number, number] = [...beam.outerColor];
         for (let p = 1; p < Math.min(7, beam.thickness!) && pass.some((c) => c >= 8); p++) {
           const offset = p / PIXELS_PER_CELL_EDGE;
-          const outer = laserAdd(pass);
+          const outer = laserDisplayAdd(pass);
           pass = [pass[0] >> 1, pass[1] >> 1, pass[2] >> 1];
           for (const sign of [-1, 1] as const) {
             native.push({
@@ -614,6 +614,7 @@ export class LiveEffectsDriver {
               seed,
               flash: false,
               flank: true,
+              display: true,
             });
           }
         }
@@ -1338,11 +1339,15 @@ export function advanceSmoke(
 const LASER_GROUND: readonly [number, number, number] = [115, 135, 55];
 const LASER_GAIN = 1;
 /**
- * The centre pass is one engine-pixel line (a flat one-pixel box in BeamLayer since polish5). bugs4 split it into a
- * centre and two side lines at +-1 px (0.34/0.33/0.33) to widen the thin peaked core; with the box that split only
- * spread the centre pass over three pixels, so it is drawn whole again.
+ * The sRGB amount a laser line adds to the finished picture (0..1): the engine adds the pass colour to the 8-bit display
+ * value (LaserDrawClass additive line call), drawn by the renderer's display-add pass (polish5 round 2). The linear
+ * calibration below (laserAdd) depended on the ground: on dark lush2 grass the Prism beam added G +145 where the
+ * ORIGINAL adds +92.
  */
-const LASER_CORE_SHARE = 1;
+export function laserDisplayAdd(srgb: readonly [number, number, number]): Vector3 {
+  const c = (v: number) => Math.min(255, Math.max(0, v)) / 255;
+  return new Vector3(c(srgb[0]), c(srgb[1]), c(srgb[2]));
+}
 export function laserAdd(srgb: readonly [number, number, number]): Vector3 {
   const lin = (v: number) => Math.pow(Math.min(255, Math.max(0, v)) / 255, 2.2);
   const d = (c: number, g: number) => (lin(g + c) - lin(g)) * LASER_GAIN;

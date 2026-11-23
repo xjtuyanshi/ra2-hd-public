@@ -13,6 +13,7 @@ import {
   OneFactor,
   OneMinusSrcAlphaFactor,
   PlaneGeometry,
+  ZeroFactor,
   Vector3,
   type NodeBuilder,
 } from 'three/webgpu';
@@ -832,6 +833,8 @@ export class EffectsLayer {
   private readonly dots: ParticlePool;
   /** Energy beams (lasers, bolts) of the current logic frame, as soft-edged segments. */
   private readonly beams: BeamLayer;
+  /** Lasers as display-space adds (BeamSpec.display), drawn by the renderer's display-add pass. */
+  readonly displayBeams: BeamLayer;
   /** Live driver opt-in; sandbox and faithful beams retain their original geometry and shading. */
   enhancedBeams = false;
   /** Enhanced style: additive glow halos (bloomed) around a blast. */
@@ -1272,6 +1275,7 @@ export class EffectsLayer {
     });
 
     this.beams = new BeamLayer(this.cameraRight, this.cameraUp, this.now);
+    this.displayBeams = new BeamLayer(this.cameraRight, this.cameraUp, this.now);
 
     const noise = waterTextures().noise;
     // Enhanced glow halo: a soft Gaussian of fire light around the blast, white-yellow at the centre, orange outside,
@@ -1726,6 +1730,15 @@ export class EffectsLayer {
       this.root.add(pool.mesh);
     }
     this.root.add(this.beams.mesh);
+    // Not in root: the renderer draws it into its display-add pass (HdRenderer.displayAddScene).
+    this.displayBeams.mesh.name = 'hd-display-beams';
+    // Pure add in the display pass: colour One/One, coverage alpha untouched (HdRenderer composites rgb and alpha).
+    const m = this.displayBeams.mesh.material as MeshBasicNodeMaterial;
+    m.blending = CustomBlending;
+    m.blendSrc = OneFactor;
+    m.blendDst = OneFactor;
+    m.blendSrcAlpha = ZeroFactor;
+    m.blendDstAlpha = OneFactor;
   }
 
   /** Route effect lights into a light field (they replace the point lights earlier versions used). */
@@ -2186,7 +2199,9 @@ export class EffectsLayer {
    * blue-white impact pulse.
    */
   setBeams(now: number, beams: readonly BeamSpec[], flash = true): void {
-    this.beams.setBeams(beams, this.enhancedBeams);
+    const display = beams.filter((beam) => beam.display);
+    this.beams.setBeams(display.length ? beams.filter((beam) => !beam.display) : beams, this.enhancedBeams);
+    this.displayBeams.setBeams(display, false);
     if (!flash) return;
     const light = GARNISH_LIGHTS.beam;
     const flashing = beams.some((beam) => beam.flash === false) ? beams.filter((beam) => beam.flash !== false) : beams;
@@ -2371,6 +2386,11 @@ export interface BeamSpec {
    * white with a thin coloured edge).
    */
   flank?: boolean;
+  /**
+   * The engine's display-space add (LaserDrawClass, additive on the 8-bit picture): `colour` is the sRGB amount 0..1
+   * added to the finished display value, drawn by the display-add layer (EffectsLayer.displayBeams), not lit light.
+   */
+  display?: boolean;
 }
 
 /** Bolt segment length and sideways/vertical jitter (world units = cells). */

@@ -773,6 +773,13 @@ export class HdRenderer {
   readonly scene = new Scene();
   /** Native top-layer effect art is composited after the ground visibility mask. */
   readonly topScene = new Scene();
+  /**
+   * Display-space adds (the engine's additive LaserDrawClass lines): drawn additively into a black target and added to
+   * the finished sRGB picture (min 1), so the added amount is the engine's whatever the ground. Drawn only while it has
+   * content (plus once to clear); one pass, one draw per non-empty layer.
+   */
+  readonly displayAddScene = new Scene();
+  private displayAddStale = false;
   private topEffectsVisible = false;
   /** The top pass is part of the post graph (see setTopEffectsVisible). */
   private topEffectsPass = false;
@@ -1021,6 +1028,7 @@ export class HdRenderer {
     this.layerNodes = this.nodes;
     this.objects = new ObjectLayer(this.layerNodes);
     this.effects = new EffectsLayer(this.layerNodes, this.terrainDepth);
+    this.displayAddScene.add(this.effects.displayBeams.mesh);
     this.emitters = new EmitterLayer(this.layerNodes);
     this.emissiveOverlay = new EmissiveOverlay(PIXELS_PER_CELL_EDGE);
     this.scene.onBeforeRender = () => this.emissiveOverlay.beginRender(this.renderer);
@@ -1589,6 +1597,28 @@ export class HdRenderer {
       const finished: ShaderNode =
         (display as { getTextureNode?: () => ShaderNode }).getTextureNode?.() ?? convertToTexture(display);
       display = silhouetteSmooth(finished, scenePass.getTextureNode('physicalDepth'), this.outlineSearch);
+    }
+    if (debugView === 'none') {
+      const addPass = pass(this.displayAddScene, this.view.camera, { samples: antialias === 'msaa4' ? 4 : 0 });
+      const drawAdd = addPass.updateBefore.bind(addPass);
+      this.displayAddStale = true;
+      addPass.updateBefore = (frame: Parameters<typeof drawAdd>[0]) => {
+        const busy = this.displayAddScene.children.some((child) => child.visible);
+        if (!busy && !this.displayAddStale) return;
+        this.displayAddStale = busy;
+        return drawAdd(frame);
+      };
+      let addOutputs = this.mrtSets.get('display-add');
+      if (!addOutputs) {
+        addOutputs = mrt({ output: materialOutput }).setClearColor('output', 0x000000, 0);
+        this.mrtSets.set('display-add', addOutputs);
+      }
+      addPass.setMRT(addOutputs);
+      nodes.push(addPass);
+      this.mainPasses.push(addPass);
+      const added: ShaderNode = addPass.getTextureNode('output');
+      // Opaque display lines cover (premultiplied alpha); laser adds add on top (their alpha is kept at zero).
+      display = vec4(display.rgb.mul(float(1).sub(added.a)).add(added.rgb).min(1), 1);
     }
     // Reuse the existing display pass and physical depth: no debug render target, grading, or extra pass.
     // This branch is uniform-only and does not evaluate the cloud field while debug is disabled.
