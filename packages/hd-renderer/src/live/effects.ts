@@ -597,11 +597,13 @@ export class LiveEffectsDriver {
         ...(bolt ? (this.style === 'enhanced' ? {} : { flank: true, display: true }) : { flank: true, display: true }),
       });
       // Thick house lasers (Prism Tank/Tower, Thickness > 1): each further pass one engine pixel further out on both
-      // sides at half the previous pass's colour, until every channel is below 8 (0x550F6A).
+      // sides at half the previous pass's colour, until every channel is below 8 (0x550F6A). "Further out" is one
+      // SCREEN pixel left/right (camera right), not perpendicular to the beam: on the ORIGINAL's 1x picture a shallow
+      // Prism beam shows bright beads where the x-shifted passes land on the centre line's own pixels (centre adds up
+      // to ~(0,140,154) where pass 1 alone is (0,82,87); S15 f3289, polish5 round 3). Perpendicular offsets kept the three
+      // passes side by side, so the HD centre never exceeded pass 1 and the beam read about half as bright.
       if (!bolt && beam.outerColor && (beam.thickness ?? 1) > 1) {
-        const side = new Vector3(to.z - from.z, 0, from.x - to.x);
-        if (side.lengthSq() > 1e-8) side.normalize();
-        else side.set(Math.SQRT1_2, 0, -Math.SQRT1_2);
+        const side = new Vector3(Math.SQRT1_2, 0, -Math.SQRT1_2);
         let pass: [number, number, number] = [...beam.outerColor];
         for (let p = 1; p < Math.min(7, beam.thickness!) && pass.some((c) => c >= 8); p++) {
           const offset = p / PIXELS_PER_CELL_EDGE;
