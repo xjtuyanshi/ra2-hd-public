@@ -394,6 +394,8 @@ export function buildRa2Terrain(cache: Ra2Cache): Ra2TerrainBuild {
       cache.terrainMap.ref,
     );
     const small = paintedWaterMask(mask, (cache.terrainMap.ref.scale * mask.width) / cache.terrainMap.ref.width);
+    // The last CPU read of the water mask (Ra2Cache terrainMap.waterMaskRead).
+    cache.terrainMap.waterMaskRead?.();
     const hard = new Float32Array(count * 2);
     for (let v = 0; v < count; v++) {
       if (walls[v] === 1) continue;

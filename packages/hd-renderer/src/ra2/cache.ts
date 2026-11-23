@@ -72,6 +72,11 @@ export interface Ra2Cache {
      */
     toneSource?: { texture: Texture; level: number };
     waterMask: DataTexture;
+    /**
+     * The terrain build (ra2/terrain.ts) calls this when it has read waterMask's CPU bytes (hard shores, painted
+     * water mask); the bytes are dropped once that and the mask's upload have happened (releaseCpuBytes).
+     */
+    waterMaskRead?: () => void;
     /** The terrain image contains a painted lake bed; only the enhanced water style uses bed optics. */
     waterBed: boolean;
     /** Composite-space apparent water colour (sRGB) and roughness (A); null when absent or unreadable. */
@@ -619,6 +624,12 @@ export async function loadRa2Cache(base: string, options: Ra2CacheOptions = {}):
       paintedWaterline: !!mask && material.paintedWaterline,
       ref,
     };
+    // CPU copies that only feed an upload (mem5 round 2 profile, 600-unit XMP27T8 match: the water mask 118 MiB and
+    // the shore field 30 MiB were still held): the shore and cliff fields go after their upload, the water mask after
+    // its upload and the terrain build's read of it.
+    if (shore !== terrainMap.waterMask) releaseCpuBytes(shore as DataTexture);
+    if (cliff) releaseCpuBytes(cliff as DataTexture);
+    if (mask) terrainMap.waterMaskRead = releaseCpuBytes(mask.texture, true);
   }
 
   // Optional sidecars (pnpm hd:lights): the map's light sources and lit-window masks.
@@ -1151,6 +1162,31 @@ function* redChannelSteps(rgba: Uint8ClampedArray, width: number, height: number
   for (let y = 0; y < height; y++, yield)
     for (let x = y * width, end = x + width; x < end; x++) bytes[x] = rgba[x * 4]!;
   return bytes;
+}
+
+/**
+ * Drop a DataTexture's CPU bytes once the renderer has uploaded it (onUpdate; both backends have copied them then);
+ * its image keeps the dimensions, which materials read. With `afterRead`, the bytes also wait for the returned call
+ * (a CPU reader that has not run yet). Nothing uploads these textures a second time.
+ */
+export function releaseCpuBytes(texture: DataTexture, afterRead = false): () => void {
+  let uploaded = false;
+  let read = !afterRead;
+  const drop = () => {
+    if (!uploaded || !read) return;
+    (texture.image as { data: unknown }).data = null;
+  };
+  const previous = texture.onUpdate;
+  texture.onUpdate = (t: Texture) => {
+    previous?.call(texture, t);
+    uploaded = true;
+    texture.onUpdate = null;
+    drop();
+  };
+  return () => {
+    read = true;
+    drop();
+  };
 }
 
 function emptyMask(): DataTexture {
