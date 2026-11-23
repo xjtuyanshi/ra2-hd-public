@@ -372,6 +372,8 @@ export async function loadHdAtlas(base: string, ref: HdAtlasRef, upload?: PageUp
     channels: 'rgba' | 'red',
     maskVariants?: CompressedSource[],
   ) => {
+    // Without a usable variant the PNG request starts at once, as it always did (no await before it).
+    if (!variants?.length || !upload?.formats?.length) return loadHdTexture(`${base}/${file}`, space, upload, channels);
     let compressed = await variant(variants, space);
     if (compressed && maskVariants?.length) {
       const mask = await variant(maskVariants, NoColorSpace).catch(() => null);
