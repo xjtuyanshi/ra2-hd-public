@@ -7,6 +7,8 @@ import {
   attachedBodyDepth,
   bodyTemplateOrigin,
   bodyTemplatePush,
+  flatBuildingBodyDepth,
+  flatBuildingLayerDepth,
   buildingDepthProfile,
   cardPushRows,
   frameInclusiveBottom,
@@ -157,5 +159,35 @@ describe('synthetic native overlap scenes (not original-art pixel acceptance)', 
     expect(center).toBeLessThan(bodyPush([2, 2], 60, 0, 30));
     const stairs = 72 * GROUND_DEPTH + nativeCardPush(0, 3, 12);
     expect(stairs).toBeGreaterThan(bodyPush([2, 2], 60, 12, 72));
+  });
+});
+
+describe('flat (ground pass) buildings and their occupant', () => {
+  it('gives the body and behind-layers ground depth, and YSort layers a vertical card from their bottom row', () => {
+    expect(flatBuildingBodyDepth()).toEqual({ mode: 'ground', bonus: 0 });
+    expect(flatBuildingLayerDepth(frame(40), undefined)).toEqual({ mode: 'ground', bonus: 1 });
+    expect(flatBuildingLayerDepth(frame(40), 750)).toEqual({ mode: 'card', bottom: 40, bonus: 0 });
+  });
+  it('draws a voxel tank inside a 2x2 bunker over the pad and the back wall, and under the front wall', () => {
+    // Tank: native card from its bitmap bottom (c = 0) at the bunker centre, bottom row 10 below the draw point.
+    const tankBottom = 10;
+    const tank = (py: number) => nativeCardPush(py, tankBottom);
+    // Pad and back wall: ground depth at the same rows. Front wall: card from its bottom, 30 rows down (front edge).
+    const pad = (py: number) => groundPush(py, flatBuildingBodyDepth().bonus);
+    const front = flatBuildingLayerDepth(frame(30), 750) as { bottom: number; bonus: number };
+    const back = flatBuildingLayerDepth(frame(30), undefined) as { bonus: number };
+    for (const py of [-40, -20, 0, 10]) {
+      expect(tank(py)).toBeGreaterThanOrEqual(pad(py));
+      expect(groundPush(py, back.bonus)).toBeGreaterThan(pad(py));
+      if (py < tankBottom - 1) expect(tank(py)).toBeGreaterThan(groundPush(py, back.bonus));
+      expect(nativeCardPush(py, front.bottom, front.bonus)).toBeGreaterThan(tank(py));
+    }
+    // The old BUILDNGZ body of a 2x2, height-3 building stood in front of the whole tank (it was never drawn).
+    const box = ridge();
+    const body = buildingDepthProfile(frame(30), [2, 2], undefined, undefined, undefined, dimensions)!;
+    if (body.mode !== 'body') throw new Error('expected body depth');
+    expect(bodyTemplatePush(box, dimensions.width, dimensions.height, body.origin, body.base, 0, -10)).toBeGreaterThan(
+      tank(-10),
+    );
   });
 });

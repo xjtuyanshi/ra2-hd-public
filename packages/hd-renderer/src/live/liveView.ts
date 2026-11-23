@@ -72,6 +72,8 @@ import {
   addRefineryFoundation,
   harvesterRefineryBonus,
   attachedLayerDepth,
+  flatBuildingBodyDepth,
+  flatBuildingLayerDepth,
   buildingDepthProfile,
   terrainObjectDepth,
   type NativeSpriteDepth,
@@ -3837,7 +3839,7 @@ export class LiveView {
         push,
         false,
       );
-      card.nativeDepth = nativeDepth;
+      card.nativeDepth = nativeDepth && type.building?.flat ? flatBuildingBodyDepth() : nativeDepth;
       card.indexedHousePaint = !bodyArt.remap && bodyArt.palette !== 'iso';
       // The delivery image is the DeployingAnim, an anim with the building's converter; the body follows TerrainPalette.
       card.houseConverter = delivering
@@ -3984,7 +3986,8 @@ export class LiveView {
         card.depthWrite = false;
       } else if (layer.key === 'UnderDoorAnim' || layer.key === 'UnderRoofDoorAnim') {
         card.nativeDepth = { mode: 'ground', bonus: 1 };
-      } else card.nativeDepth = attachedLayerDepth(nativeDepth, [dx, dy], dy * GROUND_DEPTH);
+      } else if (type.building?.flat) card.nativeDepth = flatBuildingLayerDepth(layerFrameArt, layer.ySort);
+      else card.nativeDepth = attachedLayerDepth(nativeDepth, [dx, dy], dy * GROUND_DEPTH);
     }
     card.indexedHousePaint = !art.remap && art.palette !== 'iso';
     // The building hands its anims its own house converter, TerrainPalette or not (ra2/unlitPalette.ts).

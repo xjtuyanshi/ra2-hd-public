@@ -128,6 +128,22 @@ export function attachedLayerDepth(
   return attachedBodyDepth(body, offset, anchorPush - ATTACHED_LAYER_FRONT_ROWS * GROUND_DEPTH);
 }
 
+/**
+ * Art Flat=yes buildings (service depots, airfields, the tank bunker) are drawn in the ground pass: their body and the
+ * anims drawn behind an occupant take ground depth, so a unit standing on them (a tank in a bunker, a vehicle on a
+ * repair pad) is drawn over them as in the engine, instead of being buried in a BUILDNGZ box of the building's
+ * height. Layers with an art YSort (NATBNK_A/A2 "in front of tank", the depots' arms) are drawn after the occupant:
+ * they stand as a vertical card from their own bottom row, so the bunker's front walls cover the tank's lower hull.
+ */
+export function flatBuildingBodyDepth(): NativeSpriteDepth {
+  return { mode: 'ground', bonus: 0 };
+}
+
+export function flatBuildingLayerDepth(frame: SpriteFrame, ySort: number | undefined): NativeSpriteDepth {
+  // Behind-layers stand one row over the body (they are drawn on it: an equal depth lost the depth test to the body).
+  return ySort ? { mode: 'card', bottom: frameInclusiveBottom(frame), bonus: 0 } : { mode: 'ground', bonus: 1 };
+}
+
 export function bodyTemplatePush(
   bytes: ArrayLike<number>,
   width: number,
