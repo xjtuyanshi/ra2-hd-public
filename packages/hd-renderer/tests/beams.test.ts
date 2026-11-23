@@ -431,4 +431,21 @@ describe('HD native beam geometry and publications', () => {
     expect(beams.lines.mesh.count).toBe(0);
     beams.dispose();
   });
+
+  it('draws the Magnetron as one additive 12-px display band without strands or rings (round 2)', () => {
+    const beams = layer();
+    const mag = { ...wave, type: 'magnetron' as const };
+    beams.update(effects([], [mag]), 'faithful', () => false);
+    expect(beams.mesh.count).toBe(0);
+    expect(beams.bands.mesh.count).toBe(16);
+    expect(beams.lines.mesh.count).toBe(0);
+    const bands = beams.bands as unknown as { px: InstancedBufferAttribute; colour: InstancedBufferAttribute };
+    expect(bands.px.getX(0)).toBe(12);
+    expect(bands.colour.getComponent(0, 1)).toBe(0);
+    expect(bands.colour.getComponent(15, 2)).toBeGreaterThan(bands.colour.getComponent(0, 2));
+    beams.update(effects([], [mag]), 'enhanced', () => false);
+    expect(beams.bands.mesh.count).toBe(0);
+    expect(beams.mesh.count).toBeGreaterThan(0);
+    beams.dispose();
+  });
 });

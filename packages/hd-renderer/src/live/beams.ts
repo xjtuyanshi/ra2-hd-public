@@ -3,6 +3,7 @@ import {
   CustomBlending,
   OneFactor,
   OneMinusSrcAlphaFactor,
+  ZeroFactor,
   Color as ThreeColor,
   DoubleSide,
   MeshBasicNodeMaterial,
@@ -270,9 +271,12 @@ export class LiveNativeLines {
   private readonly colour = new DirtyAttribute(new Float32Array(NATIVE_LINE_CAPACITY * 3), 3);
   /** Mind-control link highlight phase of the segment ((i - 1) / 64), or -1 for a plain line. */
   private readonly flow = new DirtyAttribute(new Float32Array(NATIVE_LINE_CAPACITY), 1);
+  /** Line width in engine pixels (1 for the engine's lines; the Magnetron band is 12). */
+  private readonly px = new DirtyAttribute(new Float32Array(NATIVE_LINE_CAPACITY), 1);
   count = 0;
 
-  constructor(cameraRight: ShaderNode, cameraUp: ShaderNode, now: ShaderNode) {
+  /** `additive`: the colour is ADDED to the finished picture (Magnetron band) instead of covering it. */
+  constructor(cameraRight: ShaderNode, cameraUp: ShaderNode, now: ShaderNode, additive = false) {
     const material = new MeshBasicNodeMaterial();
     material.transparent = true;
     material.depthWrite = false;
@@ -282,13 +286,20 @@ export class LiveNativeLines {
     material.blendDst = OneMinusSrcAlphaFactor;
     material.blendSrcAlpha = OneFactor;
     material.blendDstAlpha = OneMinusSrcAlphaFactor;
+    if (additive) {
+      material.blendDst = OneFactor;
+      material.blendSrcAlpha = ZeroFactor;
+      material.blendDstAlpha = OneFactor;
+    }
     material.depthTest = false;
     material.side = DoubleSide;
     const a: ShaderNode = instancedBufferAttribute(this.from, 'vec3');
     const b: ShaderNode = instancedBufferAttribute(this.to, 'vec3');
     const tint: ShaderNode = instancedBufferAttribute(this.colour, 'vec3');
     const flow: ShaderNode = instancedBufferAttribute(this.flow, 'float');
-    const width = float(NATIVE_LINE_QUAD);
+    const px: ShaderNode = instancedBufferAttribute(this.px, 'float');
+    // Quad: the line plus 0.6 px for its anti-aliased edges, in world units.
+    const width: ShaderNode = px.add(0.6).div(PIXELS_PER_CELL_EDGE);
     const span: ShaderNode = length(b.sub(a));
     material.positionNode = Fn(() => {
       const axis: ShaderNode = span.greaterThan(1e-5).select(b.sub(a).div(span.max(1e-5)), cameraRight);
@@ -299,9 +310,12 @@ export class LiveNativeLines {
       return a.add(axis.mul(along)).add(side.mul(positionGeometry.y.mul(width)));
     })();
     material.colorNode = Fn(() => {
-      // positionGeometry.y in -0.5..0.5 spans 1.6 px: the box is |y| <= 0.5 px = 0.3125, edges softened by 0.1 px.
-      const y: ShaderNode = varying(positionGeometry.y).abs();
-      const box: ShaderNode = smoothstep(0.3125 + 0.03, 0.3125 - 0.03, y);
+      // positionGeometry.y in -0.5..0.5 spans px + 0.6: the box is |y| <= px / 2, edges softened by 0.1 px.
+      const y: ShaderNode = varying(positionGeometry.y)
+        .abs()
+        .mul(varying(px.add(0.6)));
+      const half: ShaderNode = (varying(px) as ShaderNode).mul(0.5);
+      const box: ShaderNode = smoothstep(half.add(0.05), half.sub(0.05), y);
       // Native links sweep a house-colour -> white highlight along their 32 segments every 1.024 s (as LiveBeams).
       const phase: ShaderNode = fract(flow.add(varying(positionGeometry.x.add(0.5)).div(64)).sub(now.div(1.024)));
       const highlight: ShaderNode = phase
@@ -309,7 +323,7 @@ export class LiveNativeLines {
         .mul(smoothstep(0.5, 0.45, phase))
         .mul(step(0, flow))
         .min(1);
-      return vec4(mix(tint, vec3(1), highlight).mul(box), box);
+      return vec4(mix(tint, vec3(1), highlight).mul(box), additive ? float(0) : box);
     })();
     this.mesh = new InstancedQuad(material, NATIVE_LINE_CAPACITY);
     this.mesh.name = 'live-native-lines';
@@ -324,7 +338,12 @@ export class LiveNativeLines {
   }
 
   /** A polyline in one display colour per segment (sRGB 0..255); `link` adds the travelling white highlight. */
-  line(points: readonly Vector3[], srgb: readonly (readonly [number, number, number])[], link = false): void {
+  line(
+    points: readonly Vector3[],
+    srgb: readonly (readonly [number, number, number])[],
+    link = false,
+    widthPx = 1,
+  ): void {
     for (let i = 1; i < points.length && this.count < NATIVE_LINE_CAPACITY; i++) {
       const n = this.count++;
       const a = points[i - 1]!,
@@ -334,11 +353,12 @@ export class LiveNativeLines {
       this.to.setXYZ(n, b.x, b.y, b.z);
       this.colour.setXYZ(n, c[0], c[1], c[2]);
       this.flow.setX(n, link ? (i - 1) / 64 : -1);
+      this.px.setX(n, widthPx);
     }
   }
 
   flush(): void {
-    for (const attribute of [this.from, this.to, this.colour, this.flow]) attribute.flush();
+    for (const attribute of [this.from, this.to, this.colour, this.flow, this.px]) attribute.flush();
     this.mesh.count = this.count;
     this.mesh.visible = this.count > 0;
   }
@@ -364,9 +384,13 @@ export class LiveBeams {
   private style: EffectStyle = 'faithful';
   /** Opaque one-pixel native lines (rad/chrono beams outside the enhanced style); add `lines.mesh` to the scene too. */
   readonly lines: LiveNativeLines;
+  /** Additive display bands (the Magnetron beam outside the enhanced style); add `bands.mesh` to the display pass. */
+  readonly bands: LiveNativeLines;
 
   constructor(cameraRight: ShaderNode, cameraUp: ShaderNode, now: ShaderNode) {
     this.lines = new LiveNativeLines(cameraRight, cameraUp, now);
+    this.bands = new LiveNativeLines(cameraRight, cameraUp, now, true);
+    this.bands.mesh.name = 'live-native-bands';
     const material = new MeshBasicNodeMaterial();
     material.transparent = true;
     material.depthWrite = false;
@@ -498,6 +522,7 @@ export class LiveBeams {
     this.enhanced.value = style === 'enhanced' ? 1 : 0;
     this.count = 0;
     this.lines.reset();
+    this.bands.reset();
     for (const beam of rad) {
       if (this.count >= BEAM_RIBBON_CAPACITY) break;
       const style = radStyle(beam);
@@ -532,6 +557,19 @@ export class LiveBeams {
       const fade = beamFade(wave.progress);
       const from = toWorld(wave.source),
         to = toWorld(wave.target);
+      if (wave.type === 'magnetron' && this.style !== 'enhanced') {
+        // The ORIGINAL's Magnetron beam is a straight band about 12 engine px wide that ADDS to the picture under it:
+        // measured over grass +(37,0,126) near the tank to +(38,1,172) near the target, saturating R and B over sand
+        // (S6 series, polish5 round 2). No strands, no rings. Same lifetime as the wave (engine intensity/progress).
+        const steps = 16;
+        const points = Array.from({ length: steps + 1 }, (_, i) => from.clone().lerp(to, i / steps));
+        const colours = Array.from({ length: steps }, (_, i) => {
+          const t = (i + 0.5) / steps;
+          return [38, 0, 126 + 46 * t] as [number, number, number];
+        });
+        this.bands.line(points, colours, false, 12);
+        continue;
+      }
       if (wave.type === 'magnetron') {
         this.strands({ ...wave, amplitude: 18, age: wave.progress * 20, period: 20 }, MAGNETRON_STYLE, fade);
         this.endpoints(from, to, MAGNETRON_STYLE, fade, wave.id);
@@ -593,6 +631,7 @@ export class LiveBeams {
     this.mesh.count = this.count;
     this.mesh.visible = this.count > 0;
     this.lines.flush();
+    this.bands.flush();
   }
 
   private strands(
@@ -663,5 +702,6 @@ export class LiveBeams {
     this.mesh.geometry.dispose();
     (this.mesh.material as MeshBasicNodeMaterial).dispose();
     this.lines.dispose();
+    this.bands.dispose();
   }
 }

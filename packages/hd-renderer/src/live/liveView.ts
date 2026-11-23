@@ -1276,7 +1276,7 @@ export class LiveView {
     this.liveBeams = new LiveBeams(hd.effects.cameraRight, hd.effects.cameraUp, hd.effects.now);
     this.root.add(this.liveBeams.mesh);
     // Drawn in the renderer's display pass (final sRGB colour over the finished picture).
-    hd.displayAddScene.add(this.liveBeams.lines.mesh);
+    hd.displayAddScene.add(this.liveBeams.lines.mesh, this.liveBeams.bands.mesh);
     this.projectileTrails = new ProjectileTrails(
       hd.effects.cameraRight,
       hd.effects.cameraUp,
