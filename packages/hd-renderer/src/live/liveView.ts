@@ -1508,14 +1508,17 @@ export class LiveView {
   static async create(canvas: HTMLCanvasElement, options: LiveViewOptions): Promise<LiveView> {
     waterPreset.style = options.water ?? 'classic';
     // Only trees are static: overlays and smudges change during a match and are drawn by the view (cellLayer).
-    const [world, requiredLimits] = await Promise.all([
+    const adapter = HdRenderer.adapterProfile();
+    const [world, { limits: requiredLimits }] = await Promise.all([
       loadRa2World(options.mapBase, {
         includeObject: (object) => object.kind === 'tree',
         voxelLook: options.voxelLook,
         smoothVoxel: options.smoothVoxel,
         voxelProjection: options.voxelProjection,
+        // A WebGL view has its own formats: only the WebGPU device made from this adapter is known in advance.
+        blockFormats: options.forceWebGL ? [] : adapter.then((profile) => profile.blockFormats),
       }),
-      HdRenderer.adapterLimits(),
+      adapter,
     ]);
     const cache = world.cache!;
     // The theater's type library (art for everything players can build), when it has been extracted.
@@ -1557,6 +1560,10 @@ export class LiveView {
       requiredLimits,
     });
     await hd.init(world);
+    const terrain = cache.terrainMap?.texture as { isCompressedTexture?: boolean; format?: unknown } | undefined;
+    if (terrain?.isCompressedTexture && !supportedBlockFormats(hd.renderer.backend).length)
+      // The device the renderer fell back to lacks the format the adapter offered (no known case on a WebGPU host).
+      console.error('[HD] the terrain was loaded block-compressed for a device that does not support it');
     if (options.alive !== undefined) hd.setAlive(options.alive);
     hd.setState(state);
     // The original shows no vignette; keep the frame edge faithful to the game's own view.

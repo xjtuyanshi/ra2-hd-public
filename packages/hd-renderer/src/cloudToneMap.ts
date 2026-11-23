@@ -21,6 +21,8 @@ import type { ShaderNode } from './tsl';
 
 export interface CloudToneMapOptions {
   texture: Texture;
+  /** Scale from the source's UVs to the stored texture's (a block-compressed copy padded to the block size). */
+  uvScale?: readonly [number, number];
   width: number;
   height: number;
   /** Block sizes in source texture texels, including the source scale. */
@@ -69,8 +71,10 @@ export class CloudToneMap {
     const shade = step(0.5, uv().x);
     const at = vec2(uv().x.mul(2).sub(shade), uv().y);
     const transform = (colour: ShaderNode) => options.transformMean?.(colour, at) ?? colour;
-    const mean = transform(cloudToneMeanNode(source, at, texel, blockWidth, bounds).toVar()).toVar();
-    const context = transform(cloudToneMeanNode(source, at, texel, contextWidth, bounds).toVar()).toVar();
+    const mean = transform(cloudToneMeanNode(source, at, texel, blockWidth, bounds, options.uvScale).toVar()).toVar();
+    const context = transform(
+      cloudToneMeanNode(source, at, texel, contextWidth, bounds, options.uvScale).toVar(),
+    ).toVar();
     const alpha = Fn(() => {
       const value = dot(mean, vec3(0.2126, 0.7152, 0.0722)).toVar();
       If(shade.greaterThan(0), () => {
