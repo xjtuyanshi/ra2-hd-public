@@ -289,7 +289,9 @@ def run(farm: Path, mapname: str, rules: Path, theatre: str | None = None, scree
     for sid in placed_sprites: match_pages |= lib.sprite_pages(sid)
     res = {'farm': str(farm), 'map': mapname, 'theatre': theatre, 'screen': list(screen),
            'types_match3': len(match_types), 'types_placed': len(placed)}
-    for scene, pages, vtypes in (('library', set(lib.planes), None), ('match3', match_pages, match_types)):
+    # 'library': every page a frame is drawn from (a page compaction replaced is listed but never loaded).
+    drawn = {p for p, sprites in lib.area.items() if sprites}
+    for scene, pages, vtypes in (('library', drawn, None), ('match3', match_pages, match_types)):
         cells, consumers, unused = lib.ledger(pages, wanted)
         groups = collections.defaultdict(lambda: [0.0, 0.0])
         for (c, plane), (b, cb) in cells.items():

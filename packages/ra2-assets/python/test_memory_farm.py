@@ -64,6 +64,31 @@ class MemoryFarmTests(unittest.TestCase):
              'types': {'A': {'kind': 'building', 'sprite': 'building:A'}, 'B': {'kind': 'building', 'sprite': 'building:B'}}}
         self.assertEqual(M.page_classes(L), {0: 'library 5x building', 1: 'cell art'})
 
+    def test_split_cell_frames_moves_them_exactly(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d); base = farm(tmp); lib = base / '_library/temperate'
+            L = json.loads((lib / 'library.json').read_text()); N = json.loads((lib / 'normals.json').read_text()); W = json.loads((lib / 'windows.json').read_text())
+            # Pad first (16x8 native = 80x40 at 5x) so a 2x2 overlay frame at (12, 4) fits beside the building art.
+            store = M.Store(tmp / 'store', Path('/nonexistent')); M.pad_page(lib, L, N, W, 0, store)
+            L['sprites']['overlay:GEM'] = {'frames': [{'page': 0, 'rect': [9, 5, 2, 2], 'offset': [0, 0]}]}
+            L['types']['A']['atlasPages'] = [0, 7]   # 7: an explicit extra dependency, kept
+            src = {k: np.asarray(Image.open(lib / f)) for k, f in (('i', L['spriteAtlases'][0]['file']), ('c', L['spriteAtlasesHd'][0]['file']),
+                                                                    ('m', N['pages']['0']['file']), ('w', W['pages']['0']))}
+            rec = {}
+            moved = M.split_cell_frames(lib, L, N, W, rec)
+            self.assertEqual([m['from_pages'] for m in moved], [[0]])
+            f = L['sprites']['overlay:GEM']['frames'][0]; p = f['page']; x, y, w, h = f['rect']
+            self.assertEqual((p, w, h), (1, 2, 2)); self.assertEqual((x % 8, y % 8), (9 % 8, 5 % 8))
+            self.assertEqual(L['sprites']['building:A']['frames'][0]['page'], 0)
+            self.assertEqual(L['types']['A']['atlasPages'], [0, 7])
+            self.assertNotIn('compressed', L['spriteAtlasesHd'][p])
+            got = {k: np.asarray(Image.open(lib / f)) for k, f in (('i', L['spriteAtlases'][p]['file']), ('c', L['spriteAtlasesHd'][p]['file']),
+                                                                    ('m', N['pages'][str(p)]['file']), ('w', W['pages'][str(p)]))}
+            for k, sc in (('i', 1), ('c', 5), ('m', 2), ('w', 1)):
+                np.testing.assert_array_equal(got[k][y * sc:(y + h) * sc, x * sc:(x + w) * sc], src[k][5 * sc:7 * sc, 9 * sc:11 * sc])
+            self.assertEqual(N['pages'][str(p)]['atlas'], L['spriteAtlasesHd'][p]['file'])
+            self.assertEqual(M.page_classes(L), {0: 'library 5x building', 1: 'cell art'})
+
     @unittest.skipUnless(os.environ.get('ASTCIO'), 'set ASTCIO to a built tools/astcio (macOS)')
     def test_library_theatre_end_to_end(self):
         with tempfile.TemporaryDirectory() as d:

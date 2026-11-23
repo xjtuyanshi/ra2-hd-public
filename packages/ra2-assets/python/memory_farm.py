@@ -177,6 +177,7 @@ def library_theatre(base: Path, out: Path, theatre: str, store: Store, policy: P
     L = json.loads((dst / 'library.json').read_text())
     N = json.loads((dst / 'normals.json').read_text()) if (dst / 'normals.json').exists() else {'version': 1, 'pages': {}}
     W = json.loads((dst / 'windows.json').read_text()) if (dst / 'windows.json').exists() else None
+    split_cell_frames(dst, L, N, W, rec)
     classes = page_classes(L)
     A, H = L['spriteAtlases'], L['spriteAtlasesHd']
     padded, encoded, recorded, kept = [], 0, collections_counter(), collections_counter()
@@ -204,6 +205,115 @@ def library_theatre(base: Path, out: Path, theatre: str, store: Store, policy: P
     write_json(dst / 'normals.json', N)
     if W is not None: write_json(dst / 'windows.json', W)
     rec.update({'padded_pages': padded, 'encoded': encoded, 'recorded_by_class': dict(recorded), 'kept_by_reason': dict(kept)})
+
+
+def cell_sprite(sid: str) -> bool:
+    return sid.split(':')[0] in CELL_KINDS
+
+
+def sprite_pages(L, spec) -> set:
+    from library_repack import sprite_ids
+    return {f.get('page', 0) for sid in sprite_ids(spec) if sid for field in ('frames', 'shadows')
+            for f in L['sprites'].get(sid, {}).get(field, []) if f['rect'][2] and f['rect'][3]}
+
+
+def split_cell_frames(dst: Path, L, N, W, record: dict, majority: float = 0.5):
+    """Move the cell-art frames (ore, overlays, smudges, trees) of pages that mostly hold other art onto new pages.
+
+    Cell art stays uncompressed (see the module notes), so a page with a few overlay frames among building art kept
+    the whole page as RGBA8. Their frames (with 4 px of source gutter, every plane, mip phase kept) go to shared new
+    pages, one group per HD scale / material density / window density / paint grade; the old page keeps its pixels
+    (no longer drawn by cell sprites) and becomes an ordinary page. Exact transfer, verified byte by byte."""
+    from library_repack import aligned_pack, MIP_ALIGN
+    A, H = L['spriteAtlases'], L['spriteAtlasesHd']
+    area, cell_area = {}, {}
+    for sid, s in L['sprites'].items():
+        for field in ('frames', 'shadows'):
+            for f in s.get(field) or []:
+                if f['rect'][2] and f['rect'][3]:
+                    p = f.get('page', 0); a = f['rect'][2] * f['rect'][3]
+                    area[p] = area.get(p, 0) + a
+                    if cell_sprite(sid): cell_area[p] = cell_area.get(p, 0) + a
+    mixed = [p for p, c in cell_area.items() if p < len(H) and H[p] and c < area[p] * (1 - majority)]
+    represented = {t: sprite_pages(L, spec) for t, spec in L['types'].items()}
+    def mat_of(p):
+        m = N['pages'].get(str(p)); hd = H[p]
+        ok = m and all(m[k] == hd[v] for k, v in [('atlas', 'file'), ('width', 'width'), ('height', 'height'), ('scale', 'scale')])
+        return m if ok else None
+    groups = {}
+    for p in mixed:
+        m = mat_of(p); ms = m['materialWidth'] // A[p]['width'] if m else 0
+        ws = 0
+        if W is not None and str(p) in W.get('pages', {}):
+            with Image.open(dst / W['pages'][str(p)]) as im: ws = im.width // A[p]['width']
+        groups.setdefault((H[p]['scale'], ms, ws, H[p].get('paintSaturation')), []).append(p)
+    moved = []
+    for (scale, ms, ws, sat), pages in sorted(groups.items(), key=lambda kv: kv[1]):
+        records = []   # (sid, field, index, page, rect)
+        for sid, s in L['sprites'].items():
+            if not cell_sprite(sid): continue
+            for field in ('frames', 'shadows'):
+                for i, f in enumerate(s.get(field) or []):
+                    if f['rect'][2] and f['rect'][3] and f.get('page', 0) in pages:
+                        records.append((sid, field, i, f.get('page', 0), tuple(f['rect'])))
+        rects = list(dict.fromkeys((r[3], r[4]) for r in records))
+        side = min(4096, 16384 // max(1, scale)) // MIP_ALIGN * MIP_ALIGN
+        places, sizes = aligned_pack([r for _, r in rects], 4, side)
+        first = len(A)
+        planes = [('indexed', 1), ('colour', scale), ('paint', scale)] + ([('material', ms)] if ms else []) + ([('windows', ws)] if ws else [])
+        canvases = {}
+        for local, (w, h) in enumerate(sizes):
+            for key, k in planes:
+                mode = 'RGBA' if key in ('colour', 'material', 'windows') else 'L'
+                canvases[(local, key)] = Image.new(mode, (w * k, h * k))
+        g = 4
+        for src_page in pages:   # one source page's planes in memory at a time
+            files = {'indexed': A[src_page]['file'], 'colour': H[src_page]['file'], 'paint': H[src_page]['remap']}
+            m = mat_of(src_page)
+            if ms and m: files['material'] = m['file']
+            if ws: files['windows'] = W['pages'][str(src_page)]
+            for key, k in planes:
+                if key not in files: continue   # a source without that plane leaves zeros: "no data" / no lit windows
+                with Image.open(dst / files[key]) as im:
+                    im.load()
+                    if im.mode == 'P':
+                        lut = np.array(im.getpalette()[0::3] + [0] * 256, np.uint8)[:256]
+                        im = Image.fromarray(lut[np.asarray(im)], 'L')
+                    elif key in ('indexed', 'paint') and im.mode != 'L': raise ValueError(f'{files[key]}: mode {im.mode}')
+                    elif key not in ('indexed', 'paint') and im.mode != 'RGBA': im = im.convert('RGBA')
+                    for (pg, (x, y, w, h)), (local, px, py) in zip(rects, places):
+                        if pg != src_page: continue
+                        crop = im.crop(((x - g) * k, (y - g) * k, (x + w + g) * k, (y + h + g) * k))
+                        canvas = canvases[(local, key)]
+                        canvas.paste(crop, ((px - g) * k, (py - g) * k))
+                        if canvas.crop((px * k, py * k, (px + w) * k, (py + h) * k)).tobytes() != im.crop((x * k, y * k, (x + w) * k, (y + h) * k)).tobytes():
+                            raise AssertionError('non-lossless cell frame transfer')
+        for local, (w, h) in enumerate(sizes):
+            page = first + local; names = {}
+            for key, k in planes:
+                name = f'mem4cell-{page}-{key}.png'
+                with (dst / name).open('xb') as f: canvases.pop((local, key)).save(f, format='PNG', compress_level=1)
+                names[key] = name
+            src_hd = {k: v for k, v in H[pages[0]].items() if k != 'compressed'}
+            A.append({'file': names['indexed'], 'width': w, 'height': h})
+            H.append({**src_hd, 'file': names['colour'], 'remap': names['paint'], 'width': w * scale, 'height': h * scale})
+            if ms:
+                m0 = next(mat_of(p) for p in pages if mat_of(p))
+                N['pages'][str(page)] = {**{k: v for k, v in m0.items() if k != 'compressed'}, 'file': names['material'], 'atlas': names['colour'],
+                                         'width': w * scale, 'height': h * scale, 'materialWidth': w * ms, 'materialHeight': h * ms,
+                                         'frames': sum(1 for r in records)}
+            if ws: W['pages'][str(page)] = names['windows']
+        dest = {key: (first + local, px, py) for key, (local, px, py) in zip(rects, places)}
+        for sid, field, i, pg, rect in records:
+            np_, x, y = dest[(pg, rect)]
+            f = L['sprites'][sid][field][i]; f['page'] = np_; f['rect'] = [x, y, rect[2], rect[3]]
+        moved.append({'from_pages': pages, 'new_pages': list(range(first, first + len(sizes))), 'frames': len(records), 'rects': len(rects)})
+    # Type page lists follow their sprites; explicit extra dependencies (pages no sprite of the type drew from) stay.
+    for t, spec in L['types'].items():
+        after = sprite_pages(L, spec)
+        spec['atlasPages'] = sorted(after | (set(spec.get('atlasPages', [])) - represented[t]))
+    record['cell_split'] = moved
+    return moved
 
 
 def collections_counter():
