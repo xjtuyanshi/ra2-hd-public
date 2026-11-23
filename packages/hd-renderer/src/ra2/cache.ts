@@ -385,13 +385,19 @@ export async function loadHdAtlas(base: string, ref: HdAtlasRef, upload?: PageUp
   ) => {
     // Without a usable variant the PNG request starts at once, as it always did (no await before it).
     if (!variants?.length || !upload?.formats?.length) return loadHdTexture(`${base}/${file}`, space, upload, channels);
-    let compressed = await variant(variants, space);
-    if (compressed && maskVariants?.length) {
-      const mask = await variant(maskVariants, NoColorSpace).catch(() => null);
-      if (mask) greyMask = mask;
+    // The grey mask is fetched beside the colour, not after it (mem5 round 2: one round trip less per painted page).
+    const maskLoad = maskVariants?.length ? variant(maskVariants, NoColorSpace).catch(() => null) : null;
+    let compressed = await variant(variants, space).catch((error) => {
+      void maskLoad?.then((mask) => mask?.dispose());
+      throw error;
+    });
+    if (maskLoad) {
+      const mask = await maskLoad;
+      if (compressed && mask) greyMask = mask;
       else {
+        mask?.dispose();
         // Without its mask the compressed page would decide paint differently from the PNG: take the PNG.
-        compressed.dispose();
+        compressed?.dispose();
         compressed = null;
       }
     }
@@ -518,6 +524,10 @@ export async function loadRa2Cache(base: string, options: Ra2CacheOptions = {}):
     // Upscaled composites already carry bled colours under their transparent border; only the raw scale-1 image
     // needs the dilation pass.
     // The colour-matched image has the same size and layout as ref.file.
+    // The compressed copy (when there is one) is fetched beside the PNG, not after the CPU passes (mem5 round 2).
+    const blockLoad = loadTerrainBlockVariant(base, materials, material.file, ref, options.blockFormats).catch(
+      () => null,
+    );
     const { texture } = await loadDilated(url(material.file), sliced, ref.scale > 1 ? 0 : 10, false);
     texture.colorSpace = SRGBColorSpace;
     texture.magFilter = LinearFilter;
@@ -598,7 +608,7 @@ export async function loadRa2Cache(base: string, options: Ra2CacheOptions = {}):
             .texture
         : null;
     // The CPU passes above (shore class) have read the decoded composite; from here the GPU may take a compressed copy.
-    const block = await loadTerrainBlockVariant(base, materials, material.file, ref, options.blockFormats);
+    const block = await blockLoad;
     let toneSource: { texture: Texture; level: number } | undefined;
     if (block) {
       block.texture.anisotropy = texture.anisotropy;
