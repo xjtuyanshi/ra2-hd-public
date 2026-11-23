@@ -102,19 +102,16 @@ class Store:
         print(f'  bc4 {label}: {png.name} {figures["psnr"]} dB max {figures["err_max"]} zero flips {figures["zero_flips"]} ({self.quality[key]["seconds"]} s)', flush=True)
         return out, self.quality[key]
 
-    def grey(self, colour: Path, paint: Path, hdtc: Path, label: str) -> dict:
-        """Grey-decision fit of a compressed colour page against its PNG (astc_hdtc.grey_decisions), cached."""
-        key = f'grey-{content_key(hdtc)}-{content_key(paint)}'
-        if key in self.quality: return self.quality[key]
-        with Image.open(colour) as im: src = np.asarray(im.convert('RGBA'))
-        with Image.open(paint) as im: pm = np.asarray(im.convert('L'))
-        dec = astc_hdtc.decode_level0(self.astcio, hdtc)[:src.shape[0], :src.shape[1]]
-        fig = astc_hdtc.grey_decisions(src, pm, dec)
-        del src, pm, dec
-        self.quality[key] = {**fig, 'label': label, 'source': os.path.realpath(colour)}
-        self.save()
-        print(f'  grey {label}: painted {fig["painted"]} non-grey {fig["nongrey_painted"]} tolerance {fig["tolerance"]:.5f} mismatches {fig["mismatches"]} (exact test {fig["mismatches_exact_test"]})', flush=True)
-        return self.quality[key]
+    def has_paint(self, paint: Path) -> bool:
+        key = f'paint-{content_key(paint)}'
+        if key not in self.quality:
+            with Image.open(paint) as im: self.quality[key] = {'any': bool(np.asarray(im.convert('L')).any())}
+            self.save()
+        return self.quality[key]['any']
+
+    def mask_exists(self, colour: Path) -> bool:
+        key = f'{content_key(colour)}-greymask'
+        return key in self.quality and (self.root / f'{key}.bc4.hdtc').exists()
 
     def grey_mask(self, colour: Path, label: str) -> tuple[Path, dict]:
         """BC4 HDTC of the colour PNG's non-grey texels (255 where any channel differs), see HdAtlasRef greyMask."""
@@ -242,7 +239,6 @@ def library_theatre(base: Path, out: Path, theatre: str, store: Store, policy: P
                 if kept_variants: hd['compressed'][k] = kept_variants
                 else: hd['compressed'].pop(k, None)
             if not hd['compressed']: hd.pop('compressed')
-            if not (hd.get('compressed') or {}).get('color'): hd.pop('greyTolerance', None)
     split_cell_frames(dst, L, N, W, rec)
     classes = page_classes(L)
     A, H = L['spriteAtlases'], L['spriteAtlasesHd']
@@ -257,14 +253,9 @@ def library_theatre(base: Path, out: Path, theatre: str, store: Store, policy: P
         if existing:
             # A variant the base farm already has (the infantry pages): kept; its grey test tolerance is fitted too.
             kept['already compressed'] += 1
-            fmt = existing[0]
-            if fmt.get('format') == 'astc4x4':
-                g = store.grey(dst / hd['file'], dst / hd['remap'], dst / fmt['file'], f'{theatre} page {p} {cls} (base variant)')
-                page_rec['grey'] = g
-                if g['mismatches'] <= policy.value.get('max_grey_mismatch_rate', 0) * max(1, g['painted']):
-                    hd['greyTolerance'] = g['tolerance']
-                elif policy.value.get('grey_mask') and not (hd.get('compressed') or {}).get('greyMask'):
-                    add_grey_mask(dst, hd, store, f'{theatre} page {p} {cls}', page_rec)
+            # Its painted texels decide grey/non-grey like the PNG only with a grey mask (ra2/sprites.ts): add one.
+            if not (hd.get('compressed') or {}).get('greyMask') and store.has_paint(dst / hd['remap']) and mask_allowed(store, policy, theatre, dst / hd['file']):
+                add_grey_mask(dst, hd, store, f'{theatre} page {p} {cls} (base variant)', page_rec)
         elif not policy.rule(cls).get('enabled'):
             kept[cls + ' (class kept uncompressed)'] += 1
         else:
@@ -273,22 +264,19 @@ def library_theatre(base: Path, out: Path, theatre: str, store: Store, policy: P
             target, fig = store.encode(dst / hd['file'], 'srgb', {}, f'{theatre} page {p} {cls}')
             encoded += 1
             ok = policy.passes(cls, fig)
-            masked = False
-            if ok:
-                g = store.grey(dst / hd['file'], dst / hd['remap'], target, f'{theatre} page {p} {cls}')
-                page_rec['grey'] = g
-                if g['mismatches'] > policy.value.get('max_grey_mismatch_rate', 0) * max(1, g['painted']):
-                    # A tolerance does not reproduce the PNG's decisions: the mask carries them (exact), else PNG.
-                    ok = masked = bool(policy.value.get('grey_mask'))
+            # A painted page needs its grey mask with the compressed colour (exact grey test); without one: PNG colour.
+            painted = ok and store.has_paint(dst / hd['remap'])
+            reason = None if ok else ' (page failed the gate)'
+            if painted and not mask_allowed(store, policy, theatre, dst / hd['file']):
+                ok, reason = False, ' (needs a grey mask; none made in this theatre: disk budget)'
             if ok:
                 name = Path(hd['file']).stem + '.astc4x4.hdtc'
                 link_variant(dst, name, target)
                 hd.setdefault('compressed', {})['color'] = [{'file': name, 'format': 'astc4x4'}]
-                if masked: add_grey_mask(dst, hd, store, f'{theatre} page {p} {cls}', page_rec)
-                else: hd['greyTolerance'] = page_rec['grey']['tolerance']
-                recorded[cls + (' (with grey mask)' if masked else '')] += 1
+                if painted: add_grey_mask(dst, hd, store, f'{theatre} page {p} {cls}', page_rec)
+                recorded[cls] += 1
             else:
-                kept[cls + (' (page failed the gate)' if not page_rec.get('grey') else ' (grey decisions differ)')] += 1
+                kept[cls + reason] += 1
             page_rec.update({'file': hd['file'], 'quality': fig, 'recorded': ok})
         # House paint: BC4 whatever the colour page is (an exact zero test, bounded error elsewhere).
         if policy.rule(paint_cls).get('enabled') and not (hd['width'] % 4 or hd['height'] % 4) and not (hd.get('compressed') or {}).get('remap'):
@@ -417,13 +405,18 @@ def split_cell_frames(dst: Path, L, N, W, record: dict, majority: float = 0.5):
     return moved
 
 
+def mask_allowed(store: Store, policy: Policy, theatre: str, colour: Path) -> bool:
+    """A grey mask may be made in the policy's 'grey_mask_new_in' theatres (all when absent); elsewhere only reused."""
+    where = policy.value.get('grey_mask_new_in')
+    return where is None or theatre in where or store.mask_exists(colour)
+
+
 def add_grey_mask(dst: Path, hd: dict, store: Store, label: str, page_rec: dict):
     target, fig = store.grey_mask(dst / hd['file'], label)
     if fig['zero_flips'] or fig['err_max']: raise AssertionError(f'{label}: the binary grey mask must code exactly')
     name = Path(hd['file']).stem + '.greymask.bc4.hdtc'
     link_variant(dst, name, target)
     hd.setdefault('compressed', {})['greyMask'] = [{'file': name, 'format': 'bc4'}]
-    hd.pop('greyTolerance', None)
     page_rec['grey_mask'] = fig
 
 

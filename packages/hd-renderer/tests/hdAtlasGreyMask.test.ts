@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { PNG_GREY_TOLERANCE, hdGreyTolerance } from '../src/ra2/sprites';
 import { loadHdAtlas } from '../src/ra2/cache';
 
 /** A complete-chain HDTC file of 4x4 blocks of `bytes` bytes, `size` texels square. */
@@ -22,13 +21,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('grey-encoded house paint test of HD pages', () => {
-  it('is exact unless the pair holds a recorded tolerance', () => {
-    expect(hdGreyTolerance({})).toBe(PNG_GREY_TOLERANCE);
-    expect(hdGreyTolerance({ greyTolerance: 6 / 255 })).toBe(6 / 255);
-  });
-
-  it('takes the recorded tolerance only with the compressed colour page, BC4 paint included', async () => {
+describe('grey mask and BC4 paint of HD pages', () => {
+  it('loads BC4 house paint with the colour page', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string) => ({ ok: true, arrayBuffer: async () => blocks(8, url.includes('paint') ? 8 : 16) })),
@@ -39,7 +33,6 @@ describe('grey-encoded house paint test of HD pages', () => {
       scale: 2,
       width: 8,
       height: 8,
-      greyTolerance: 2,
       compressed: {
         color: [{ file: 'p.hdtc', format: 'astc4x4' as const }],
         remap: [{ file: 'p-paint.hdtc', format: 'bc4' as const }],
@@ -47,7 +40,6 @@ describe('grey-encoded house paint test of HD pages', () => {
     };
     const upload = Object.assign(vi.fn(), { formats: ['astc4x4', 'bc4'] as const });
     const hd = await loadHdAtlas('/lib', ref, upload);
-    expect(hd.greyTolerance).toBe(2);
     expect((hd.remap as { isCompressedTexture?: boolean }).isCompressedTexture).toBe(true);
     hd.color.dispose();
     hd.remap.dispose();
