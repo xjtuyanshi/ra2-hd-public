@@ -1028,7 +1028,7 @@ export class HdRenderer {
     this.layerNodes = this.nodes;
     this.objects = new ObjectLayer(this.layerNodes);
     this.effects = new EffectsLayer(this.layerNodes, this.terrainDepth);
-    this.displayAddScene.add(this.effects.displayBeams.mesh);
+    this.displayAddScene.add(this.effects.displayBeams.mesh, this.effects.displayLines.mesh);
     this.emitters = new EmitterLayer(this.layerNodes);
     this.emissiveOverlay = new EmissiveOverlay(PIXELS_PER_CELL_EDGE);
     this.scene.onBeforeRender = () => this.emissiveOverlay.beginRender(this.renderer);

@@ -43,13 +43,15 @@ describe('Tesla coil and Tesla trooper bolts and glow timing', () => {
     const gold = specs[0]!.colour;
     expect(gold.x).toBeCloseTo(1, 3);
     expect(gold.y).toBeCloseTo(1, 3);
-    expect(gold.z).toBeCloseTo(Math.pow(85 / 255, 2.2), 4);
-    expect(gold.y).toBeGreaterThan(gold.z * 5);
+    // Round 2: faithful/native bolts are display-space one-pixel lines (display sRGB, not linear light).
+    expect(gold.z).toBeCloseTo(85 / 255, 4);
+    expect(gold.y).toBeGreaterThan(gold.z * 2.5);
+    expect(specs.every((spec) => spec.display === true && spec.flank === true)).toBe(true);
 
     // Default electric-blue bolt stays blue (B >> R, G).
     const blue = specs[1]!.colour;
     expect(blue.z).toBeCloseTo(1, 3);
-    expect(blue.z).toBeGreaterThan(blue.x * 5);
+    expect(blue.z).toBeGreaterThan(blue.x * 3);
 
     // BeamSegmentBuffer writes 1 white strand (strand 0) + 2 coloured strands (strands 1..2) in faithful/native mode.
     const buf = new BeamSegmentBuffer();
@@ -62,7 +64,7 @@ describe('Tesla coil and Tesla trooper bolts and glow timing', () => {
     const secondStrandBase = piecesPerStrand * 3;
     expect(buf.colour.array[secondStrandBase]).toBeCloseTo(1, 3);
     expect(buf.colour.array[secondStrandBase + 1]).toBeCloseTo(1, 3);
-    expect(buf.colour.array[secondStrandBase + 2]).toBeCloseTo(Math.pow(85 / 255, 2.2), 4);
+    expect(buf.colour.array[secondStrandBase + 2]).toBeCloseTo(85 / 255, 4);
   });
 
   it('tracks interpolated firer pose on active bolts without rebuilding when stationary', () => {

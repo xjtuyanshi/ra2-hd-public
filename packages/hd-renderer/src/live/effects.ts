@@ -588,11 +588,13 @@ export class LiveEffectsDriver {
       native.push({
         from,
         to,
-        colour: bolt ? toLinear(srgb) : laserDisplayAdd(srgb),
+        colour: bolt && this.style === 'enhanced' ? toLinear(srgb) : laserDisplayAdd(srgb),
         bolt,
         seed,
         // A laser is the engine's additive one-pixel line (LaserDrawClass, see yrHouseLaserColors): no soft halo.
-        ...(bolt ? {} : { flank: true, display: true }),
+        // Outside the enhanced style a bolt is the engine's EBolt: opaque one-pixel strands in display colour
+        // (ORIGINAL Tesla trooper strands are clear (82,80,255)-class blue-violet plus white; round 2 item 6).
+        ...(bolt ? (this.style === 'enhanced' ? {} : { flank: true, display: true }) : { flank: true, display: true }),
       });
       // Thick house lasers (Prism Tank/Tower, Thickness > 1): each further pass one engine pixel further out on both
       // sides at half the previous pass's colour, until every channel is below 8 (0x550F6A).

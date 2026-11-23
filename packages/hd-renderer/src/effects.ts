@@ -835,6 +835,8 @@ export class EffectsLayer {
   private readonly beams: BeamLayer;
   /** Lasers as display-space adds (BeamSpec.display), drawn by the renderer's display-add pass. */
   readonly displayBeams: BeamLayer;
+  /** Opaque one-pixel display lines (faithful EBolt strands: BeamSpec.display on a bolt), premultiplied over. */
+  readonly displayLines: BeamLayer;
   /** Live driver opt-in; sandbox and faithful beams retain their original geometry and shading. */
   enhancedBeams = false;
   /** Enhanced style: additive glow halos (bloomed) around a blast. */
@@ -1276,6 +1278,7 @@ export class EffectsLayer {
 
     this.beams = new BeamLayer(this.cameraRight, this.cameraUp, this.now);
     this.displayBeams = new BeamLayer(this.cameraRight, this.cameraUp, this.now);
+    this.displayLines = new BeamLayer(this.cameraRight, this.cameraUp, this.now, true);
 
     const noise = waterTextures().noise;
     // Enhanced glow halo: a soft Gaussian of fire light around the blast, white-yellow at the centre, orange outside,
@@ -1739,6 +1742,13 @@ export class EffectsLayer {
     m.blendDst = OneFactor;
     m.blendSrcAlpha = ZeroFactor;
     m.blendDstAlpha = OneFactor;
+    this.displayLines.mesh.name = 'hd-display-lines';
+    const o = this.displayLines.mesh.material as MeshBasicNodeMaterial;
+    o.blending = CustomBlending;
+    o.blendSrc = OneFactor;
+    o.blendDst = OneMinusSrcAlphaFactor;
+    o.blendSrcAlpha = OneFactor;
+    o.blendDstAlpha = OneMinusSrcAlphaFactor;
   }
 
   /** Route effect lights into a light field (they replace the point lights earlier versions used). */
@@ -2201,7 +2211,14 @@ export class EffectsLayer {
   setBeams(now: number, beams: readonly BeamSpec[], flash = true): void {
     const display = beams.filter((beam) => beam.display);
     this.beams.setBeams(display.length ? beams.filter((beam) => !beam.display) : beams, this.enhancedBeams);
-    this.displayBeams.setBeams(display, false);
+    this.displayBeams.setBeams(
+      display.filter((beam) => !beam.bolt),
+      false,
+    );
+    this.displayLines.setBeams(
+      display.filter((beam) => beam.bolt),
+      false,
+    );
     if (!flash) return;
     const light = GARNISH_LIGHTS.beam;
     const flashing = beams.some((beam) => beam.flash === false) ? beams.filter((beam) => beam.flash !== false) : beams;
@@ -2467,7 +2484,11 @@ export class BeamLayer {
   readonly mesh: InstancedMesh;
   private readonly buffer = new BeamSegmentBuffer();
 
-  constructor(cameraRight: ShaderNode, cameraUp: ShaderNode, now: ShaderNode = uniform(0)) {
+  /**
+   * `coverage`: flank strands write their one-pixel box as premultiplied coverage (alpha = box), for an "over" layer in
+   * the renderer's display pass (EffectsLayer.displayLines); otherwise alpha is 1 (additive layers ignore it).
+   */
+  constructor(cameraRight: ShaderNode, cameraUp: ShaderNode, now: ShaderNode = uniform(0), coverage = false) {
     const material = additive();
     // The quad's winding depends on the segment's direction on screen (the side vector is a cross product), so half of
     // all segments would face away from the camera: draw both sides.
@@ -2518,7 +2539,7 @@ export class BeamLayer {
         mx_noise_float(position.mul(e.noiseScale).add(vec3(now.mul(e.flickerRate), 0, 0))).mul(e.flicker),
       );
       const electric = vec3(hotCore).add(tint.mul(inner)).add(outer).mul(flicker);
-      return vec4(mix(original, electric, enhanced.max(0)), 1);
+      return vec4(mix(original, electric, enhanced.max(0)), coverage ? enhanced.lessThan(0).select(box, float(1)) : 1);
     })();
     this.mesh = new InstancedMesh(new PlaneGeometry(1, 1), material, BEAM_SEGMENTS);
     this.mesh.frustumCulled = false;
@@ -2619,7 +2640,8 @@ export class BeamSegmentBuffer {
           this.from.setXYZ(n, ax, ay, az);
           this.to.setXYZ(n, bx, by, bz);
           this.colour.setXYZ(n, white ? 1 : colour.x, white ? 1 : colour.y, white ? 1 : colour.z);
-          this.enhanced.setX(n, enhanced ? 1 : 0);
+          // A display bolt strand (BeamSpec.flank on a bolt) is the engine's one-pixel line: box only, no glow.
+          this.enhanced.setX(n, enhanced ? 1 : flank ? -1 : 0);
           n++;
           if (enhanced && i % ENHANCED.bolts.branchEvery === 0 && n < BEAM_SEGMENTS) {
             const branch = boltBranchOffset(branchRandom, this.branch);
