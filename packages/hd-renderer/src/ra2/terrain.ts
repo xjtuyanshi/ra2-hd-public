@@ -86,7 +86,7 @@ import type { TerrainBuild } from '../terrain';
 import type { ShaderNode } from '../tsl';
 import { LEVEL_HEIGHT, skipMirrorLayer } from '../world';
 import { NO_TILE, ra2Screen, type Ra2Cache, tileAtlasPixel } from './cache';
-import { plainGradeAt, sourceRatioAt, srgbScale, terrainGradeAt } from './mapLighting';
+import { plainGradeAt, srgbScale } from './mapLighting';
 import { SHORE_MAX, SHORE_MIN } from './shoreField';
 import { spriteLookFor } from './spriteLook';
 import { isWaterFamilyTile } from '../../../ra2-assets/src/waterMask';
@@ -463,7 +463,7 @@ export function buildRa2Terrain(cache: Ra2Cache): Ra2TerrainBuild {
         transformMean: meanCoordinates
           ? (mean, at) => {
               const world = texture(meanCoordinates, at).xz;
-              // The tone classifies by the map's [Lighting] alone (see mappedArtGrade's sourceRatio): light sources
+              // The tone classifies by the map's [Lighting] alone (the sources are applied after the grade, HdRenderer mapSourceRatio): light sources
               // (a radiation site's green) must not move a block's mean into the grass class.
               return srgbScale(mean, plainGradeAt(cache.mapLight, world));
             }
@@ -1004,18 +1004,12 @@ function mappedArtGrade(
   uv: ShaderNode,
   nodes: AtmosphereNodes,
   wet: ShaderNode = float(0),
-  sourceRatio: ShaderNode | null = null,
 ): ShaderNode {
   return Fn(() => {
     const result = source.toVar(),
       shade = nodes.alive.gradeCoverage(nodes.alive.coverage);
     If(nodes.cloudTone.strength.greaterThan(0), () => {
-      if (sourceRatio) {
-        // Tone the ground as lit by the map's [Lighting] alone, then put the light sources' share back (sRGB scale,
-        // clipped like the engine): a source's tint (a radiation site's green) is not re-graded as grass.
-        const plain: ShaderNode = srgbScale(source, sourceRatio);
-        result.assign(srgbScale(map.grade(plain, uv, shade, nodes.night, wet), float(1).div(sourceRatio.max(1e-3))));
-      } else result.assign(map.grade(source, uv, shade, nodes.night, wet));
+      result.assign(map.grade(source, uv, shade, nodes.night, wet));
     });
     return result;
   })();
@@ -1150,12 +1144,9 @@ function createPlainGround(cache: Ra2Cache, toneMap: CloudToneMap | null): MeshS
   const { colour: raw, uv } = sample('atlasUv', 'atlasRect');
   const nodes = cache.nodes ?? DEFAULT_ATMOSPHERE_NODES;
   return plainArtMaterial(
-    grassArt(srgbScale(raw.rgb, terrainGradeAt(cache.mapLight, positionWorld.xz)), raw.rgb, nodes),
+    grassArt(srgbScale(raw.rgb, plainGradeAt(cache.mapLight, positionWorld.xz)), raw.rgb, nodes),
     nodes,
-    toneMap
-      ? (colour) =>
-          mappedArtGrade(colour, toneMap, uv, nodes, float(0), sourceRatioAt(cache.mapLight, positionWorld.xz))
-      : undefined,
+    toneMap ? (colour) => mappedArtGrade(colour, toneMap, uv, nodes) : undefined,
   );
 }
 
@@ -1202,7 +1193,7 @@ function createMaterials(
   const wall = plainArtMaterial(
     srgbScale(
       mix(mix(color(0x5a5248), lower.rgb, lowerCover), upper.rgb, upperCover),
-      terrainGradeAt(cache.mapLight, positionWorld.xz),
+      plainGradeAt(cache.mapLight, positionWorld.xz),
     ),
     nodes,
     toneMap
@@ -1235,7 +1226,11 @@ function createMaterials(
   ground.cloudShadow = nodes.alive.shadow;
   const { uv, colour: raw, tap } = sample('atlasUv', 'atlasRect');
   // Tile art under the map's own light (see mapLighting.ts), as the engine draws it.
-  const grade: ShaderNode = terrainGradeAt(cache.mapLight, positionWorld.xz);
+  // Ground (silhouette class 0) takes the map's [Lighting] alone; the light sources' share (radiation, lamp posts) is
+  // applied after the display grade on the finished picture (HdRenderer: mapSourceRatio), as the engine multiplies
+  // the final palette colour. Applied here, the cinematic grade's contrast and saturation amplified a radiation site's
+  // green to G x1.68 and pushed blue to x0.72 (ORIGINAL x1.49 / x1.05; polish5 round 3).
+  const grade: ShaderNode = plainGradeAt(cache.mapLight, positionWorld.xz);
   const art: ShaderNode = vec4(grassArt(srgbScale(raw.rgb, grade), raw.rgb, nodes), raw.a);
   // The surface texture is linearly filtered for ordinary light dressing. Weather must not borrow paving from a
   // neighbouring road into a grass/sand cell; retain the established continuous night blend.
@@ -1660,15 +1655,7 @@ function createMaterials(
     const result = legacyAlbedo.toVar();
     If(nodes.cloudTone.strength.greaterThan(0).and(toneLand.greaterThan(0)), () => {
       let dressed: ShaderNode;
-      if (toneMap)
-        dressed = mappedArtGrade(
-          legacyAlbedo,
-          toneMap,
-          uv,
-          nodes,
-          shoreWetMask,
-          sourceRatioAt(cache.mapLight, positionWorld.xz),
-        );
+      if (toneMap) dressed = mappedArtGrade(legacyAlbedo, toneMap, uv, nodes, shoreWetMask);
       else {
         let mean: ShaderNode = vec3(0);
         for (const x of [-12, 12]) for (const y of [-6, 6]) mean = mean.add(tap(vec2(x, y)).mul(0.25));

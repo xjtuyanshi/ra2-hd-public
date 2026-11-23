@@ -42,6 +42,7 @@ import {
   renderOutput,
   screenUV,
   smoothstep,
+  step,
   texture,
   toneMapping,
   uniform,
@@ -95,6 +96,7 @@ import { buildWater, type WaterUniforms } from './water';
 import { buildRain, buildSnow, type RainSystem } from './weather';
 import { steepWeatherCells, WeatherGroundMask } from './weatherGroundMask';
 import { VOXEL_FILL } from './ra2/voxels';
+import { plainGradeAt, terrainGradeAt } from './ra2/mapLighting';
 import { INFANTRY_SHADOW_SOFT_OPACITY } from './ra2/sprites';
 import { groundFromHeights, setShadowGround, shadowShear, voxelShadowFor } from './ra2/voxelShadow';
 import { voxelLightingFor } from './ra2/vpl';
@@ -1526,6 +1528,18 @@ export class HdRenderer {
         toneMapper === 'faithful'
           ? renderOutput(vec4(mixed, 1), NoToneMapping)
           : renderOutput(vec4(composite, 1), TONE_MAPPERS[toneMapper]);
+    }
+    // The map's light sources (radiation sites, lamp posts) on the ground: the engine multiplies the final palette
+    // colour of terrain-class pixels by its per-channel cell light. Ground materials take the [Lighting] alone, and the
+    // sources' share (full / plain cell light, sRGB scale) is applied here to the graded display picture, on ground
+    // pixels only (silhouette class 0): applied before the grade, its contrast/saturation turned a radiation site's
+    // ORIGINAL x(1.04, 1.45, 1.05) into x(1.08, 1.68, 0.72) (polish5 round 3). Exactly 1 wherever no source reaches.
+    const mapLight = this.world?.mapLight;
+    if (mapLight && this.painterDepthEnabled && debugView === 'none') {
+      const codes: ShaderNode = scenePass.getTextureNode('physicalDepth').yz;
+      const ground: ShaderNode = float(1).sub(step(0.5 / SILHOUETTE_LEVELS, codes.x.add(codes.y)));
+      const ratio: ShaderNode = terrainGradeAt(mapLight, world.xz).div(plainGradeAt(mapLight, world.xz).max(1e-3));
+      output = vec4(output.rgb.mul(mix(vec3(1), ratio, ground)).min(1), 1);
     }
     const toe = float(1).sub(output.rgb.div(NIGHT_TOE)).max(0);
     // The night toe must not lift the blue channel of yellow self-lit art. MRT alpha is foreground coverage, not

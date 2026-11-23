@@ -708,10 +708,12 @@ describe('r186 vertex and uniform binding budget', () => {
           expect(exemption, label).not.toBeNull();
           const [, , flags, graded] = exemption!;
           expect(graded, label).toContain('mix(');
-          expect(graded!.match(/textureSample\(/g), label).toHaveLength(1);
+          // Two reads since polish5 round 3: the full cell light and, for flat ground-class cards, the light without
+          // sources (their sources' share is applied after the grade, HdRenderer).
+          expect(graded!.match(/textureSample\(/g), label).toHaveLength(2);
           // Objects: level + (light - 1), added like the engine's extra unit light, never the largest tint channel.
           expect(graded, label).toMatch(new RegExp(`\\.w \\+ \\( ${flags}\\.y - 1\\.0 \\)`));
-          expect(graded, label).toMatch(new RegExp(`\\.xyz \\* vec3<f32>\\( ${flags}\\.y \\)`));
+          expect(graded, label).toMatch(new RegExp(`\\* vec3<f32>\\( ${flags}\\.y \\)`));
           expect(graded, label).not.toContain('max(');
           // The look's added light (sun highlight, glass glint, mirrored sky) is scaled by what the map light does
           // to white, so a dark map darkens relit art as a whole; without material data there is nothing to scale.

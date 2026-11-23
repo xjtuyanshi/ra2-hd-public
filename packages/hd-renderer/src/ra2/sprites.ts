@@ -84,7 +84,7 @@ import {
 } from './unlitPalette';
 import { LEVEL_HEIGHT, PIXELS_PER_CELL_EDGE } from '../world';
 import { hdSupersampled, paletteRowOf, type HdAtlas, type Ra2Cache } from './cache';
-import { mapLightAt, srgbScale } from './mapLighting';
+import { mapLightAt, plainGradeAt, srgbScale } from './mapLighting';
 import { ENGINE_SHADOW_OPACITY } from './voxelShadow';
 import {
   WIDE_COVERAGE_TAPS,
@@ -654,10 +654,15 @@ class SpriteGraph {
     // keep the plain factor (their `light` is 1 in practice).
     const extraLight: ShaderNode = aFlags.y.sub(1);
     const mapLight: ShaderNode = mapLightAt(cache.mapLight, aLightSample);
+    // Flat cards (decals, smudges: silhouette class 0, the ground's) take the map's [Lighting] alone like the ground;
+    // the light sources' share is applied to the finished picture (HdRenderer mapSourceRatio), never twice.
+    const terrainLight: ShaderNode = cache.mapLight
+      ? mix(mapLight.rgb, plainGradeAt(cache.mapLight, aLightSample), step(0.5, aFlat))
+      : mapLight.rgb;
     const grade: ShaderNode = select(
       aGradeExempt.greaterThan(0.5),
       vec3(aFlags.y),
-      mix(mix(vec3(mapLight.a.add(extraLight)), mapLight.rgb.mul(aFlags.y), isFull), vec3(aFlags.y), isNone),
+      mix(mix(vec3(mapLight.a.add(extraLight)), terrainLight.mul(aFlags.y), isFull), vec3(aFlags.y), isNone),
     );
     const objectLit = (c: ShaderNode): ShaderNode => srgbScale(c, grade);
     // What the map's light does to white, in linear light: the look's added light (highlights, glints, mirrored sky)
