@@ -699,6 +699,9 @@ The renderer previously ignored the published RGB and drew both as green. Correc
 corrects the Desolator strand. HD interpolates the native curve with 64..512 segments, pins its first/last points
 to the observed weapon/target coordinates, and adds a soft core, halo and gentle intensity flow. Unlike native
 integer stepping, the final sine cannot move the endpoint off the target. No extra strand or impact splash is added.
+Outside the enhanced style a mind-control link is the engine's own one-pixel arc, which the host already shows (native
+overlay pixels, or the command overlay's redraw of the draw journal): `LiveBeams.nativeLinks` (`LiveViewOptions.nativeLinks`,
+set by the page when terrain passthrough keeps native overlays) stops the HD layer from drawing a second arc beside it.
 
 Mind-control links use the controller house's published colour and one 32-segment world-Z parabolic arch,
 `z(t) = lerp(source.z,target.z,t) + 4*arcHeight*t*(1-t)`, with native `arcHeight=512` leptons. A smooth highlight
