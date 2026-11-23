@@ -256,6 +256,27 @@ export function beamFade(progress: number, sustained = false): number {
 
 /** Quad width of a native line in world units (1.6 engine px: the one-pixel box plus its anti-aliased edges). */
 export const NATIVE_LINE_QUAD = 1.6 / PIXELS_PER_CELL_EDGE;
+/** Half width of the opaque box inside the quad, as a fraction of the quad: 0.5 engine px of the 1.6 px quad. */
+export const NATIVE_LINE_BOX_HALF = 0.5 / 1.6;
+/** Edge softening on each side of the box, as a fraction of the quad (0.05 engine px: well under a device pixel). */
+export const NATIVE_LINE_EDGE = 0.03;
+
+/**
+ * Cross-section of a native line: `box` is the covered width (one engine pixel), `quad` the drawn strip including the
+ * softened edges, both in engine px (across the line, in the camera plane) and in device px at `scale` device px per
+ * engine px (the canvas size over the engine view; devicePixelRatio times any scene scale). World units, not device
+ * pixels, size the strip, so the line is one engine pixel wide at any scale.
+ */
+export function nativeLineFootprint(scale: number): {
+  boxEngine: number;
+  quadEngine: number;
+  boxDevice: number;
+  quadDevice: number;
+} {
+  const quadEngine = NATIVE_LINE_QUAD * PIXELS_PER_CELL_EDGE;
+  const boxEngine = 2 * NATIVE_LINE_BOX_HALF * quadEngine;
+  return { boxEngine, quadEngine, boxDevice: boxEngine * scale, quadDevice: quadEngine * scale };
+}
 /** Native line capacity (segments). */
 export const NATIVE_LINE_CAPACITY = 2048;
 
@@ -304,7 +325,7 @@ export class LiveNativeLines {
     material.colorNode = Fn(() => {
       // positionGeometry.y in -0.5..0.5 spans 1.6 px: the box is |y| <= 0.5 px = 0.3125, edges softened by 0.1 px.
       const y: ShaderNode = varying(positionGeometry.y).abs();
-      const box: ShaderNode = smoothstep(0.3125 + 0.03, 0.3125 - 0.03, y);
+      const box: ShaderNode = smoothstep(NATIVE_LINE_BOX_HALF + NATIVE_LINE_EDGE, NATIVE_LINE_BOX_HALF - NATIVE_LINE_EDGE, y);
       // Native links sweep a house-colour -> white highlight along their 32 segments every 1.024 s (as LiveBeams).
       const phase: ShaderNode = fract(flow.add(varying(positionGeometry.x.add(0.5)).div(64)).sub(now.div(1.024)));
       const highlight: ShaderNode = phase
@@ -367,6 +388,12 @@ export class LiveBeams {
   private style: EffectStyle = 'faithful';
   /** Opaque one-pixel native lines (rad/chrono beams outside the enhanced style); add `lines.mesh` to the scene too. */
   readonly lines: LiveNativeLines;
+  /**
+   * The host already shows the engine's own mind-control link (its native pixels, or the command overlay's redraw of
+   * the same draw journal), so outside the enhanced style this layer does not draw a second one beside it. Two
+   * one-pixel arcs a fraction of a pixel apart read as one ~2 px band (polish5 R3-3). Set before the first update.
+   */
+  nativeLinks = false;
 
   constructor(cameraRight: ShaderNode, cameraUp: ShaderNode, now: ShaderNode) {
     this.lines = new LiveNativeLines(cameraRight, cameraUp, now);
@@ -572,6 +599,7 @@ export class LiveBeams {
     for (const link of links) {
       if (this.count >= BEAM_RIBBON_CAPACITY) break;
       if (this.style !== 'enhanced') {
+        if (this.nativeLinks) continue;
         // The ORIGINAL's link is an opaque one-pixel house-colour arc with a white highlight running along it
         // (live XMP27T8 pair, polish5), not a glowing 3-4 px band.
         const points = mindControlPoints(link);

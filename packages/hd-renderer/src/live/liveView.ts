@@ -342,6 +342,11 @@ export interface LiveViewOptions extends VoxelUnitsOptions {
   debugPlaceholders?: boolean;
   /** HD around the engine's own effects: 'faithful' (default) or 'enhanced' (see LiveEffectsDriver.style). */
   effects?: EffectStyle;
+  /**
+   * The host keeps the engine's own mind-control link visible (native overlay pixels or a command-overlay redraw), so
+   * the faithful effect style leaves it to them instead of drawing a second arc (LiveBeams.nativeLinks).
+   */
+  nativeLinks?: boolean;
   /** Optional RGBA flipbooks, enabled by default in enhanced style; false keeps native effect art. */
   effectsHd?: boolean;
   /** Opt-in raymarched blasts in enhanced style; defaults to off. */
@@ -1275,6 +1280,7 @@ export class LiveView {
     };
     this.liveBeams = new LiveBeams(hd.effects.cameraRight, hd.effects.cameraUp, hd.effects.now);
     this.root.add(this.liveBeams.mesh);
+    this.liveBeams.nativeLinks = options.nativeLinks === true;
     // Drawn in the renderer's display pass (final sRGB colour over the finished picture).
     hd.displayAddScene.add(this.liveBeams.lines.mesh);
     this.projectileTrails = new ProjectileTrails(

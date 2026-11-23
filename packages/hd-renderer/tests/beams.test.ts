@@ -26,6 +26,10 @@ import {
   BEAM_STRANDS,
   BEAM_RIBBON_CAPACITY,
   NATIVE_LINE_CAPACITY,
+  NATIVE_LINE_QUAD,
+  NATIVE_LINE_BOX_HALF,
+  NATIVE_LINE_EDGE,
+  nativeLineFootprint,
   type LiveRadBeam,
   type LiveWave,
   type LiveMindControlLink,
@@ -205,6 +209,51 @@ describe('HD native beam geometry and publications', () => {
     beams.update(effects(), 'enhanced', () => false);
     expect(beams.mesh.count).toBe(0);
     beams.dispose();
+  });
+
+  it('leaves the mind-control link to the host overlay when it keeps the engine link visible (one arc, not two)', () => {
+    const beams = layer();
+    beams.nativeLinks = true;
+    beams.update(effects([], [], [link]), 'faithful', () => true);
+    expect(beams.mesh.count).toBe(0);
+    expect(beams.lines.mesh.count).toBe(0);
+    // Other native lines are unaffected, and the enhanced style still draws its own ribbon.
+    const chrono = { ...rad, color: [128, 200, 255] as [number, number, number], period: 15, age: 7 };
+    beams.update(effects([chrono], [], [link]), 'faithful', () => true);
+    expect(beams.lines.mesh.count).toBe(nativeRadPoints(chrono).length - 1);
+    beams.update(effects([], [], [link]), 'enhanced', () => true);
+    expect(beams.mesh.count).toBe(LINK_SEGMENTS);
+    beams.dispose();
+  });
+
+  it('draws native lines one engine pixel wide at any device scale, across the line in the camera plane', () => {
+    for (const dpr of [1, 2, 2.5]) {
+      const footprint = nativeLineFootprint(dpr);
+      expect(footprint.boxEngine).toBeCloseTo(1, 9);
+      expect(footprint.boxDevice).toBeCloseTo(dpr, 9);
+      // Strip = box plus the softened edges only (1.6 engine px), not a doubled line.
+      expect(footprint.quadEngine).toBeCloseTo(1.6, 9);
+      expect(footprint.quadDevice).toBeCloseTo(1.6 * dpr, 9);
+      expect((NATIVE_LINE_BOX_HALF + NATIVE_LINE_EDGE) * 2 * footprint.quadEngine).toBeLessThan(1.2);
+    }
+    // The strip across a world line, projected on the screen, keeps its engine-pixel width for any line direction
+    // (the shader's `across` = axis x view direction, normalised).
+    const view = normal.clone();
+    for (const axis of [
+      right.clone(),
+      up.clone(),
+      right.clone().add(up).normalize(),
+      right.clone().addScaledVector(up, 3).addScaledVector(view, 0.5).normalize(),
+    ]) {
+      const across = new Vector3().crossVectors(axis, view).normalize();
+      const edge = across.multiplyScalar(2 * NATIVE_LINE_BOX_HALF * NATIVE_LINE_QUAD);
+      const screen = new Vector3(edge.dot(right), edge.dot(up), 0);
+      const lineOnScreen = new Vector3(axis.dot(right), axis.dot(up), 0).normalize();
+      // Perpendicular to the line on screen, one engine pixel long.
+      expect(Math.abs(screen.dot(lineOnScreen))).toBeLessThan(1e-9);
+      expect(screen.length() * PIXELS_PER_CELL_EDGE).toBeCloseTo(1, 9);
+    }
+    expect(NATIVE_LINE_QUAD * PIXELS_PER_CELL_EDGE).toBeCloseTo(1.6, 9);
   });
 
   it('pins the engine endpoints, bounds the sinusoidal amplitude and uses Period to phase the ribbon', () => {
