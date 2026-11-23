@@ -273,5 +273,15 @@ moved frames keep, and side-ordered bundling from a rules `Owner=` table. It req
 python3 -B packages/ra2-assets/python/test_library_repack.py
 ```
 
+`test_memory_farm.py` checks that block padding keeps every plane's texels and
+refs consistent, that cell-art frames move exactly (every plane, mip phase), the
+policy gate and that the base farm is never written; `test_astc_hdtc.py` checks
+mip rules and the HDTC layout. Tests that run the encoder need `ASTCIO` set to a
+built `tools/astcio` (macOS) and are skipped otherwise:
+
+```bash
+cd packages/ra2-assets/python && python3 -B -m unittest test_memory_farm test_astc_hdtc
+```
+
 See
 [Texture memory](remaster/TEXTURE_MEMORY.md) for commands and contract limits.

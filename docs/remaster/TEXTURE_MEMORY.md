@@ -40,6 +40,12 @@ python3 -B packages/ra2-assets/python/library_repack.py \
   --theaters desert lunar newurban snow temperate urban
 ```
 
+`--compact-below F` replaces the regrouping with compaction: a page whose frames
+(with their gutters) fill less than `F` of it is rewritten as one tight page with
+all of its frames, when that gives one smaller page; other pages stay. Page count
+and per-frame draws do not change. A compacted page never inherits the old page's
+compressed variants (they hold the old size and pixels).
+
 Pillow and NumPy must already be installed. The prepared library must hold an
 inline HD-reference array aligned with its indexed pages. The destination must not exist.
 An interrupted run leaves an incomplete new farm for inspection; it never
@@ -60,6 +66,19 @@ quality-review prototype, never an automatic replacement for existing farms.
 - A vehicle `index.json` may add `compressedTextures`, mapping relative image
   filenames to variant arrays. Variant filenames are relative to the image's
   containing directory, including for nested vehicle manifests.
+- A map's `materials.json` may add `terrainMapCompressed`, mapping the terrain
+  image a variant was encoded from (`terrainMap`, else the manifest's file) to a
+  variant array; a variant made from another file is never used. The live view
+  passes the adapter's block formats to the map load (`HdRenderer.adapterProfile`,
+  the WebGPU device requests every adapter feature), the PNG is still decoded for
+  the load's CPU passes (shore classification) and is not uploaded.
+
+Two optional variant fields describe files that only some loaders can sample, so
+other loaders skip them without a fetch: `levels: 1` (level 0 only, accepted by
+the HD effect page loader, which samples level 0 alone) and `width`/`height` (the
+picture padded with transparent texels at the right and bottom to the block size,
+accepted by the terrain loader, which scales its composite UVs to the stored size
+in the terrain and cloud-tone samplers).
 
 The loader checks the initialized backend's actual compression features or GL
 extensions. BC7/BC4 precede ASTC; BC3 is last. Unsupported variants are not fetched.
@@ -95,8 +114,52 @@ Vehicle PNG bitmaps retain the existing context-reupload lifetime and close on
 owner disposal. Mips remain for
 textures that may be minified; indexed textures and frame tables already omit them.
 
-The current block integration covers library sprites/materials, HD effects and
-vehicle colour/paint/emission pages. Whole-map terrain and vehicle shadow arrays
-retain their existing paths. Supporting BC7/ASTC upload does not establish encoder
+The current block integration covers library sprites/materials, HD effects,
+vehicle colour/paint/emission pages and the whole-map terrain. Vehicle shadow
+arrays retain their existing path.
+
+## ASTC farm builder and ledger
+
+`packages/ra2-assets/tools/astcio.swift` wraps macOS ImageIO's ASTC codec (build
+with `swiftc -O`; nothing is downloaded). ImageIO writes only 4x4 and 8x8 blocks
+and stores block rows bottom-up, so `astc_hdtc.py` encodes every level from the
+vertically flipped picture; its reader takes the first block as top-left, like
+the GPU. Mip levels follow the consumer's GPU mipmap generation: `srgb` (2x2
+average in linear light: library colour, terrain), `linear` (stored values:
+vehicle colour, data textures) or `none` (level 0 only: HD effect pages). With
+`measure`, level 0 is decoded by the same codec and compared to the source at
+1:1 (visible-texel PSNR, premultiplied PSNR, luma SSIM, p99/p99.9/max error,
+alpha flips at a cutout or at zero, and for material pages normal angle and
+specular-class changes).
+
+`packages/ra2-assets/python/memory_farm.py` builds a new overlay farm over any
+base farm in one command: compaction per theatre, cell-art frames (ore, overlays,
+smudges, trees) moved off pages that mostly hold other art, pages and vehicle
+parts not a multiple of the 4x4 block padded with transparent texels on every
+plane (sizes in the manifests follow; frame rects are unchanged), then ASTC 4x4
+variants for library colour pages, vehicle colour, HD effect pages and terrain
+images. A JSON policy enables classes and sets a per-page gate on the measured
+figures; a page that fails keeps only its PNG. Encoded and padded files live in a
+store named by source content hash, so rebuilding over a later base re-encodes
+only changed pages. Material pages, house paint, indexed pages, lit-window masks,
+cell art and UI are not compressed: on material pages ASTC 4x4 moved normals by
+up to 26 degrees (p99) and changed the specular class of about 6 % of texels;
+the masks are exact data; cell-art colour changed visibly in an earlier trial.
+
+```bash
+python3 -B packages/ra2-assets/python/memory_farm.py --base "$BASE_FARM" \
+  --out "$NEW_FARM" --store "$STORE_DIR" --astcio "$ASTCIO" --policy "$POLICY_JSON" \
+  --maps "$MAP_1" "$MAP_2"
+python3 -B packages/ra2-assets/python/farm_gpu_ledger.py "$NEW_FARM" "$MAP_1" \
+  --rules "$RULES_INI" --md ledger.md
+```
+
+`farm_gpu_ledger.py` estimates, offline, the GPU bytes each loader allocates for
+one map on a device with ASTC: per plane and mip rule, compressed payloads at
+their real size, vehicle projection parts and turret variants of the buildable
+types, effects, terrain, UI (upper bound) and render attachments (an estimate
+from earlier live allocation records, scaled by canvas pixels). Its `match3`
+scene (every type three sides can build plus what the map places, pages never
+evicted) is an upper bound, not a live measurement. Supporting BC7/ASTC upload does not establish encoder
 quality, Windows support, whole-match memory budgets, or first-appearance latency.
 Those require actual device, scene and native-resolution comparisons.
