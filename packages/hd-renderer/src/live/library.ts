@@ -41,6 +41,8 @@ export interface HdPageLook {
   windows: boolean;
   /** The page's scale is above HD_SUPERSAMPLE_ABOVE_SCALE (ra2/cache.ts); absent means false. */
   supersample?: boolean;
+  /** The page has a block-compressed colour variant with a grey mask (HdAtlas.greyMask); absent means false. */
+  greyMask?: boolean;
 }
 
 export interface IndexedPage {
@@ -403,8 +405,14 @@ export class LiveLibrary {
         materials: this.hasMaterialsPage(index),
         windows: this.hasWindowsPage(index),
         supersample: hdSupersampled({ scale: ref.scale }, 2),
+        ...(ref.compressed?.color?.length && (ref.compressed as { greyMask?: unknown[] }).greyMask?.length
+          ? { greyMask: true }
+          : {}),
       };
-      looks.set(`${look.paintSaturation}|${look.materials}|${look.windows}|${look.supersample}`, look);
+      looks.set(
+        `${look.paintSaturation}|${look.materials}|${look.windows}|${look.supersample}|${!!look.greyMask}`,
+        look,
+      );
     });
     return [...looks.values()];
   }
