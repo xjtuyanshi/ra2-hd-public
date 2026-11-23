@@ -11,6 +11,11 @@ generation of an sRGB texture: 2x2 average in linear light (alpha linear), size 
   python3 astc_hdtc.py --library <farm>/_library/<theatre> --astcio <path to astcio> [--pages 0 5 ...]
 The library directory must belong to a NEW farm: library.json there may be a symlink, which is replaced, never
 written through.
+
+Other page classes (memory_farm.py) use write_hdtc directly with the mip rule of their loader: 'srgb' (sRGB colour
+textures: library colour, terrain map), 'linear' (data or NoColorSpace textures whose mips the GPU averages as stored
+values: material pages, vehicle colour), 'none' (a texture sampled at level 0 only: HD effect pages). With `measure`
+it also decodes level 0 with the same codec and returns quality figures against the source (measure_pair).
 """
 from __future__ import annotations
 import argparse, json, math, struct, subprocess, tempfile
@@ -25,6 +30,9 @@ MAGIC = 0x43544448
 def srgb_to_linear(c):
     c = c / 255.0
     return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+
+
+SRGB_LUT = srgb_to_linear(np.arange(256, dtype=np.float32)).astype(np.float32)
 
 
 def linear_to_srgb(c):
@@ -44,38 +52,141 @@ def next_level(lin, alpha):
     return lin, alpha
 
 
-def encode_level(astcio, rgba: np.ndarray, tmp: Path) -> bytes:
+def encode_level(astcio, rgba: np.ndarray, tmp: Path, decode: bool = False):
+    """ASTC 4x4 payload of one level (block rows top-down); with `decode`, also the codec's own decode of it."""
     src, out = tmp / 'level.tiff', tmp / 'level.astc'
     Image.fromarray(rgba[::-1].copy(), 'RGBA').save(src)
-    subprocess.run([str(astcio), 'encode', str(src), str(out), '0x44', '1.0'], check=True, capture_output=True)
+    subprocess.run([str(astcio), 'encode', str(src), str(out), '0x44', '1.0'], check=True, capture_output=True, timeout=1800)
     data = out.read_bytes()
     if len(data) < 16 or struct.unpack('<I', data[:4])[0] != 0x5CA1AB13 or data[4:6] != b'\x04\x04':
         raise ValueError('astcio did not write a 4x4 ASTC file')
     h, w = rgba.shape[:2]
     if len(data) - 16 != math.ceil(w / 4) * math.ceil(h / 4) * 16:
         raise ValueError('unexpected ASTC payload size')
-    return data[16:]
+    decoded = None
+    if decode:
+        png = tmp / 'level-decoded.png'
+        subprocess.run([str(astcio), 'decode', str(out), str(png)], check=True, capture_output=True, timeout=1800)
+        with Image.open(png) as im:
+            # Its reader takes the first block as the top-left one (like the GPU): no flip back.
+            decoded = np.asarray(im.convert('RGBA'))
+        if decoded.shape != rgba.shape: raise ValueError('decoded level has another size')
+        png.unlink()
+    return data[16:], decoded
 
 
-def write_hdtc(astcio, png: Path, out: Path):
+def levels_of(rgba: np.ndarray, mips: str):
+    """The source and every mip level the loader would sample, generated like the GPU does for that texture."""
+    yield rgba
+    if mips == 'none': return
+    h, w = rgba.shape[:2]
+    if mips == 'srgb':
+        # A 256-entry table: an 8192 x 8192 page converts without whole-page float temporaries.
+        lin, alpha = SRGB_LUT[rgba[..., :3]], rgba[..., 3].astype(np.float32)
+    elif mips == 'linear':
+        lin, alpha = rgba[..., :3].astype(np.float32), rgba[..., 3].astype(np.float32)
+    else:
+        raise ValueError(f'unknown mip rule {mips}')
+    for _ in range(int(math.floor(math.log2(max(w, h))))):
+        lin, alpha = next_level(lin, alpha)
+        rgb = linear_to_srgb(lin) if mips == 'srgb' else np.clip(np.round(lin), 0, 255).astype(np.uint8)
+        yield np.dstack([rgb, np.clip(np.round(alpha), 0, 255).astype(np.uint8)])
+
+
+def write_hdtc(astcio, png: Path, out: Path, mips: str = 'srgb', measure: dict | None = None, pad_to=None):
+    """Write `out` (HDTC v1) from `png`. `measure` (options for measure_pair) returns quality figures of level 0.
+    `pad_to` (width, height): the picture is extended with transparent texels at the right and bottom to that size
+    (a texture whose size is not a multiple of the block; the loader then scales its UVs)."""
     with Image.open(png) as im:
         rgba = np.asarray(im.convert('RGBA'))
+    if pad_to and tuple(pad_to) != (rgba.shape[1], rgba.shape[0]):
+        if pad_to[0] < rgba.shape[1] or pad_to[1] < rgba.shape[0]: raise ValueError('pad_to is smaller than the picture')
+        rgba = np.pad(rgba, ((0, pad_to[1] - rgba.shape[0]), (0, pad_to[0] - rgba.shape[1]), (0, 0)))
     h, w = rgba.shape[:2]
-    levels = 1 + int(math.floor(math.log2(max(w, h))))
-    lin, alpha = srgb_to_linear(rgba[..., :3].astype(np.float32)), rgba[..., 3].astype(np.float32)
-    parts = [struct.pack('<5I', MAGIC, 1, w, h, levels)]
-    with tempfile.TemporaryDirectory() as d:
-        tmp = Path(d)
-        for level in range(levels):
-            if level:
-                lin, alpha = next_level(lin, alpha)
-                rgba = np.dstack([linear_to_srgb(lin), np.clip(np.round(alpha), 0, 255).astype(np.uint8)])
-            payload = encode_level(astcio, rgba, tmp)
-            parts += [struct.pack('<I', len(payload)), payload]
+    if w % 4 or h % 4: raise ValueError(f'{png}: {w}x{h} is not a multiple of the 4x4 block')
+    levels = 1 if mips == 'none' else 1 + int(math.floor(math.log2(max(w, h))))
     part = out.with_name(out.name + '.part')
-    with part.open('wb') as f:
-        for p in parts: f.write(p)
+    figures = None
+    with tempfile.TemporaryDirectory() as d, part.open('wb') as f:
+        tmp = Path(d)
+        f.write(struct.pack('<5I', MAGIC, 1, w, h, levels))
+        for i, level in enumerate(levels_of(rgba, mips)):
+            payload, decoded = encode_level(astcio, level, tmp, decode=measure is not None and i == 0)
+            if decoded is not None:
+                figures = measure_pair(rgba, decoded, **measure)
+                del decoded
+            if i == 0: del rgba
+            f.write(struct.pack('<I', len(payload))); f.write(payload)
     part.rename(out)  # an interrupted run leaves no truncated variant behind
+    return figures
+
+
+def measure_pair(src: np.ndarray, dec: np.ndarray, cutout: float | None = None, material: bool = False, rows: int = 1024):
+    """Quality of a decoded page against its source at 1:1, in row strips (one page in memory, never a float copy of it).
+
+    Visible texels: source alpha > 16. psnr_visible: RGB of visible texels; psnr_premult: premultiplied RGBA of every
+    texel; ssim_luma: mean SSIM (7x7 box) of premultiplied Rec.709 luma over visible texels; err_* in 0..255 levels,
+    largest RGB channel error of a visible texel. alpha_flips: texels whose alpha crosses `cutout` (a shader's cutout
+    threshold) or 0 vs non-zero (material pages: 'no data'). Material pages (R,G normal x/z, B specular class, A
+    occlusion with 0 = no data) also report the normal's angular error and texels whose specular class changes.
+    """
+    import cv2
+    cv2.setNumThreads(8)
+    h = src.shape[0]
+    hist = np.zeros(256, np.int64); sse_vis = 0.0; n_vis = 0; sse_pm = 0.0; ssim_sum = 0.0; amax = 0; flips = 0
+    nz_flips = 0; ang = np.zeros(181, np.int64); cls_changes = 0
+    pad = 4
+    for y0 in range(0, h, rows):
+        a0, a1 = max(0, y0 - pad), min(h, y0 + rows + pad)
+        s = src[a0:a1].astype(np.int16); d = dec[a0:a1].astype(np.int16)
+        core = slice(y0 - a0, y0 - a0 + min(rows, h - y0))
+        sc, dc = s[core], d[core]
+        vis = sc[..., 3] > 16
+        err = np.abs(sc[..., :3] - dc[..., :3]).max(axis=2)
+        hist += np.bincount(err[vis].ravel(), minlength=256)[:256]
+        diff = (sc[..., :3] - dc[..., :3]).astype(np.float64)
+        sse_vis += float((diff[vis] ** 2).sum()); n_vis += int(vis.sum())
+        pm_s = sc[..., :3].astype(np.float32) * sc[..., 3:4] / 255; pm_d = dc[..., :3].astype(np.float32) * dc[..., 3:4] / 255
+        sse_pm += float(((pm_s - pm_d) ** 2).sum() + ((sc[..., 3] - dc[..., 3]).astype(np.float64) ** 2).sum())
+        amax = max(amax, int(np.abs(sc[..., 3] - dc[..., 3]).max(initial=0)))
+        if cutout is not None:
+            t = cutout * 255
+            flips += int(((sc[..., 3] >= t) != (dc[..., 3] >= t)).sum())
+        nz_flips += int(((sc[..., 3] == 0) != (dc[..., 3] == 0)).sum())
+        # SSIM on the strip with its margin, kept for the core rows only.
+        def luma(x):
+            return (x[..., :3].astype(np.float32) @ np.array([0.2126, 0.7152, 0.0722], np.float32)) * (x[..., 3].astype(np.float32) / 255)
+        ls, ld = luma(s), luma(d)
+        k = (7, 7); C1, C2 = (0.01 * 255) ** 2, (0.03 * 255) ** 2
+        mu_s, mu_d = cv2.blur(ls, k), cv2.blur(ld, k)
+        var_s = cv2.blur(ls * ls, k) - mu_s ** 2; var_d = cv2.blur(ld * ld, k) - mu_d ** 2; cov = cv2.blur(ls * ld, k) - mu_s * mu_d
+        ssim = ((2 * mu_s * mu_d + C1) * (2 * cov + C2)) / ((mu_s ** 2 + mu_d ** 2 + C1) * (var_s + var_d + C2))
+        ssim_sum += float(ssim[core][vis].sum())
+        if material:
+            data = (sc[..., 3] > 0) & (dc[..., 3] > 0)
+            def normal(x):
+                nx = x[..., 0].astype(np.float32) / 127.5 - 1; nz = x[..., 1].astype(np.float32) / 127.5 - 1
+                ny = np.sqrt(np.clip(1 - nx * nx - nz * nz, 0, 1)); return np.stack([nx, ny, nz], -1)
+            ns, nd = normal(sc[data]), normal(dc[data])
+            deg = np.degrees(np.arccos(np.clip((ns * nd).sum(-1) / np.maximum(1e-6, np.linalg.norm(ns, axis=-1) * np.linalg.norm(nd, axis=-1)), -1, 1)))
+            ang += np.bincount(np.minimum(180, np.round(deg).astype(np.int64)), minlength=181)[:181]
+            classes = np.array([0.04, 0.08, 0.25, 1.0], np.float32) * 255
+            cs = np.abs(sc[data][..., 2:3].astype(np.float32) - classes).argmin(-1); cd = np.abs(dc[data][..., 2:3].astype(np.float32) - classes).argmin(-1)
+            cls_changes += int((cs != cd).sum())
+    def pct(hst, q):
+        total = hst.sum()
+        return int(np.searchsorted(np.cumsum(hst), q * total)) if total else 0
+    out = {'texels': int(src.shape[0] * src.shape[1]), 'visible': n_vis,
+           'psnr_visible': round(10 * math.log10(255 ** 2 / max(1e-9, sse_vis / max(1, 3 * n_vis))), 2),
+           'psnr_premult': round(10 * math.log10(255 ** 2 / max(1e-9, sse_pm / (4 * src.shape[0] * src.shape[1]))), 2),
+           'ssim_luma': round(ssim_sum / max(1, n_vis), 5),
+           'err_p99': pct(hist, 0.99), 'err_p999': pct(hist, 0.999), 'err_max': int(np.nonzero(hist)[0].max(initial=0)),
+           'alpha_err_max': amax, 'zero_alpha_flips': nz_flips}
+    if cutout is not None: out['cutout_flips'] = flips
+    if material:
+        out.update({'normal_deg_p99': pct(ang, 0.99), 'normal_deg_max': int(np.nonzero(ang)[0].max(initial=0)),
+                    'specular_class_changes': cls_changes})
+    return out
 
 
 def main():

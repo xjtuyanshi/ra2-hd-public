@@ -256,10 +256,12 @@ def repack(source, output, max_side=1024, bundle_below=0, keep_single_family=Tru
                             canvas.save(f, format='PNG', compress_level=1)
                         files[key] = name
                     library['spriteAtlases'].append({'file': files['indexed'], 'width': size_out[0], 'height': size_out[1]})
-                    hd = {**hd_ref, 'file': files['colour'], 'remap': files['paint'], 'width': size_out[0]*hd_ref['scale'], 'height': size_out[1]*hd_ref['scale']} if hd_ref else None
+                    # A compressed variant belongs to the old page's pixels and size: the new page has none until one is
+                    # written for it (astc_hdtc / memory_farm), else the loader would fetch it and fall back.
+                    hd = {**{k: v for k, v in hd_ref.items() if k != 'compressed'}, 'file': files['colour'], 'remap': files['paint'], 'width': size_out[0]*hd_ref['scale'], 'height': size_out[1]*hd_ref['scale']} if hd_ref else None
                     library.setdefault('spriteAtlasesHd', []).append(hd)
                     if valid_mat:
-                        normals['pages'][str(page)] = {**mat_ref, 'file': files['material'], 'atlas': files['colour'], 'width': hd['width'], 'height': hd['height'], 'materialWidth': size_out[0]*material_scale, 'materialHeight': size_out[1]*material_scale}
+                        normals['pages'][str(page)] = {**{k: v for k, v in mat_ref.items() if k != 'compressed'}, 'file': files['material'], 'atlas': files['colour'], 'width': hd['width'], 'height': hd['height'], 'materialWidth': size_out[0]*material_scale, 'materialHeight': size_out[1]*material_scale}
                     if win:
                         windows['pages'][str(page)] = files['windows']
                     page_meta.append({'page': page, 'source': old_page, 'family': family, 'size': size_out, 'scale': hd_ref['scale'] if hd_ref else 0})
