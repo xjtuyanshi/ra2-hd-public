@@ -1275,6 +1275,7 @@ export class LiveView {
     };
     this.liveBeams = new LiveBeams(hd.effects.cameraRight, hd.effects.cameraUp, hd.effects.now);
     this.root.add(this.liveBeams.mesh);
+    this.root.add(this.liveBeams.lines.mesh);
     this.projectileTrails = new ProjectileTrails(
       hd.effects.cameraRight,
       hd.effects.cameraUp,

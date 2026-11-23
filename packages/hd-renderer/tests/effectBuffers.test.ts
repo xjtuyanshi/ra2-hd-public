@@ -315,9 +315,9 @@ describe('bounded beam geometry', () => {
     }));
     driver.push({ anims: [], bullets: [], particleSystems: [], beams }, 1, 0, new Vector3());
     const specs = setBeams.mock.calls[0]![1] as BeamSpec[];
-    // Every laser is drawn as its centre line plus two side lines (LiveEffectsDriver.beamSpecs): 3 specs per beam.
-    const cores = specs.filter((_, i) => i % 3 === 0);
-    expect(specs).toHaveLength(3 * (BEAM_SEGMENTS + BEAM_LIGHTS));
+    // Every plain laser is one one-pixel line (LiveEffectsDriver.beamSpecs, polish5): 1 spec per beam.
+    const cores = specs;
+    expect(specs).toHaveLength(BEAM_SEGMENTS + BEAM_LIGHTS);
     expect(cores.slice(0, BEAM_SEGMENTS).map((spec) => spec.from.x)).toEqual(
       Array.from({ length: BEAM_SEGMENTS }, (_, i) => i),
     );

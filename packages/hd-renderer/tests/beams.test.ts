@@ -1,3 +1,4 @@
+import type { InstancedBufferAttribute } from 'three/webgpu';
 import { describe, expect, it, vi } from 'vitest';
 import {
   type BufferAttribute,
@@ -136,24 +137,37 @@ describe('HD native beam geometry and publications', () => {
     expect(nativeRadPoints({ ...rad, target: { x: 100_000, y: 512, z: 208 } })).toHaveLength(RAD_MAX_SEGMENTS + 1);
   });
 
-  it('uploads a single chrono strand in the published rules colour without a fabricated second strand or impact splash', () => {
+  it('draws a single chrono strand as an opaque one-pixel native line in the published rules colour (polish5)', () => {
     const beams = layer();
     const chrono = { ...rad, color: [128, 200, 255] as [number, number, number], period: 15, age: 7 };
     beams.update(effects([chrono]), 'faithful', () => false);
-    expect(beams.mesh.count).toBe(nativeRadPoints(chrono).length - 1);
-    const { from, to, appearance: a } = buffers(beams);
-    const expectedColor = [0.2158605, 0.5775804, 1];
-    expectedColor.forEach((value, i) => expect(a.getComponent(0, i)).toBeCloseTo(value, 6));
-    expect(a.getComponent(0, 9)).toBeGreaterThan(0.5);
-    expect(a.getComponent(0, 9)).toBeLessThan(1);
-    expect(new Vector3().fromBufferAttribute(from, 0).distanceTo(engineAnchor(256, 512, 104))).toBeLessThan(1e-6);
+    // Outside the enhanced style a type-1 ray is the engine's line (LiveNativeLines), not an additive ribbon.
+    expect(beams.mesh.count).toBe(0);
+    expect(beams.lines.mesh.count).toBe(nativeRadPoints(chrono).length - 1);
+    const lines = beams.lines as unknown as {
+      from: InstancedBufferAttribute;
+      to: InstancedBufferAttribute;
+      colour: InstancedBufferAttribute;
+    };
+    // Segment colour = RadColor x gain (0.5..1 with the height displacement), as display RGB -> linear.
+    const c = [0, 1, 2].map((i) => lines.colour.getComponent(0, i));
+    expect(c[2]).toBeGreaterThan(c[1]!);
+    expect(c[1]).toBeGreaterThan(c[0]!);
+    expect(c[2]).toBeLessThanOrEqual(1);
+    expect(c[2]).toBeGreaterThan(0.2);
+    expect(new Vector3().fromBufferAttribute(lines.from, 0).distanceTo(engineAnchor(256, 512, 104))).toBeLessThan(1e-6);
     expect(
-      new Vector3().fromBufferAttribute(to, beams.mesh.count - 1).distanceTo(engineAnchor(2304, 512, 208)),
+      new Vector3().fromBufferAttribute(lines.to, beams.lines.mesh.count - 1).distanceTo(engineAnchor(2304, 512, 208)),
     ).toBeLessThan(1e-6);
     beams.update(effects([{ ...chrono, color: [255, 0, 0] }]), 'faithful', () => false);
-    expect([0, 1, 2].map((i) => a.getComponent(0, i))).toEqual([1, 0, 0]);
+    expect(lines.colour.getComponent(0, 1)).toBe(0);
+    expect(lines.colour.getComponent(0, 0)).toBeGreaterThan(0.2);
     beams.update(effects([{ ...chrono, age: 15 }]), 'faithful', () => false);
-    expect(beams.mesh.count).toBe(0);
+    expect(beams.lines.mesh.count).toBe(0);
+    // The enhanced style keeps the glowing ribbon.
+    beams.update(effects([chrono]), 'enhanced', () => false);
+    expect(beams.mesh.count).toBe(nativeRadPoints(chrono).length - 1);
+    expect(beams.lines.mesh.count).toBe(0);
     beams.dispose();
   });
 
@@ -359,7 +373,8 @@ describe('HD native beam geometry and publications', () => {
     const beams = layer(),
       visible = () => false;
     beams.update(effects([rad], [wave]), 'faithful', visible);
-    expect(beams.mesh.count).toBe(nativeRadPoints(rad).length - 1 + 1 + 6 * RING_SEGMENTS);
+    expect(beams.mesh.count).toBe(1 + 6 * RING_SEGMENTS);
+    expect(beams.lines.mesh.count).toBe(nativeRadPoints(rad).length - 1);
     const flush = vi.spyOn((beams as unknown as { from: { flush(): void } }).from, 'flush');
     beams.update(effects([rad], [wave]), 'faithful', visible);
     expect(flush).not.toHaveBeenCalled();
@@ -391,7 +406,7 @@ describe('HD native beam geometry and publications', () => {
   it('lets type-1 rays and mind-control links follow native visibility while bounding their shared uploads', () => {
     const beams = layer();
     beams.update(effects([rad]), 'faithful', () => true);
-    expect(beams.mesh.count).toBe(nativeRadPoints(rad).length - 1);
+    expect(beams.lines.mesh.count).toBe(nativeRadPoints(rad).length - 1);
     const links = Array.from({ length: 130 }, (_, id) => ({ ...link, id }));
     beams.update(effects([], [], links), 'faithful', () => true);
     expect(beams.mesh.count).toBe(BEAM_RIBBON_CAPACITY);

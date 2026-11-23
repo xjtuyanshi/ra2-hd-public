@@ -1,5 +1,6 @@
 import {
   AdditiveBlending,
+  NormalBlending,
   Color as ThreeColor,
   DoubleSide,
   MeshBasicNodeMaterial,
@@ -248,6 +249,87 @@ export function beamFade(progress: number, sustained = false): number {
   return sustained ? 0.85 + 0.15 * Math.sin(Math.PI * clamp01(progress)) : 1 - clamp01(progress);
 }
 
+/** Quad width of a native line in world units (1.6 engine px: the one-pixel box plus its anti-aliased edges). */
+export const NATIVE_LINE_QUAD = 1.6 / PIXELS_PER_CELL_EDGE;
+/** Native line capacity (segments). */
+export const NATIVE_LINE_CAPACITY = 2048;
+
+/**
+ * Opaque one-engine-pixel lines in a solid colour, as the engine's RadBeam draws them (polish5): the ORIGINAL's
+ * Desolator/Chrono beam is a 1-px line whose pixels are REPLACED by RadColor scaled by the segment's height
+ * (live XMP27T8 pair: beam pixels (7,201,7) over grass), not an additive glow. The HD ribbon (12-px halo, white-hot core)
+ * drew a pale glowing band instead. Display colour is pre-divided by the exposure (displayScale) like the other lights.
+ */
+export class LiveNativeLines {
+  readonly mesh: InstancedQuad;
+  private readonly from = new DirtyAttribute(new Float32Array(NATIVE_LINE_CAPACITY * 3), 3);
+  private readonly to = new DirtyAttribute(new Float32Array(NATIVE_LINE_CAPACITY * 3), 3);
+  private readonly colour = new DirtyAttribute(new Float32Array(NATIVE_LINE_CAPACITY * 3), 3);
+  count = 0;
+
+  constructor(cameraRight: ShaderNode, cameraUp: ShaderNode, displayScale: ShaderNode) {
+    const material = new MeshBasicNodeMaterial();
+    material.transparent = true;
+    material.depthWrite = false;
+    material.blending = NormalBlending;
+    material.side = DoubleSide;
+    const a: ShaderNode = instancedBufferAttribute(this.from, 'vec3');
+    const b: ShaderNode = instancedBufferAttribute(this.to, 'vec3');
+    const tint: ShaderNode = instancedBufferAttribute(this.colour, 'vec3');
+    const width = float(NATIVE_LINE_QUAD);
+    const span: ShaderNode = length(b.sub(a));
+    material.positionNode = Fn(() => {
+      const axis: ShaderNode = span.greaterThan(1e-5).select(b.sub(a).div(span.max(1e-5)), cameraRight);
+      const across: ShaderNode = cross(axis, cross(cameraRight, cameraUp));
+      const side: ShaderNode = length(across).greaterThan(1e-4).select(normalize(across), cameraRight);
+      // Segments join end to end: half a pixel of overlap at each end, no round caps.
+      const along: ShaderNode = positionGeometry.x.add(0.5).mul(span);
+      return a.add(axis.mul(along)).add(side.mul(positionGeometry.y.mul(width)));
+    })();
+    material.colorNode = Fn(() => {
+      // positionGeometry.y in -0.5..0.5 spans 1.6 px: the box is |y| <= 0.5 px = 0.3125, edges softened by 0.1 px.
+      const y: ShaderNode = varying(positionGeometry.y).abs();
+      const box: ShaderNode = smoothstep(0.3125 + 0.0625, 0.3125 - 0.0625, y);
+      return vec4(tint.mul(displayScale), box);
+    })();
+    this.mesh = new InstancedQuad(material, NATIVE_LINE_CAPACITY);
+    this.mesh.name = 'live-native-lines';
+    this.mesh.frustumCulled = false;
+    this.mesh.renderOrder = 7;
+    this.mesh.count = 0;
+    this.mesh.visible = false;
+  }
+
+  reset(): void {
+    this.count = 0;
+  }
+
+  /** A polyline in one display colour per segment (sRGB 0..255). */
+  line(points: readonly Vector3[], srgb: readonly (readonly [number, number, number])[]): void {
+    for (let i = 1; i < points.length && this.count < NATIVE_LINE_CAPACITY; i++) {
+      const n = this.count++;
+      const a = points[i - 1]!,
+        b = points[i]!,
+        c = beamColor(srgb[i - 1] ?? srgb[0]!);
+      this.from.setXYZ(n, a.x, a.y, a.z);
+      this.to.setXYZ(n, b.x, b.y, b.z);
+      this.colour.setXYZ(n, c[0], c[1], c[2]);
+    }
+  }
+
+  flush(): void {
+    for (const attribute of [this.from, this.to, this.colour]) attribute.flush();
+    this.mesh.count = this.count;
+    this.mesh.visible = this.count > 0;
+  }
+
+  dispose(): void {
+    this.mesh.removeFromParent();
+    this.mesh.geometry.dispose();
+    (this.mesh.material as MeshBasicNodeMaterial).dispose();
+  }
+}
+
 /** One fixed GPU pool for all ribbons and ripple strokes; LiveView owns construction and disposal. */
 export class LiveBeams {
   readonly mesh: InstancedQuad;
@@ -260,8 +342,11 @@ export class LiveBeams {
   private count = 0;
   private publication = '';
   private style: EffectStyle = 'faithful';
+  /** Opaque one-pixel native lines (rad/chrono beams outside the enhanced style); add `lines.mesh` to the scene too. */
+  readonly lines: LiveNativeLines;
 
   constructor(cameraRight: ShaderNode, cameraUp: ShaderNode, now: ShaderNode) {
+    this.lines = new LiveNativeLines(cameraRight, cameraUp, this.displayScale);
     const material = new MeshBasicNodeMaterial();
     material.transparent = true;
     material.depthWrite = false;
@@ -392,6 +477,7 @@ export class LiveBeams {
     this.style = style;
     this.enhanced.value = style === 'enhanced' ? 1 : 0;
     this.count = 0;
+    this.lines.reset();
     for (const beam of rad) {
       if (this.count >= BEAM_RIBBON_CAPACITY) break;
       const style = radStyle(beam);
@@ -406,6 +492,14 @@ export class LiveBeams {
               ? 0.5 + Math.abs(radDisplacement(beam, (i + 1) / (points.length - 1)) / beam.amplitude) / 2
               : 0.5,
           );
+        if (this.style !== 'enhanced') {
+          // The engine's own look: an opaque one-pixel line of RadColor x gain (LiveNativeLines).
+          this.lines.line(
+            points,
+            gains.map((g) => beam.color.map((c) => Math.min(255, c * g)) as [number, number, number]),
+          );
+          continue;
+        }
         this.stroke(points, style, 1, beam.id, false, gains);
         continue;
       }
@@ -471,6 +565,7 @@ export class LiveBeams {
     for (const attribute of [this.from, this.to, this.appearance]) attribute.flush();
     this.mesh.count = this.count;
     this.mesh.visible = this.count > 0;
+    this.lines.flush();
   }
 
   private strands(
@@ -540,5 +635,6 @@ export class LiveBeams {
     this.mesh.removeFromParent();
     this.mesh.geometry.dispose();
     (this.mesh.material as MeshBasicNodeMaterial).dispose();
+    this.lines.dispose();
   }
 }
