@@ -265,9 +265,11 @@ export class LiveNativeLines {
   private readonly from = new DirtyAttribute(new Float32Array(NATIVE_LINE_CAPACITY * 3), 3);
   private readonly to = new DirtyAttribute(new Float32Array(NATIVE_LINE_CAPACITY * 3), 3);
   private readonly colour = new DirtyAttribute(new Float32Array(NATIVE_LINE_CAPACITY * 3), 3);
+  /** Mind-control link highlight phase of the segment ((i - 1) / 64), or -1 for a plain line. */
+  private readonly flow = new DirtyAttribute(new Float32Array(NATIVE_LINE_CAPACITY), 1);
   count = 0;
 
-  constructor(cameraRight: ShaderNode, cameraUp: ShaderNode, displayScale: ShaderNode) {
+  constructor(cameraRight: ShaderNode, cameraUp: ShaderNode, displayScale: ShaderNode, now: ShaderNode) {
     const material = new MeshBasicNodeMaterial();
     material.transparent = true;
     material.depthWrite = false;
@@ -276,6 +278,7 @@ export class LiveNativeLines {
     const a: ShaderNode = instancedBufferAttribute(this.from, 'vec3');
     const b: ShaderNode = instancedBufferAttribute(this.to, 'vec3');
     const tint: ShaderNode = instancedBufferAttribute(this.colour, 'vec3');
+    const flow: ShaderNode = instancedBufferAttribute(this.flow, 'float');
     const width = float(NATIVE_LINE_QUAD);
     const span: ShaderNode = length(b.sub(a));
     material.positionNode = Fn(() => {
@@ -290,7 +293,14 @@ export class LiveNativeLines {
       // positionGeometry.y in -0.5..0.5 spans 1.6 px: the box is |y| <= 0.5 px = 0.3125, edges softened by 0.1 px.
       const y: ShaderNode = varying(positionGeometry.y).abs();
       const box: ShaderNode = smoothstep(0.3125 + 0.0625, 0.3125 - 0.0625, y);
-      return vec4(tint.mul(displayScale), box);
+      // Native links sweep a house-colour -> white highlight along their 32 segments every 1.024 s (as LiveBeams).
+      const phase: ShaderNode = fract(flow.add(varying(positionGeometry.x.add(0.5)).div(64)).sub(now.div(1.024)));
+      const highlight: ShaderNode = phase
+        .mul(2)
+        .mul(smoothstep(0.5, 0.45, phase))
+        .mul(step(0, flow))
+        .min(1);
+      return vec4(mix(tint, vec3(1), highlight).mul(displayScale), box);
     })();
     this.mesh = new InstancedQuad(material, NATIVE_LINE_CAPACITY);
     this.mesh.name = 'live-native-lines';
@@ -304,8 +314,8 @@ export class LiveNativeLines {
     this.count = 0;
   }
 
-  /** A polyline in one display colour per segment (sRGB 0..255). */
-  line(points: readonly Vector3[], srgb: readonly (readonly [number, number, number])[]): void {
+  /** A polyline in one display colour per segment (sRGB 0..255); `link` adds the travelling white highlight. */
+  line(points: readonly Vector3[], srgb: readonly (readonly [number, number, number])[], link = false): void {
     for (let i = 1; i < points.length && this.count < NATIVE_LINE_CAPACITY; i++) {
       const n = this.count++;
       const a = points[i - 1]!,
@@ -314,11 +324,12 @@ export class LiveNativeLines {
       this.from.setXYZ(n, a.x, a.y, a.z);
       this.to.setXYZ(n, b.x, b.y, b.z);
       this.colour.setXYZ(n, c[0], c[1], c[2]);
+      this.flow.setX(n, link ? (i - 1) / 64 : -1);
     }
   }
 
   flush(): void {
-    for (const attribute of [this.from, this.to, this.colour]) attribute.flush();
+    for (const attribute of [this.from, this.to, this.colour, this.flow]) attribute.flush();
     this.mesh.count = this.count;
     this.mesh.visible = this.count > 0;
   }
@@ -346,7 +357,7 @@ export class LiveBeams {
   readonly lines: LiveNativeLines;
 
   constructor(cameraRight: ShaderNode, cameraUp: ShaderNode, now: ShaderNode) {
-    this.lines = new LiveNativeLines(cameraRight, cameraUp, this.displayScale);
+    this.lines = new LiveNativeLines(cameraRight, cameraUp, this.displayScale, now);
     const material = new MeshBasicNodeMaterial();
     material.transparent = true;
     material.depthWrite = false;
@@ -548,6 +559,13 @@ export class LiveBeams {
     }
     for (const link of links) {
       if (this.count >= BEAM_RIBBON_CAPACITY) break;
+      if (this.style !== 'enhanced') {
+        // The ORIGINAL's link is an opaque one-pixel house-colour arc with a white highlight running along it
+        // (live XMP27T8 pair, polish5), not a glowing 3-4 px band.
+        const points = mindControlPoints(link);
+        this.lines.line(points, [link.color], true);
+        continue;
+      }
       const color = beamColor(link.color);
       // The observer owns selection/capture-timer gating. A valid publication stays fully lit until removed.
       this.stroke(

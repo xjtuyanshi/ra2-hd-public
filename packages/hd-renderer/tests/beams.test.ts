@@ -25,6 +25,7 @@ import {
   BEAM_WIDTHS,
   BEAM_STRANDS,
   BEAM_RIBBON_CAPACITY,
+  NATIVE_LINE_CAPACITY,
   type LiveRadBeam,
   type LiveWave,
   type LiveMindControlLink,
@@ -178,7 +179,15 @@ describe('HD native beam geometry and publications', () => {
     expect(points.at(-1)).toEqual(engineAnchor(2304, 512, 208));
     expect(points[16]).toEqual(engineAnchor(1280, 512, 156 + 512));
     const beams = layer();
+    // Faithful/native style (polish5): an opaque one-pixel house-colour arc with the travelling highlight.
     beams.update(effects([], [], [link]), 'faithful', () => true);
+    expect(beams.mesh.count).toBe(0);
+    expect(beams.lines.mesh.count).toBe(LINK_SEGMENTS);
+    const native = beams.lines as unknown as { flow: InstancedBufferAttribute; colour: InstancedBufferAttribute };
+    expect(native.flow.getX(31)).toBe(31 / 64);
+    beamColor(link.color).forEach((value, i) => expect(native.colour.getComponent(0, i)).toBeCloseTo(value, 6));
+    // The enhanced style keeps the glowing ribbon below.
+    beams.update(effects([], [], [link]), 'enhanced', () => true);
     // The native auxiliary-link observer, rather than endpoint shroud filtering or a host timer, owns visibility.
     expect(beams.mesh.count).toBe(LINK_SEGMENTS);
     const { from, to, appearance: a } = buffers(beams);
@@ -189,10 +198,10 @@ describe('HD native beam geometry and publications', () => {
     expect(a.getComponent(0, 6) * PIXELS_PER_CELL_EDGE).toBeCloseTo(6, 6);
     expect(new Vector3().fromBufferAttribute(from, 0).distanceTo(engineAnchor(256, 512, 104))).toBeLessThan(1e-6);
     expect(new Vector3().fromBufferAttribute(to, 31).distanceTo(engineAnchor(2304, 512, 208))).toBeLessThan(1e-6);
-    beams.update(effects([], [], [{ ...link, selected: true, remainingFrames: 0 }]), 'faithful', () => true);
+    beams.update(effects([], [], [{ ...link, selected: true, remainingFrames: 0 }]), 'enhanced', () => true);
     expect(beams.mesh.count).toBe(LINK_SEGMENTS);
     expect(a.getComponent(0, 9)).toBe(1);
-    beams.update(effects(), 'faithful', () => false);
+    beams.update(effects(), 'enhanced', () => false);
     expect(beams.mesh.count).toBe(0);
     beams.dispose();
   });
@@ -409,13 +418,16 @@ describe('HD native beam geometry and publications', () => {
     expect(beams.lines.mesh.count).toBe(nativeRadPoints(rad).length - 1);
     const links = Array.from({ length: 130 }, (_, id) => ({ ...link, id }));
     beams.update(effects([], [], links), 'faithful', () => true);
+    expect(beams.lines.mesh.count).toBe(NATIVE_LINE_CAPACITY);
+    beams.update(effects([], [], links), 'enhanced', () => true);
     expect(beams.mesh.count).toBe(BEAM_RIBBON_CAPACITY);
     const changed = { ...link, target: { ...link.target, z: 416 } };
-    beams.update(effects([], [], [changed]), 'faithful', () => true);
+    beams.update(effects([], [], [changed]), 'enhanced', () => true);
     const { to } = buffers(beams);
     expect(new Vector3().fromBufferAttribute(to, 31).distanceTo(engineAnchor(2304, 512, 416))).toBeLessThan(1e-6);
     beams.update(undefined, 'faithful', () => true);
     expect(beams.mesh.count).toBe(0);
+    expect(beams.lines.mesh.count).toBe(0);
     beams.dispose();
   });
 });
