@@ -570,18 +570,6 @@ export class LiveBeams {
         this.bands.line(points, colours, false, 12);
         continue;
       }
-      if (wave.type === 'sonic' && this.style !== 'enhanced') {
-        // The ORIGINAL's sonic wave is one travelling patch of brightened water about 34 x 14 engine px, R unchanged,
-        // G +28, B +34 (Dolphin, S6 series: water (59,66,84) -> (59,95,122)), moving from the dolphin to its target.
-        // No ring outlines.
-        const centre = from.clone().lerp(to, clamp01(wave.progress));
-        const dir = to.clone().sub(from);
-        const half = 17 / PIXELS_PER_CELL_EDGE;
-        if (dir.lengthSq() > 1e-8) dir.normalize().multiplyScalar(half);
-        else dir.set(half, 0, 0);
-        this.bands.line([centre.clone().sub(dir), centre.clone().add(dir)], [[0, 28, 34]], false, 14);
-        continue;
-      }
       if (wave.type === 'magnetron') {
         this.strands({ ...wave, amplitude: 18, age: wave.progress * 20, period: 20 }, MAGNETRON_STYLE, fade);
         this.endpoints(from, to, MAGNETRON_STYLE, fade, wave.id);
