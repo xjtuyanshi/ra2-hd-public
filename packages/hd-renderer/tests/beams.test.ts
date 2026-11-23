@@ -383,10 +383,17 @@ describe('HD native beam geometry and publications', () => {
     const beams = layer(),
       visible = () => false;
     beams.update(effects([rad], [wave]), 'faithful', visible);
-    expect(beams.mesh.count).toBe(1 + 6 * RING_SEGMENTS);
+    // Faithful: the rad ray is a display line and the sonic wave one display patch (round 2); no ribbon geometry.
+    expect(beams.mesh.count).toBe(0);
+    expect(beams.bands.mesh.count).toBe(1);
     expect(beams.lines.mesh.count).toBe(nativeRadPoints(rad).length - 1);
     const flush = vi.spyOn((beams as unknown as { from: { flush(): void } }).from, 'flush');
     beams.update(effects([rad], [wave]), 'faithful', visible);
+    expect(flush).not.toHaveBeenCalled();
+    beams.update(effects([rad], [wave]), 'enhanced', visible);
+    expect(beams.mesh.count).toBe(nativeRadPoints(rad).length - 1 + 1 + 6 * RING_SEGMENTS);
+    flush.mockClear();
+    beams.update(effects([rad], [wave]), 'enhanced', visible);
     expect(flush).not.toHaveBeenCalled();
     beams.update(effects([{ ...rad, target: { ...rad.target, x: 2560 } }]), 'faithful', visible);
     expect(flush).toHaveBeenCalledOnce();
@@ -446,6 +453,18 @@ describe('HD native beam geometry and publications', () => {
     beams.update(effects([], [mag]), 'enhanced', () => false);
     expect(beams.bands.mesh.count).toBe(0);
     expect(beams.mesh.count).toBeGreaterThan(0);
+    beams.dispose();
+  });
+
+  it('draws the sonic wave as one travelling additive water patch without rings (round 2)', () => {
+    const beams = layer();
+    const sonic = { ...wave, type: 'sonic' as const, progress: 0.5 };
+    beams.update(effects([], [sonic]), 'faithful', () => false);
+    expect(beams.mesh.count).toBe(0);
+    expect(beams.bands.mesh.count).toBe(1);
+    const bands = beams.bands as unknown as { px: InstancedBufferAttribute; colour: InstancedBufferAttribute };
+    expect(bands.px.getX(0)).toBe(14);
+    expect(bands.colour.getComponent(0, 0)).toBe(0);
     beams.dispose();
   });
 });
