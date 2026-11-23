@@ -432,6 +432,9 @@ async function loadHdPage(
       upload.formats,
       SRGBColorSpace,
       size,
+      undefined,
+      // HdPageMesh samples level 0 only (see below): a level-0-only variant is a quarter of the PNG's texture.
+      { baseOnly: true },
     );
     if (compressed) {
       try {

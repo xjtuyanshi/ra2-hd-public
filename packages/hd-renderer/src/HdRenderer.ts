@@ -1,4 +1,5 @@
 import { CloudCoverageMap } from './cloudCoverageMap';
+import { supportedBlockFormats, type BlockFormat } from './compressedTexture';
 import type { CloudToneParams } from './cloudTone';
 import type { GroundToneParams } from './groundTone';
 import {
@@ -1061,11 +1062,27 @@ export class HdRenderer {
    * unavailable.
    */
   static async adapterLimits(): Promise<Record<string, number>> {
+    return (await HdRenderer.adapterProfile()).limits;
+  }
+
+  /**
+   * One adapter request for what a WebGPU device made from it will have: the raised limits and the block-compressed
+   * formats (the backend requests every feature the adapter offers, so the device has the adapter's formats). A host
+   * may start loading compressed art before the renderer exists; it checks the live backend once it does.
+   */
+  static async adapterProfile(): Promise<{ limits: Record<string, number>; blockFormats: BlockFormat[] }> {
     const gpu = (
-      navigator as Navigator & { gpu?: { requestAdapter(): Promise<{ limits: Record<string, number> } | null> } }
+      navigator as Navigator & {
+        gpu?: {
+          requestAdapter(): Promise<{ limits: Record<string, number>; features?: { has(s: string): boolean } } | null>;
+        };
+      }
     ).gpu;
     const adapter = await gpu?.requestAdapter().catch(() => null);
-    return HdRenderer.requiredLimitsFor(adapter?.limits);
+    return {
+      limits: HdRenderer.requiredLimitsFor(adapter?.limits),
+      blockFormats: adapter?.features ? supportedBlockFormats({ device: { features: adapter.features } }) : [],
+    };
   }
 
   /** The device limits worth raising to what an adapter offers (see adapterLimits); absent ones keep the default. */

@@ -17,6 +17,20 @@ class AstcHdtcTests(unittest.TestCase):
         lin, alpha = A.next_level(np.ones((1, 4, 3), np.float32), np.ones((1, 4), np.float32))
         self.assertEqual(lin.shape, (1, 2, 3))
 
+    def test_grey_decisions_fit_a_tolerance_between_decoded_greys_and_real_colour(self):
+        src = np.zeros((4, 8, 4), np.uint8); src[..., 3] = 255
+        src[:, :4, :3] = 120                       # grey-encoded paint
+        src[:, 4:, :3] = [200, 60, 60]             # baked red under paint
+        dec = src.copy(); dec[:, :2, 0] = 123      # block coding: 3 levels of spread on some greys
+        paint = np.full((4, 8), 255, np.uint8); paint[0] = 0
+        g = A.grey_decisions(src, paint, dec)
+        self.assertEqual((g['painted'], g['nongrey_painted'], g['mismatches']), (24, 12, 0))
+        self.assertEqual(g['mismatches_exact_test'], 6)
+        lin = lambda v: float(A.SRGB_LUT[v])
+        self.assertTrue(lin(123) - lin(120) < g['tolerance'] <= lin(200) - lin(60))
+        # A page whose paint is grey everywhere never needs the test: nothing counts as non-grey.
+        self.assertEqual(A.grey_decisions(src[:, :4], paint[:, :4], dec[:, :4])['tolerance'], 2.0)
+
     @unittest.skipUnless(os.environ.get('ASTCIO'), 'set ASTCIO to a built tools/astcio (macOS)')
     def test_hdtc_layout_and_top_down_blocks(self):
         with tempfile.TemporaryDirectory() as d:

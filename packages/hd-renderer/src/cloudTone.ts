@@ -225,10 +225,13 @@ export function cloudToneMeanNode(
   texel: ShaderNode,
   blockWidth: number,
   bounds: ShaderNode,
+  /** See CloudToneMapOptions.uvScale; absent leaves the node graph unchanged. */
+  uvScale?: readonly [number, number],
 ): ShaderNode {
   const offset = vec2(0.46, 0.19).mul(blockWidth).mul(texel);
+  const at = (point: ShaderNode): ShaderNode => (uvScale ? point.mul(vec2(uvScale[0], uvScale[1])) : point);
   const sample = (sign: number) =>
-    texture(map, clamp(uv.add(offset.mul(sign)), bounds.xy, bounds.zw)).level(float(Math.log2(blockWidth))).rgb;
+    texture(map, at(clamp(uv.add(offset.mul(sign)), bounds.xy, bounds.zw))).level(float(Math.log2(blockWidth))).rgb;
   return sample(1).add(sample(-1)).mul(0.5);
 }
 

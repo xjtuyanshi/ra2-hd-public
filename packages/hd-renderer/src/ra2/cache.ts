@@ -1,4 +1,4 @@
-import { loadBlockVariant, type CompressedSource } from '../compressedTexture';
+import { loadBlockVariant, type BlockFormat, type CompressedSource } from '../compressedTexture';
 import {
   ClampToEdgeWrapping,
   DataTexture,
@@ -58,7 +58,13 @@ export interface Ra2Cache {
   waterMask: DataTexture;
   /** Whole-map terrain composite (possibly AI-upscaled) and its water mask, when the cache provides one. */
   terrainMap?: {
-    texture: DataTexture;
+    /** The composite as decoded (a DataTexture) or its block-compressed variant (MapMaterials.terrainMapCompressed). */
+    texture: Texture;
+    /**
+     * Scale from composite UVs to the stored texture's when the compressed variant is padded to the block size (its
+     * picture sits at the top left); absent when the texture has the composite's own size.
+     */
+    uvScale?: readonly [number, number];
     waterMask: DataTexture;
     /** The terrain image contains a painted lake bed; only the enhanced water style uses bed optics. */
     waterBed: boolean;
@@ -215,11 +221,23 @@ export interface Ra2CacheOptions {
    * (timeSlice.ts); default: the page's own clock and next task. A map can be loaded while a match is on screen.
    */
   sliceClock?: SliceClock;
+  /**
+   * Block formats of the device that will draw the map (supportedBlockFormats), or a promise of them: with them the
+   * whole-map terrain loads its block-compressed variant when the sidecar names one (the PNG is still decoded for the
+   * load's CPU passes, never uploaded). Absent: the PNG is the texture, as always.
+   */
+  blockFormats?: readonly BlockFormat[] | Promise<readonly BlockFormat[]>;
 }
 
 /** Where an HD sprite atlas is recorded (manifest.spriteAtlasHd / library spriteAtlasesHd entries). */
 export interface HdAtlasRef {
-  compressed?: { color?: CompressedSource[]; remap?: CompressedSource[] };
+  /**
+   * greyMask: a single-channel mask of the colour PNG's non-grey texels (255 where any channel differs), as a block
+   * variant only. ra2/sprites.ts tells grey-encoded house paint from other painted texels by exact greyness, which a
+   * block-compressed colour page does not keep; with the compressed colour page the shader reads this mask instead,
+   * so painted texels decide as on the PNG. A compressed colour variant whose mask is listed but fails is not used.
+   */
+  compressed?: { color?: CompressedSource[]; remap?: CompressedSource[]; greyMask?: CompressedSource[] };
   file: string;
   remap: string;
   /**
@@ -256,6 +274,8 @@ export interface HdAtlas {
   scale?: number;
   /** House-paint saturation, 0..1; absent means 1 (no additional shader nodes). */
   paintSaturation?: number;
+  /** HdAtlasRef.compressed.greyMask, loaded only with the compressed colour variant. */
+  greyMask?: Texture;
 }
 
 /**
@@ -330,17 +350,12 @@ export async function loadHdTexture(
  * for decoding and `upload`.
  */
 export async function loadHdAtlas(base: string, ref: HdAtlasRef, upload?: PageUpload): Promise<HdAtlas> {
-  const loadAtlasPage = async (
-    file: string,
-    variants: CompressedSource[] | undefined,
-    space: Texture['colorSpace'],
-    channels: 'rgba' | 'red',
-  ) => {
+  const variant = async (variants: CompressedSource[] | undefined, space: Texture['colorSpace']) => {
     const compressed =
       variants?.length && upload?.formats?.length
         ? await loadBlockVariant(base, variants, upload.formats, space, [ref.width, ref.height])
         : null;
-    if (!compressed) return loadHdTexture(`${base}/${file}`, space, upload, channels);
+    if (!compressed) return null;
     try {
       await upload?.(compressed);
       return compressed;
@@ -349,18 +364,48 @@ export async function loadHdAtlas(base: string, ref: HdAtlasRef, upload?: PageUp
       throw error;
     }
   };
+  let greyMask: Texture | undefined;
+  const loadAtlasPage = async (
+    file: string,
+    variants: CompressedSource[] | undefined,
+    space: Texture['colorSpace'],
+    channels: 'rgba' | 'red',
+    maskVariants?: CompressedSource[],
+  ) => {
+    // Without a usable variant the PNG request starts at once, as it always did (no await before it).
+    if (!variants?.length || !upload?.formats?.length) return loadHdTexture(`${base}/${file}`, space, upload, channels);
+    let compressed = await variant(variants, space);
+    if (compressed && maskVariants?.length) {
+      const mask = await variant(maskVariants, NoColorSpace).catch(() => null);
+      if (mask) greyMask = mask;
+      else {
+        // Without its mask the compressed page would decide paint differently from the PNG: take the PNG.
+        compressed.dispose();
+        compressed = null;
+      }
+    }
+    return compressed ?? loadHdTexture(`${base}/${file}`, space, upload, channels);
+  };
   const pages = await Promise.allSettled([
-    loadAtlasPage(ref.file, ref.compressed?.color, SRGBColorSpace, 'rgba'),
+    loadAtlasPage(ref.file, ref.compressed?.color, SRGBColorSpace, 'rgba', ref.compressed?.greyMask),
     loadAtlasPage(ref.remap, ref.compressed?.remap, NoColorSpace, 'red'),
   ]);
   const failed = pages.find((page) => page.status === 'rejected');
   if (failed) {
     // Half a pair is no atlas: free the page that did load (its GPU texture or its bitmap).
     for (const page of pages) if (page.status === 'fulfilled') page.value.dispose();
+    greyMask?.dispose();
     throw failed.reason;
   }
   const [color, remap] = pages.map((page) => (page as PromiseFulfilledResult<Texture>).value) as [Texture, Texture];
-  return { color, remap, paintSaturation: ref.paintSaturation ?? 1, scale: ref.scale };
+  const compressed = (color as { isCompressedTexture?: boolean }).isCompressedTexture === true;
+  return {
+    color,
+    remap,
+    paintSaturation: ref.paintSaturation ?? 1,
+    scale: ref.scale,
+    ...(compressed && greyMask ? { greyMask } : {}),
+  };
 }
 
 /**
@@ -541,8 +586,15 @@ export async function loadRa2Cache(base: string, options: Ra2CacheOptions = {}):
         ? (await sliced(cliffFieldSteps(mask.bytes, shoreIgnore, mask.width, mask.height, ref.scale, downsample)))
             .texture
         : null;
+    // The CPU passes above (shore class) have read the decoded composite; from here the GPU may take a compressed copy.
+    const block = await loadTerrainBlockVariant(base, materials, material.file, ref, options.blockFormats);
+    if (block) {
+      block.texture.anisotropy = texture.anisotropy;
+      texture.dispose();
+    }
     terrainMap = {
-      texture,
+      texture: block?.texture ?? texture,
+      ...(block?.uvScale ? { uvScale: block.uvScale } : {}),
       waterMask: mask?.texture ?? emptyMask(),
       waterBed: material.waterBed,
       waterDetail,
@@ -605,6 +657,38 @@ export async function loadRa2Cache(base: string, options: Ra2CacheOptions = {}):
 }
 
 const PALETTE_ROWS = 128;
+
+/**
+ * The block-compressed copy of the terrain image `file` (MapMaterials.terrainMapCompressed[file]) for a device with
+ * `formats`, or null: no copy of that very file, no formats, or a copy that fails (the PNG then stays the texture).
+ * A copy padded to the block size comes with the scale from composite UVs to its own.
+ */
+export async function loadTerrainBlockVariant(
+  base: string,
+  materials: MapMaterials | null,
+  file: string,
+  ref: { width: number; height: number },
+  formats: Ra2CacheOptions['blockFormats'],
+): Promise<{ texture: Texture; uvScale?: readonly [number, number] } | null> {
+  const variants = materials?.terrainMapCompressed?.[file];
+  if (!variants?.length || !formats) return null;
+  const supported = await formats;
+  if (!supported.length) return null;
+  const texture = await loadBlockVariant(
+    base.replace(/\/$/, ''),
+    variants,
+    supported,
+    SRGBColorSpace,
+    [ref.width, ref.height],
+    undefined,
+    { padded: true },
+  );
+  if (!texture) return null;
+  const { width, height } = texture.image as { width: number; height: number };
+  return width === ref.width && height === ref.height
+    ? { texture }
+    : { texture, uvScale: [ref.width / width, ref.height / height] };
+}
 
 /** Default width of one painted water-surface tile, in screen units of 30 engine px (MapMaterials.waterSurfaceScale). */
 export const DEFAULT_WATER_SURFACE_SCALE = 13;
