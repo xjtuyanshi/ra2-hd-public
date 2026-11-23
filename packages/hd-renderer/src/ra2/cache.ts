@@ -243,6 +243,11 @@ export interface HdAtlasRef {
   height: number;
   /** House-paint saturation in linear light, 0..1; absent means 1. Preserves Rec.709 luminance. */
   paintSaturation?: number;
+  /**
+   * Grey test tolerance (0..2, in channel units) of the compressed colour variant: with it, the variant's painted
+   * texels take the same grey-encoded / non-grey decision as the PNG's (ra2/sprites.ts). Ignored for the PNG.
+   */
+  greyTolerance?: number;
 }
 
 /**
@@ -268,6 +273,8 @@ export interface HdAtlas {
   scale?: number;
   /** House-paint saturation, 0..1; absent means 1 (no additional shader nodes). */
   paintSaturation?: number;
+  /** HdAtlasRef.greyTolerance, present only when the colour page is the compressed variant. */
+  greyTolerance?: number;
 }
 
 /**
@@ -372,7 +379,14 @@ export async function loadHdAtlas(base: string, ref: HdAtlasRef, upload?: PageUp
     throw failed.reason;
   }
   const [color, remap] = pages.map((page) => (page as PromiseFulfilledResult<Texture>).value) as [Texture, Texture];
-  return { color, remap, paintSaturation: ref.paintSaturation ?? 1, scale: ref.scale };
+  const compressed = (color as { isCompressedTexture?: boolean }).isCompressedTexture === true;
+  return {
+    color,
+    remap,
+    paintSaturation: ref.paintSaturation ?? 1,
+    scale: ref.scale,
+    ...(compressed && typeof ref.greyTolerance === 'number' ? { greyTolerance: ref.greyTolerance } : {}),
+  };
 }
 
 /**

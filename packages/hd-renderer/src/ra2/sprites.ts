@@ -555,6 +555,18 @@ interface SpriteGraphFeatures {
 
 type SamplingClass = ReturnType<typeof samplingClass>;
 
+/** The exact grey test of PNG pages: any channel difference marks a texel as not grey-encoded paint. */
+export const PNG_GREY_TOLERANCE = 1e-6;
+
+/**
+ * Grey test tolerance of a loaded HD pair (HdAtlas.greyTolerance): only a block-compressed colour page has one. Block
+ * coding does not keep painted greys exactly grey (a block mixing paint and coloured art is coded in RGB), so the farm
+ * records, per compressed page, the tolerance under which its texels take the same grey/non-grey decision as its PNG.
+ */
+export function hdGreyTolerance(hd: Pick<HdAtlas, 'greyTolerance'>): number {
+  return hd.greyTolerance ?? PNG_GREY_TOLERANCE;
+}
+
 /**
  * The shader graph of sprite layers: the six pass materials every layer with the same features draws with, and the
  * slots their shader reads a layer's pages from (materialSlots.ts). A layer's materials are clones of these, so three
@@ -579,6 +591,8 @@ class SpriteGraph {
   readonly hdColour: ShaderNode;
   readonly hdRemap: ShaderNode;
   readonly hdScale = uniform(1);
+  /** The bound HD page's grey test tolerance (hdGreyTolerance). */
+  readonly hdGreyTolerance = uniform(PNG_GREY_TOLERANCE);
   readonly windowsPage: ShaderNode;
   readonly materialPage: ShaderNode;
   /** Per-instance anchor code of capture-enabled layers, for the materials that are captured. */
@@ -1246,7 +1260,10 @@ class SpriteGraph {
           // encoded grey paint for these sprites (keep its redraw shading); older pages have an empty mask or bake
           // the palette's red into a non-grey masked texel. Reuse the indexed taps for the owner's original ramp in
           // those places, retaining the HD colour/detail everywhere else. The weighted ramp also covers mask fringes.
-          const nonGrey: ShaderNode = step(1e-6, max(hdArt.r.sub(hdArt.g).abs(), hdArt.g.sub(hdArt.b).abs()));
+          const nonGrey: ShaderNode = step(
+            this.hdGreyTolerance,
+            max(hdArt.r.sub(hdArt.g).abs(), hdArt.g.sub(hdArt.b).abs()),
+          );
           const indexedFallback: ShaderNode = max(
             sourcePaint.mul(float(1).sub(step(1e-6, hdPaint))),
             indexedHousePaint.mul(step(1e-6, hdPaint)).mul(nonGrey),
@@ -2003,6 +2020,7 @@ export class SpriteLayer {
       if (hd) {
         graph.hdColour.value = hd.color;
         graph.hdRemap.value = hd.remap;
+        graph.hdGreyTolerance.value = hdGreyTolerance(hd);
       }
       if (windows) graph.windowsPage.value = windows;
       if (materials) graph.materialPage.value = materials.texture;
