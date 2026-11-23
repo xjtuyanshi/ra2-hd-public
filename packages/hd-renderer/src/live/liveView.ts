@@ -1458,33 +1458,22 @@ export class LiveView {
         );
     }
     // One graph family per house-paint saturation and minification filter (pages above 2x are supersampled).
-    // Block-compressed pages with a grey mask draw with graphs of their own (ra2/sprites.ts greyMask): warmed too
-    // (mem5 round 2: built on first use, they held the HD reveal of a compressed farm about 3 s).
-    const families = new Map<string, { paintSaturation: number; supersample: boolean; greyMask: boolean }>();
+    const families = new Map<string, { paintSaturation: number; supersample: boolean }>();
     for (const look of looks) {
       const supersample = !!look.supersample;
-      const greyMask = !!look.greyMask;
-      families.set(`${look.paintSaturation}|${supersample}|${greyMask}`, {
-        paintSaturation: look.paintSaturation,
-        supersample,
-        greyMask,
-      });
+      families.set(`${look.paintSaturation}|${supersample}`, { paintSaturation: look.paintSaturation, supersample });
     }
-    for (const { paintSaturation, supersample, greyMask } of families.values()) {
+    for (const { paintSaturation, supersample } of families.values()) {
       const hd: HdAtlas = {
         color: textures.colour,
         remap: textures.mask,
         paintSaturation,
         ...(supersample ? { scale: HD_SUPERSAMPLE_ABOVE_SCALE * 2 } : {}),
-        ...(greyMask ? { greyMask: textures.mask } : {}),
       };
       const mine = looks.filter(
-        (look) =>
-          look.paintSaturation === paintSaturation &&
-          !!look.supersample === supersample &&
-          !!look.greyMask === greyMask,
+        (look) => look.paintSaturation === paintSaturation && !!look.supersample === supersample,
       );
-      const key = `hd${paintSaturation}${supersample ? '-ss' : ''}${greyMask ? '-gm' : ''}`;
+      const key = `hd${paintSaturation}${supersample ? '-ss' : ''}`;
       add(`page-${key}`, (page) => captured(new SpriteLayer(this.cache, [], 1, page, hd, null, null, depth)));
       add(`cells-${key}`, (page) => occluder(new SpriteLayer(this.cache, [], 1, page, hd)));
       const materials = materialsWanted && mine.some((look) => look.materials);
