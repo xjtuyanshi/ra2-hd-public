@@ -30,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import numpy as np
 from PIL import Image
 import astc_hdtc
+import bc4
 from library_repack import repack, write_new
 
 Image.MAX_IMAGE_PIXELS = None
@@ -88,6 +89,33 @@ class Store:
         print(f'  encoded {label}: {png.name} {figures["psnr_visible"]} dB ssim {figures["ssim_luma"]} p999 {figures["err_p999"]} ({self.quality[key]["seconds"]} s)', flush=True)
         return out, self.quality[key]
 
+    def encode_bc4(self, png: Path, label: str) -> tuple[Path, dict]:
+        """BC4 HDTC of a single-channel mask (house paint), mip levels as the GPU makes them for R8."""
+        key = f'{content_key(png)}-bc4'
+        out = self.root / f'{key}.bc4.hdtc'
+        if out.exists() and key in self.quality: return out, self.quality[key]
+        t = time.monotonic()
+        figures = bc4.write_hdtc(png, out)
+        self.quality[key] = {**figures, 'label': label, 'source': os.path.realpath(png), 'codec': 'bc4',
+                             'seconds': round(time.monotonic() - t, 1), 'bytes': out.stat().st_size}
+        self.encoded += 1; self.save()
+        print(f'  bc4 {label}: {png.name} {figures["psnr"]} dB max {figures["err_max"]} zero flips {figures["zero_flips"]} ({self.quality[key]["seconds"]} s)', flush=True)
+        return out, self.quality[key]
+
+    def grey(self, colour: Path, paint: Path, hdtc: Path, label: str) -> dict:
+        """Grey-decision fit of a compressed colour page against its PNG (astc_hdtc.grey_decisions), cached."""
+        key = f'grey-{content_key(hdtc)}-{content_key(paint)}'
+        if key in self.quality: return self.quality[key]
+        with Image.open(colour) as im: src = np.asarray(im.convert('RGBA'))
+        with Image.open(paint) as im: pm = np.asarray(im.convert('L'))
+        dec = astc_hdtc.decode_level0(self.astcio, hdtc)[:src.shape[0], :src.shape[1]]
+        fig = astc_hdtc.grey_decisions(src, pm, dec)
+        del src, pm, dec
+        self.quality[key] = {**fig, 'label': label, 'source': os.path.realpath(colour)}
+        self.save()
+        print(f'  grey {label}: painted {fig["painted"]} non-grey {fig["nongrey_painted"]} tolerance {fig["tolerance"]:.5f} mismatches {fig["mismatches"]} (exact test {fig["mismatches_exact_test"]})', flush=True)
+        return self.quality[key]
+
     def padded(self, png: Path, size) -> Path:
         key = f'pad-{content_key(png)}-{size[0]}x{size[1]}.png'
         out = self.root / key
@@ -102,6 +130,16 @@ class Store:
         with part.open('wb') as f: canvas.save(f, format='PNG', compress_level=1)
         part.rename(out)
         return out
+
+
+def ours(store: 'Store', path: Path) -> bool:
+    """Whether a farm file was made by this tool (it resolves into the store)."""
+    return os.path.realpath(path).startswith(str(store.root) + os.sep)
+
+
+def drop_ours(store: 'Store', directory: Path, variants):
+    """--regate: the variants this tool recorded on an earlier pass are decided again; others (a base farm's) stay."""
+    return [v for v in variants or [] if not ours(store, directory / v['file'])]
 
 
 class Policy:
@@ -164,7 +202,8 @@ def block_multiple(scale: int) -> int:
     return 4 // math.gcd(4, max(1, scale))
 
 
-def library_theatre(base: Path, out: Path, theatre: str, store: Store, policy: Policy, compact_below: float, record: dict):
+def library_theatre(base: Path, out: Path, theatre: str, store: Store, policy: Policy, compact_below: float, record: dict,
+                    regate: bool = False):
     src = Path(os.path.realpath(base / '_library' / theatre))
     lib_root = realise(out, '_library')
     dst = lib_root / theatre
@@ -177,30 +216,66 @@ def library_theatre(base: Path, out: Path, theatre: str, store: Store, policy: P
     L = json.loads((dst / 'library.json').read_text())
     N = json.loads((dst / 'normals.json').read_text()) if (dst / 'normals.json').exists() else {'version': 1, 'pages': {}}
     W = json.loads((dst / 'windows.json').read_text()) if (dst / 'windows.json').exists() else None
+    if regate:
+        for hd in L['spriteAtlasesHd']:
+            if not hd or not hd.get('compressed'): continue
+            for k in ('color', 'remap'):
+                kept_variants = drop_ours(store, dst, hd['compressed'].get(k))
+                if kept_variants: hd['compressed'][k] = kept_variants
+                else: hd['compressed'].pop(k, None)
+            if not hd['compressed']: hd.pop('compressed')
+            if not (hd.get('compressed') or {}).get('color'): hd.pop('greyTolerance', None)
     split_cell_frames(dst, L, N, W, rec)
     classes = page_classes(L)
     A, H = L['spriteAtlases'], L['spriteAtlasesHd']
     padded, encoded, recorded, kept = [], 0, collections_counter(), collections_counter()
+    paint_cls = 'library paint (BC4)'
     for p in sorted(classes):
         cls = classes[p]
         hd = H[p] if p < len(H) else None
         if not hd or cls == 'cell art': continue
-        if (hd.get('compressed') or {}).get('color'):
-            kept['already compressed'] += 1; continue
-        if not policy.rule(cls).get('enabled'):
-            kept[cls + ' (class kept uncompressed)'] += 1; continue
-        if hd['width'] % 4 or hd['height'] % 4:
-            pad_page(dst, L, N, W, p, store); padded.append(p); hd = H[p]
-        target, fig = store.encode(dst / hd['file'], 'srgb', {}, f'{theatre} page {p} {cls}')
-        encoded += 1
-        if policy.passes(cls, fig):
-            name = Path(hd['file']).stem + '.astc4x4.hdtc'
-            link_variant(dst, name, target)
-            hd.setdefault('compressed', {})['color'] = [{'file': name, 'format': 'astc4x4'}]
-            recorded[cls] += 1
+        page_rec = rec.setdefault('pages', {}).setdefault(str(p), {'class': cls})
+        existing = (hd.get('compressed') or {}).get('color')
+        if existing:
+            # A variant the base farm already has (the infantry pages): kept; its grey test tolerance is fitted too.
+            kept['already compressed'] += 1
+            fmt = existing[0]
+            if fmt.get('format') == 'astc4x4':
+                g = store.grey(dst / hd['file'], dst / hd['remap'], dst / fmt['file'], f'{theatre} page {p} {cls} (base variant)')
+                hd['greyTolerance'] = g['tolerance']; page_rec['grey'] = g
+        elif not policy.rule(cls).get('enabled'):
+            kept[cls + ' (class kept uncompressed)'] += 1
         else:
-            kept[cls + ' (page failed the gate)'] += 1
-        rec.setdefault('pages', {})[str(p)] = {'class': cls, 'file': hd['file'], 'quality': fig, 'recorded': policy.passes(cls, fig)}
+            if hd['width'] % 4 or hd['height'] % 4:
+                pad_page(dst, L, N, W, p, store); padded.append(p); hd = H[p]
+            target, fig = store.encode(dst / hd['file'], 'srgb', {}, f'{theatre} page {p} {cls}')
+            encoded += 1
+            ok = policy.passes(cls, fig)
+            if ok:
+                g = store.grey(dst / hd['file'], dst / hd['remap'], target, f'{theatre} page {p} {cls}')
+                page_rec['grey'] = g
+                ok = g['mismatches'] <= policy.value.get('max_grey_mismatch_rate', 0) * max(1, g['painted'])
+            if ok:
+                name = Path(hd['file']).stem + '.astc4x4.hdtc'
+                link_variant(dst, name, target)
+                hd.setdefault('compressed', {})['color'] = [{'file': name, 'format': 'astc4x4'}]
+                hd['greyTolerance'] = page_rec['grey']['tolerance']
+                recorded[cls] += 1
+            else:
+                kept[cls + (' (page failed the gate)' if not page_rec.get('grey') else ' (grey decisions differ)')] += 1
+            page_rec.update({'file': hd['file'], 'quality': fig, 'recorded': ok})
+        # House paint: BC4 whatever the colour page is (an exact zero test, bounded error elsewhere).
+        if policy.rule(paint_cls).get('enabled') and not (hd['width'] % 4 or hd['height'] % 4) and not (hd.get('compressed') or {}).get('remap'):
+            target, fig = store.encode_bc4(dst / hd['remap'], f'{theatre} page {p} {paint_cls}')
+            ok = policy.passes(paint_cls, fig)
+            if ok:
+                name = Path(hd['remap']).stem + '.bc4.hdtc'
+                link_variant(dst, name, target)
+                hd.setdefault('compressed', {})['remap'] = [{'file': name, 'format': 'bc4'}]
+                recorded[paint_cls] += 1
+            else:
+                kept[paint_cls + ' (page failed the gate)'] += 1
+            page_rec['paint'] = {'quality': fig, 'recorded': ok}
     write_json(dst / 'library.json', L)
     write_json(dst / 'normals.json', N)
     if W is not None: write_json(dst / 'windows.json', W)
@@ -356,10 +431,15 @@ def pad_page(dst: Path, L, N, W, p: int, store: Store):
 
 
 # ---------------------------------------------------------------- vehicle projections
-def vehicles(base: Path, out: Path, store: Store, policy: Policy, record: dict):
+def vehicles(base: Path, out: Path, store: Store, policy: Policy, record: dict, regate: bool = False):
     vp = realise(out, 'vehicles-pages')
     index = json.loads((vp / 'index.json').read_text())
     variants = dict(index.get('compressedTextures') or {})
+    if regate:
+        for key in list(variants):
+            d = (vp / key).parent
+            variants[key] = [v for v in variants[key] if not ours(store, d / v['file'])]
+            if not variants[key]: del variants[key]
     rec = record.setdefault('vehicles', {'padded_parts': [], 'pages': {}})
     cls = 'vehicle colour'
     for t, file in sorted(index['types'].items()):
@@ -398,9 +478,14 @@ def vehicles(base: Path, out: Path, store: Store, policy: Policy, record: dict):
 
 
 # ---------------------------------------------------------------- effects
-def effects(base: Path, out: Path, store: Store, policy: Policy, record: dict):
+def effects(base: Path, out: Path, store: Store, policy: Policy, record: dict, regate: bool = False):
     eh = realise(out, '_library/common/effects-hd')
     lib = json.loads((eh / 'effects-hd.json').read_text())
+    if regate:
+        for page in lib['pages']:
+            kept_variants = drop_ours(store, eh, page.get('compressed'))
+            if kept_variants: page['compressed'] = kept_variants
+            else: page.pop('compressed', None)
     rec = record.setdefault('effects', {'pages': {}})
     cls = 'effects HD'
     for page in lib['pages']:
@@ -416,7 +501,7 @@ def effects(base: Path, out: Path, store: Store, policy: Policy, record: dict):
 
 
 # ---------------------------------------------------------------- terrain maps
-def terrain(base: Path, out: Path, maps, store: Store, policy: Policy, record: dict):
+def terrain(base: Path, out: Path, maps, store: Store, policy: Policy, record: dict, regate: bool = False):
     rec = record.setdefault('terrain', {})
     cls = 'terrain map'
     for name in maps:
@@ -426,6 +511,12 @@ def terrain(base: Path, out: Path, maps, store: Store, policy: Policy, record: d
         tm = M.get('terrainMap')
         if not tm: continue
         mat = json.loads((mapdir / 'materials.json').read_text()) if (mapdir / 'materials.json').exists() else {'version': 1}
+        if regate and mat.get('terrainMapCompressed'):
+            for f in list(mat['terrainMapCompressed']):
+                mat['terrainMapCompressed'][f] = drop_ours(store, mapdir, mat['terrainMapCompressed'][f])
+                if not mat['terrainMapCompressed'][f]: del mat['terrainMapCompressed'][f]
+            if not mat['terrainMapCompressed']: del mat['terrainMapCompressed']
+            write_json(mapdir / 'materials.json', mat)
         file = mat.get('terrainMap', tm['file'])
         w, h = tm['width'], tm['height']
         pad = (-(-w // 4) * 4, -(-h // 4) * 4)
@@ -448,6 +539,9 @@ def main():
     ap.add_argument('--maps', nargs='*', default=[])
     ap.add_argument('--steps', nargs='*', default=['library', 'vehicles', 'effects', 'terrain'])
     ap.add_argument('--compact-below', type=float, default=0.8)
+    ap.add_argument('--regate', action='store_true',
+                    help='the base is an earlier output of this tool: drop the variants it recorded and decide them again '
+                         'under --policy (encodes come from the store); use with --compact-below 0')
     a = ap.parse_args()
     base, out = a.base.absolute(), a.out.absolute()
     if out.exists() or out.is_symlink(): raise ValueError('the output farm must be new (rename an old one aside)')
@@ -458,17 +552,17 @@ def main():
     for item in sorted(base.iterdir()):
         (out / item.name).symlink_to(os.path.realpath(item))
     record = {'base': str(base), 'base_resolved': os.path.realpath(base), 'store': str(store.root), 'policy': policy.value,
-              'compact_below': a.compact_below, 'steps': a.steps, 'started': time.strftime('%Y-%m-%dT%H:%M:%S')}
+              'compact_below': a.compact_below, 'regate': a.regate, 'steps': a.steps, 'started': time.strftime('%Y-%m-%dT%H:%M:%S')}
     rec_path = out / 'memory-farm.json'
     def save():
         tmp = out / 'memory-farm.json.part'; tmp.write_text(json.dumps(record, indent=1)); tmp.rename(rec_path)
     try:
         if 'library' in a.steps:
             for t in a.theatres:
-                print(f'library {t}', flush=True); library_theatre(base, out, t, store, policy, a.compact_below, record); save()
-        if 'vehicles' in a.steps: print('vehicles', flush=True); vehicles(base, out, store, policy, record); save()
-        if 'effects' in a.steps: print('effects', flush=True); effects(base, out, store, policy, record); save()
-        if 'terrain' in a.steps: print('terrain', flush=True); terrain(base, out, a.maps, store, policy, record); save()
+                print(f'library {t}', flush=True); library_theatre(base, out, t, store, policy, a.compact_below, record, a.regate); save()
+        if 'vehicles' in a.steps: print('vehicles', flush=True); vehicles(base, out, store, policy, record, a.regate); save()
+        if 'effects' in a.steps: print('effects', flush=True); effects(base, out, store, policy, record, a.regate); save()
+        if 'terrain' in a.steps: print('terrain', flush=True); terrain(base, out, a.maps, store, policy, record, a.regate); save()
         record['status'] = 'complete'
     except BaseException as error:
         record['status'] = f'failed: {error!r}'

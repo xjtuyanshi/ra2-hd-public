@@ -75,6 +75,50 @@ def encode_level(astcio, rgba: np.ndarray, tmp: Path, decode: bool = False):
     return data[16:], decoded
 
 
+def decode_level0(astcio, hdtc: Path) -> np.ndarray:
+    """Level 0 of an ASTC 4x4 HDTC file, decoded by the same codec (RGBA, top row first)."""
+    b = hdtc.read_bytes()
+    magic, ver, w, h, levels = struct.unpack('<5I', b[:20]); n = struct.unpack('<I', b[20:24])[0]
+    head = struct.pack('<I', 0x5CA1AB13) + bytes([4, 4, 1]) + w.to_bytes(3, 'little') + h.to_bytes(3, 'little') + (1).to_bytes(3, 'little')
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / 'l0.astc').write_bytes(head + b[24:24 + n])
+        subprocess.run([str(astcio), 'decode', str(Path(d) / 'l0.astc'), str(Path(d) / 'l0.png')], check=True, capture_output=True, timeout=1800)
+        with Image.open(Path(d) / 'l0.png') as im: return np.asarray(im.convert('RGBA'))
+
+
+def grey_decisions(src: np.ndarray, paint: np.ndarray, dec: np.ndarray, rows: int = 512) -> dict:
+    """Fit the grey test tolerance of a compressed colour page (ra2/sprites.ts nonGrey) to its PNG's decisions.
+
+    The shader tests max(|r-g|, |g-b|) of the sampled colour, which an sRGB texture returns in linear light, against
+    1e-6 (PNG: any difference) or the page's tolerance. Over painted texels (paint > 0, alpha > 0) this returns the
+    linear tolerance that makes the most decoded texels decide like their source, and how many still differ."""
+    bins = 4096
+    grey_hist = np.zeros(bins + 1, np.int64); colour_hist = np.zeros(bins + 1, np.int64)
+    for y in range(0, src.shape[0], rows):
+        s, c, p = src[y:y + rows], dec[y:y + rows], (paint[y:y + rows] > 0) & (src[y:y + rows, :, 3] > 0)
+        ls, lc = SRGB_LUT[s[..., :3]], SRGB_LUT[c[..., :3]]
+        spread_s = np.maximum(np.abs(ls[..., 0] - ls[..., 1]), np.abs(ls[..., 1] - ls[..., 2]))
+        spread_c = np.maximum(np.abs(lc[..., 0] - lc[..., 1]), np.abs(lc[..., 1] - lc[..., 2]))
+        binned = np.minimum(bins, np.ceil(spread_c * bins).astype(np.int64))   # 0 only for an exact grey
+        nongrey = spread_s >= 1e-6
+        grey_hist += np.bincount(binned[p & ~nongrey], minlength=bins + 1)
+        colour_hist += np.bincount(binned[p & nongrey], minlength=bins + 1)
+    painted = int(grey_hist.sum() + colour_hist.sum())
+    # Tolerance t (bin k: spreads in bins >= k count as non-grey): mismatches = greys at or above k + colours below k.
+    greys_at_or_above = np.cumsum(grey_hist[::-1])[::-1]
+    colours_below = np.concatenate([[0], np.cumsum(colour_hist)[:-1]])
+    cost = greys_at_or_above + colours_below
+    cost = np.append(cost, colour_hist.sum())   # k = bins + 1: nothing is non-grey
+    # Among equally good tolerances the middle one (furthest from both kinds of texel); a page with no non-grey
+    # painted texel never needs the test (tolerance 2: no spread reaches it).
+    best = np.flatnonzero(cost == cost.min())
+    k = bins + 1 if colour_hist.sum() == 0 else int(best[len(best) // 2])
+    exact = int(greys_at_or_above[1] + colour_hist[0])   # the PNG's own test on the decoded colour
+    return {'painted': painted, 'nongrey_painted': int(colour_hist.sum()),
+            'tolerance': 2.0 if k > bins else max(1e-6, (k - 0.5) / bins), 'mismatches': int(cost[k]),
+            'mismatches_exact_test': exact}
+
+
 def levels_of(rgba: np.ndarray, mips: str):
     """The source and every mip level the loader would sample, generated like the GPU does for that texture."""
     yield rgba
