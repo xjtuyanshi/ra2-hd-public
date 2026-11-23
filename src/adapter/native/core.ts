@@ -727,8 +727,12 @@ export class NativeCore {
       !state.modal &&
       !state.menuVisible &&
       !state.moviePlaying
-    )
+    ) {
       this.battleResumedAt = performance.now();
+      // The dialogs are gone. A later dialog may get the same window handle (Wine reuses them), and a remembered
+      // snapshot window must not make getMenuHint skip that dialog's control list (the early score backdrop needs it).
+      this.snapshotDialogHwnd = null;
+    }
     this.inputState = state;
     if (state.modal || state.menuVisible || state.moviePlaying) this.finishRenderPublicationWait('interrupt');
     this.movieState = {

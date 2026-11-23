@@ -846,6 +846,37 @@ describe('native core session and presenter lifecycle', () => {
     core.postMessage(0x0201, 1, (30 << 16) | 20);
     expect(await core.getMenuHint()).toBeNull();
   });
+  it('forgets the last snapshot window once no dialog is up, so a dialog reusing that handle is enumerated', async () => {
+    const { core, agent } = setup();
+    agent.modal = true;
+    agent.menuSnapshot = {
+      generation: 38,
+      width: 800,
+      height: 600,
+      dialogHwnd: 262244,
+      complete: true,
+      moviePlaying: false,
+      pointer: { x: 0, y: 0 },
+      controls: [],
+    };
+    const start = core.start();
+    agent.hello();
+    await start;
+    agent.liveDialog = { hwnd: 262244, controlIds: [1684, 1672] };
+    expect((await core.getMenuSnapshot())?.dialogHwnd).toBe(262244);
+    expect(await core.getMenuHint()).toEqual({ dialogHwnd: 262244, controlIds: [] });
+    // A battle: no dialog is up (any input-state read observes it).
+    agent.modal = false;
+    agent.menuVisible = false;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(await core.getMenuHint()).toBeNull();
+    // The score dialog is created in a window with the same handle; the stale snapshot still names that handle.
+    agent.modal = true;
+    agent.menuVisible = true;
+    agent.liveDialog = { hwnd: 262244, controlIds: [1745, 1685, 1684, 1935] };
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(await core.getMenuHint()).toEqual({ dialogHwnd: 262244, controlIds: [1745, 1685, 1684, 1935] });
+  });
   it('retains picture-captured strings instead of substituting a later game-memory read', async () => {
     const { core, agent, policyFactory } = setup();
     const factory = vi.mocked(policyFactory).getMockImplementation()!;
