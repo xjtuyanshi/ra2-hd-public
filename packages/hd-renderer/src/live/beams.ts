@@ -240,9 +240,12 @@ function scaledStyle(style: StrokeStyle, scale: number): StrokeStyle {
   };
 }
 const MAGNETRON_STYLE = scaledStyle({ color: [0.8, 0.12, 1], hot: [1, 0.65, 1], widths: BEAM_WIDTHS }, 0.6);
+// The owner keeps the HD rings (round 2), checked against the ORIGINAL's sonic patch: that adds (0, +28, +34) to the
+// water (pale blue, no red) and never reaches white; the rings added (+48, +49, +50), neutral white up to 255. Same
+// rings, colour in the original's family: no red, about the original's added amount.
 const SONIC_STYLE: StrokeStyle = {
-  color: [0.42, 0.88, 1],
-  hot: [0.8, 1, 1],
+  color: [0, 0.32, 0.46],
+  hot: [0, 0.4, 0.55],
   widths: { halo: 3 / PIXELS_PER_CELL_EDGE, inner: 1.5 / PIXELS_PER_CELL_EDGE, core: 0 },
 };
 
