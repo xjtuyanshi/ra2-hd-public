@@ -13,7 +13,7 @@ import type { GameFileProvider } from '../../resources/contracts';
 import type { VmDiagnosticAction, VmDiagnostics } from '../vmDiagnostics';
 import type { GuestMemRecordResult } from '../memRecord';
 import type { VmPointerState } from '../vmShell';
-import type { MenuSnapshot } from '../../vm86/menuSnapshot';
+import type { MenuHint, MenuSnapshot } from '../../vm86/menuSnapshot';
 import type { GuestMemory, VmFrame } from '../../vm86/win32';
 import { GamePerformanceMeter } from '../gamePerformance';
 import { NativeConnection, NativeConnectionLostError } from './connection';
@@ -152,6 +152,10 @@ interface NativeInputState {
   modal?: boolean;
   menuVisible?: boolean;
   menuHwnd?: number;
+  /** The modal target window; full (non-minimal) reads only. */
+  dialogHwnd?: number;
+  /** Live controls of the modal target; full (non-minimal) reads only. */
+  controls?: { id?: number }[];
   moviePlaying?: boolean | null;
   movieOpens?: number;
   movieTotalMs?: number;
@@ -426,6 +430,9 @@ export class NativeCore {
   private checkingMirrorHealth = false;
   private inputState: NativeInputState = {};
   private menuSnapshotPending: Promise<MenuSnapshot | null> | null = null;
+  /** Window of the last complete picture-paired snapshot handed out; its controls need no live enumeration. */
+  private snapshotDialogHwnd: number | null = null;
+  private menuHintPending: Promise<MenuHint | null> | null = null;
   private renderPreparationPending: Promise<GameRenderPreparation | null> | null = null;
 
   constructor(
@@ -758,6 +765,63 @@ export class NativeCore {
   }
 
   async getMenuSnapshot(): Promise<MenuSnapshot | null> {
+    const snapshot = await this.readMenuSnapshot();
+    if (snapshot) this.snapshotDialogHwnd = snapshot.complete ? snapshot.dialogHwnd : null;
+    return snapshot;
+  }
+
+  /**
+   * The dialog that is up now, from the live window state rather than a painted picture. The picture-paired snapshot
+   * of a NEW dialog only exists after the game painted it once (about 0.6 s on the score page); until then the
+   * snapshot call keeps returning the previous dialog's. This enumerates the modal window's control ids (a full
+   * InputState read, only while the paint target is a dialog the last snapshot does not describe) so the page can
+   * recognise the dialog early. Same barriers as snapshots: null while dialog-changing input is outstanding.
+   */
+  async getMenuHint(): Promise<MenuHint | null> {
+    if (this.closed || !this.running || !this.hello?.limits.menuSnapshot || this.menuInputPending()) return null;
+    if (this.menuHintPending) return this.menuHintPending;
+    const pending = this.readMenuHint();
+    this.menuHintPending = pending;
+    void pending
+      .finally(() => {
+        if (this.menuHintPending === pending) this.menuHintPending = null;
+      })
+      .catch(() => undefined);
+    return pending;
+  }
+
+  private async readMenuHint(): Promise<MenuHint | null> {
+    const inputRevision = this.menuInputRevision;
+    const input = performance.now() - this.inputStateReadAt < 30 ? this.inputState : await this.readInputState();
+    const hwnd = input.menuHwnd;
+    if (
+      !(input.menuVisible ?? input.modal) ||
+      !hwnd ||
+      this.menuInputPending() ||
+      inputRevision !== this.menuInputRevision
+    )
+      return null;
+    if (hwnd === this.snapshotDialogHwnd) return { dialogHwnd: hwnd, controlIds: [] };
+    const state = this.observeInputState(
+      decodeJson(await this.connection.request(NativeMessageType.InputState)) as NativeInputState,
+    );
+    // The dialog changed while its controls were read, or the control list belongs to another window: no evidence.
+    if (
+      this.closed ||
+      !this.running ||
+      this.menuInputPending() ||
+      inputRevision !== this.menuInputRevision ||
+      state.menuHwnd !== hwnd ||
+      (state.dialogHwnd && state.dialogHwnd !== hwnd)
+    )
+      return null;
+    return {
+      dialogHwnd: hwnd,
+      controlIds: (state.controls ?? []).flatMap((control) => (Number.isInteger(control.id) ? [control.id!] : [])),
+    };
+  }
+
+  private async readMenuSnapshot(): Promise<MenuSnapshot | null> {
     if (this.closed || !this.running || !this.hello?.limits.menuSnapshot || this.menuInputPending()) return null;
     if (this.menuSnapshotPending) return this.menuSnapshotPending;
     const inputRevision = this.menuInputRevision;

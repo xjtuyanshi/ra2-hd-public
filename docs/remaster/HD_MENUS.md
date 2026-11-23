@@ -137,7 +137,17 @@ glyph by glyph against the game font's digit bitmaps. The page then draws the de
 rows, and only the typed prefix of each string (or the value read) at the game's position in the game's colours.
 Any read that matches neither (unknown side, half-painted row, unexplained ink, unreadable digits) hides the layer for
 that picture (`data-fallback` `score-uncertain` / `score-text-uncertain`, with `data-fallback-detail`).
-The art is fetched only when a score dialog is identified; the device-resolution pictures are released on any other
+The art is fetched when a score dialog is identified or, earlier, when a house of the running battle is defeated or the
+score dialog is hinted. The native host answers the menu snapshot of a NEW dialog with the previous dialog's snapshot
+until the game has painted the new one once (about 0.6 s on this page), so the verified page cannot start earlier. The
+host's live dialog state is read meanwhile (`VmShell.getMenuHint`: paint-target window plus the control ids created so
+far, over the same worker request channel as snapshots; null while dialog-changing input is outstanding): once a battle
+was seen and the hint lists the score dialog's Continue button 1745 and row frame 1935, `hdMenuScoreEarly.ts` lets the layer
+draw the side's backdrop and the shell frame (no rows, texts or buttons; `data-early="1"`). It stands down within a frame
+when a hint names another dialog or none, when the hint is older than 500 ms, or when a complete snapshot of that window
+is not the score dialog, and never covers a page the normal path already drew; a new battle or a dialog-changing input
+forgets it (window handles are reused). The verified page still waits for its picture-paired snapshot, then fills in rows
+and texts. The art is fetched only when a score dialog is identified, prefetched or hinted; the device-resolution pictures are released on any other
 page. Layer keys (`menus.json` `score`): `scale`, `size` [632, 568], `row` [x, y, w, h], `sides` {key: plain, bars
 (4x), plain1x, bars1x (original)}, `digits` (digit glyph rows of `game.fnt`). Without `score` the page stays original.
 The shell-art extractor `packages/ra2-assets` `shell-art` dumps named shapes and raw files (PCX) from the player's

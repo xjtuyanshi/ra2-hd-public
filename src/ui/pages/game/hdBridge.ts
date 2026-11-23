@@ -1810,6 +1810,9 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
                 ? 'native'
                 : 'faithful',
           nativeDetail: params.get('hd-native-detail') === 'mirror' ? 'mirror' : 'ignore',
+          // With terrain passthrough the game's own overlays (the mind-control link: native pixels, or the command
+          // overlay's redraw under hd-cmd=1) stay on screen; the HD layer must not draw a second link beside them.
+          nativeLinks: keyable && !passthroughUnsupported,
           // Development opt-in: retain the default effect cards unless explicitly selected.
           volumetricEffects: params.get('hd-fxvol') === 'ray' ? 'ray' : 'off',
           // Explicit water preset; unknown values retain the classic default.

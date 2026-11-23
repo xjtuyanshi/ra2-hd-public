@@ -266,6 +266,16 @@ const screens: { name: YrHdMenu; required: number[]; allowed: number[] }[] = [
   },
 ];
 
+/**
+ * The score dialog (264) as seen from the control ids of a dialog still being created (`MenuHint`): its Continue button
+ * (1745) and first row frame (1935) are created first and belong to no other known dialog (`screens` lists them for
+ * 'score' only). Enough to show its backdrop early; texts, rows and the HD page itself still wait for a complete,
+ * picture-paired snapshot (`identifyYrHdMenu`).
+ */
+export function yrScoreDialogUp(controlIds: readonly number[]): boolean {
+  return controlIds.includes(1745) && controlIds.includes(YR_SCORE_ROW_FRAMES[2]);
+}
+
 /** A complete known dialog is the unit of replacement, including disabled controls. */
 export function identifyYrHdMenu(snapshot: MenuSnapshot): YrHdMenu | null {
   if (
