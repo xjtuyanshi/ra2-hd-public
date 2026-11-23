@@ -289,6 +289,25 @@ describe('VmWorkerController request-scoped errors', () => {
     expect(core.calls).not.toContain('stop');
     controller.dispose();
   });
+  it('answers a menu hint request from the core, or with null when the core cannot tell', async () => {
+    const { controller, messages, core } = harness();
+    await controller.handleMessage({ type: 'init', config: config(), requestId: 1 });
+    messages.length = 0;
+    await controller.handleMessage({ type: 'menu-hint', requestId: 30 });
+    expect(messages).toEqual([{ type: 'menu-hint-reply', requestId: 30, value: null }]);
+    const hint = { dialogHwnd: 327780, controlIds: [1745, 1935] };
+    (core as unknown as { getMenuHint: () => Promise<typeof hint> }).getMenuHint = async () => hint;
+    messages.length = 0;
+    await controller.handleMessage({ type: 'menu-hint', requestId: 31 });
+    expect(messages).toEqual([{ type: 'menu-hint-reply', requestId: 31, value: hint }]);
+    vi.spyOn(core as unknown as { getMenuHint: () => Promise<unknown> }, 'getMenuHint').mockRejectedValue(
+      new Error('Native WebSocket closed'),
+    );
+    messages.length = 0;
+    await controller.handleMessage({ type: 'menu-hint', requestId: 32 });
+    expect(messages).toEqual([{ type: 'error', requestId: 32, message: 'Native WebSocket closed' }]);
+    controller.dispose();
+  });
   it('routes capture actions and correlates probe errors without stopping the VM', async () => {
     const { controller, messages, core } = harness();
     await controller.handleMessage({ type: 'init', config: config(), requestId: 1 });

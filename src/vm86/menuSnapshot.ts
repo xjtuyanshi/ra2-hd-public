@@ -61,6 +61,18 @@ export interface MenuControlSnapshot {
   };
 }
 
+/**
+ * What the host knows about the dialog that is up NOW, before its picture has been painted and captured (so before
+ * any complete `MenuSnapshot` of it exists; the snapshot a host returns meanwhile can still be the previous dialog's).
+ * Advisory only: it may authorise an early backdrop, never text, rows or input targets.
+ */
+export interface MenuHint {
+  /** The dialog window the game now paints into (a `MenuSnapshot.dialogHwnd` once its snapshot exists). */
+  dialogHwnd: number;
+  /** Control ids of the dialog as created so far (a dialog under construction lists a prefix). */
+  controlIds: readonly number[];
+}
+
 /** Unknown, truncated or changing dialog trees must retain the complete original picture. */
 export interface MenuSnapshot {
   /** Nonzero identity shared only with pictures captured with this exact complete control state. */

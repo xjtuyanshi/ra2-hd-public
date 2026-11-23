@@ -29,7 +29,7 @@ import { withGameSpeedOverride } from '../games/gameSpeed';
 import { SerialTaskQueue } from '../utils/serialTaskQueue';
 import { FrameBufferPool } from './frameBufferPool';
 import { supportedGame } from '../games/catalog';
-import type { MenuSnapshot } from '../vm86/menuSnapshot';
+import type { MenuHint, MenuSnapshot } from '../vm86/menuSnapshot';
 
 export interface VmWorkerCore {
   getDiagnostics(action: VmDiagnosticAction): Promise<VmDiagnostics>;
@@ -47,6 +47,7 @@ export interface VmWorkerCore {
   getRenderPreparation?(): Promise<GameRenderPreparation | null>;
   getCommandState(): Promise<GameCommandState | null>;
   getMenuSnapshot?(): Promise<MenuSnapshot | null>;
+  getMenuHint?(): Promise<MenuHint | null>;
   setGameSpeedFlag(value: number): number | null | Promise<number | null>;
   setTacticalPassthrough(flags: number): boolean | Promise<boolean>;
   /** Native picture credit is released only after presentation consumption. */
@@ -168,6 +169,7 @@ function requestIdOf(message: MainToWorkerMessage): number | undefined {
     case 'render-state':
     case 'command-state':
     case 'menu-snapshot':
+    case 'menu-hint':
     case 'init':
     case 'state':
     case 'guest-speed-flag':
@@ -313,6 +315,13 @@ export class VmWorkerController {
             type: 'menu-snapshot-reply',
             requestId: message.requestId,
             value: (await this.core?.getMenuSnapshot?.()) ?? null,
+          });
+          break;
+        case 'menu-hint':
+          this.post({
+            type: 'menu-hint-reply',
+            requestId: message.requestId,
+            value: (await this.core?.getMenuHint?.()) ?? null,
           });
           break;
         case 'render-preparation':

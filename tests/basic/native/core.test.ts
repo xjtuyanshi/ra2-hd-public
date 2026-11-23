@@ -59,6 +59,9 @@ class FakeAgent implements NativeWebSocket {
   modal = false;
   menuVisible: boolean | undefined;
   menuSnapshot: MenuSnapshot | null = null;
+  /** Live dialog state a full InputState read reports (control ids of the modal target); unset = legacy fake. */
+  liveDialog: { hwnd: number; controlIds: number[] } | null = null;
+  fullStateReads = 0;
   menuIdentity = false;
   moviePlaying: boolean | null | undefined;
   initial = new Uint8Array(NATIVE_PAGE_SIZE);
@@ -126,14 +129,21 @@ class FakeAgent implements NativeWebSocket {
         json({
           modal: this.modal,
           menuVisible: this.menuVisible,
-          menuHwnd: this.menuSnapshot?.dialogHwnd,
+          menuHwnd: this.liveDialog?.hwnd ?? this.menuSnapshot?.dialogHwnd,
+          ...(this.liveDialog && request.payload.length === 0
+            ? { dialogHwnd: this.liveDialog.hwnd, fullRead: ++this.fullStateReads }
+            : {}),
           moviePlaying: this.moviePlaying,
           x: 0,
           y: 0,
           lastMessage: 0,
           lastKeyMessage: 0,
           lastKeyVirtualKey: 0,
-          controls: [{ id: 12, class: 'ListBox', list: { count: 2, selection: 0, topIndex: 0, itemHeight: 19 } }],
+          controls: this.liveDialog
+            ? request.payload.length === 0
+              ? this.liveDialog.controlIds.map((id) => ({ id, class: 'Static' }))
+              : []
+            : [{ id: 12, class: 'ListBox', list: { count: 2, selection: 0, topIndex: 0, itemHeight: 19 } }],
         }),
       );
     } else this.emit(request.type, request.id);
@@ -794,6 +804,47 @@ describe('native core session and presenter lifecycle', () => {
     expect(await core.getMenuSnapshot()).toEqual(agent.menuSnapshot);
     core.setKeyState(13, true);
     expect(await core.getMenuSnapshot()).toBeNull();
+  });
+  it('reports the live dialog and its control ids before any snapshot of it exists, and reads only what is missing', async () => {
+    const { core, agent } = setup();
+    agent.modal = true;
+    // The previous dialog's picture-paired snapshot is all the agent has: generation 38, another window.
+    agent.menuSnapshot = {
+      generation: 38,
+      width: 800,
+      height: 600,
+      dialogHwnd: 262244,
+      complete: true,
+      moviePlaying: false,
+      pointer: { x: 0, y: 0 },
+      controls: [],
+    };
+    const start = core.start();
+    agent.hello();
+    await start;
+    // Nothing handed out yet and the paint target is the same window: no live enumeration is needed or made.
+    agent.liveDialog = { hwnd: 262244, controlIds: [1684, 1672] };
+    expect((await core.getMenuHint())?.controlIds).toEqual([1684, 1672]);
+    expect(await core.getMenuSnapshot()).toEqual(agent.menuSnapshot);
+    // The snapshot now describes window 262244: the hint says so without listing controls again.
+    const reads = agent.fullStateReads;
+    expect(await core.getMenuHint()).toEqual({ dialogHwnd: 262244, controlIds: [] });
+    expect(agent.fullStateReads).toBe(reads);
+    // The score dialog appears (new window); the stale snapshot keeps coming back, the hint already knows it.
+    agent.liveDialog = { hwnd: 327780, controlIds: [1745, 1685, 1684, 1935] };
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(await core.getMenuHint()).toEqual({ dialogHwnd: 327780, controlIds: [1745, 1685, 1684, 1935] });
+    expect((await core.getMenuSnapshot())?.dialogHwnd).toBe(262244);
+    // No dialog: no hint. Dialog-changing input in flight: no hint (same barrier as snapshots).
+    agent.modal = false;
+    agent.menuVisible = false;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(await core.getMenuHint()).toBeNull();
+    agent.modal = true;
+    agent.menuVisible = true;
+    agent.holdInput = true;
+    core.postMessage(0x0201, 1, (30 << 16) | 20);
+    expect(await core.getMenuHint()).toBeNull();
   });
   it('retains picture-captured strings instead of substituting a later game-memory read', async () => {
     const { core, agent, policyFactory } = setup();

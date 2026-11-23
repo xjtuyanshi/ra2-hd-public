@@ -3,6 +3,7 @@ import type { VmFrame } from '../../../vm86/win32';
 import type { VmShell } from '../../../adapter/vmShell';
 import {
   identifyYrHdMenu,
+  yrScoreDialogUp,
   yrMenuText,
   yrMenuNativeArtControl,
   yrMenuPreviewControl,
@@ -31,7 +32,9 @@ import {
 import { drawMenuSlider, menuSliderParts } from './hdMenuSlider';
 import { createHdMenuPreviewRenderer, validSetupFlagsManifest, type SetupFlagsManifest } from './hdMenuPreview';
 import { MenuHold } from './hdMenuHold';
+import { createEarlyScore } from './hdMenuScoreEarly';
 import {
+  backdropScorePlan,
   createHdMenuScoreRenderer,
   scoreTextAlign,
   validScoreArtManifest,
@@ -661,6 +664,15 @@ export async function startHdMenus(
     // When each dialog's title (dialog, control, text) was first drawn: its pale-to-yellow fade (titleFlashColour).
     const titleSeen = new Map<string, number>();
     let holdTimer: ReturnType<typeof setTimeout> | undefined;
+    // Early score backdrop (hdMenuScoreEarly.ts): from the host's live dialog state until the verified page exists.
+    const earlyScore = createEarlyScore(yrScoreDialogUp);
+    let earlyTimer: ReturnType<typeof setTimeout> | undefined;
+    let identified: { snapshot: MenuSnapshot; screen: ReturnType<typeof identifyYrHdMenu> } | null = null;
+    const identify = (value: MenuSnapshot) =>
+      (identified?.snapshot === value
+        ? identified
+        : (identified = { snapshot: value, screen: identifyYrHdMenu(value) })
+      ).screen;
     // Label of the current hold for diagnostics (canvas.dataset.held); every unverified moment holds at most MENU_HOLD_MS.
     // The native query also reports no menu or an incomplete one for a few polls while controls redraw, so those hold too.
     let holdable: 'input-transition' | null = null;
@@ -669,11 +681,47 @@ export async function startHdMenus(
       canvas.dataset.fallback = reason;
       delete canvas.dataset.screen;
       delete canvas.dataset.generation;
+      delete canvas.dataset.early;
+    };
+    /**
+     * The HD score backdrop and shell frame for a score dialog the host says is up but whose verified snapshot does
+     * not exist yet. False (nothing drawn) when its art is not ready or the picture is not the 800x600 shell size:
+     * the caller then continues with the normal path, i.e. the original picture stays.
+     */
+    const drawEarlyScore = (size: { width: number; height: number }): boolean => {
+      const side = host.side();
+      if (!scoreRenderer || side === null || side < 0 || size.width !== 800 || size.height !== 600) return false;
+      const key = String(side);
+      const box = devicePixelBox(host.screen, size, window.devicePixelRatio || 1);
+      Object.assign(canvas.style, box.style);
+      if (canvas.width !== box.width) canvas.width = box.width;
+      if (canvas.height !== box.height) canvas.height = box.height;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'low';
+      ctx.scale(canvas.width / size.width, canvas.height / size.height);
+      if (!scoreRenderer.drawBackground(ctx, backdropScorePlan(key))) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        scoreRenderer.prefetch(key);
+        return false;
+      }
+      ctx.drawImage(images.get(art.main.shell)!, 0, 0, 800, 600);
+      canvas.style.display = 'block';
+      canvas.dataset.screen = 'score';
+      canvas.dataset.early = '1';
+      delete canvas.dataset.generation;
+      delete canvas.dataset.fallback;
+      delete canvas.dataset.fallbackDetail;
+      return true;
     };
     const render = () => {
       request = null;
       if (disposed || !enabled || host.battleActive?.()) {
         hold.clear();
+        // A battle is on (window handles may be reused by the next dialogs): the next score dialog is expected.
+        if (host.battleActive?.()) earlyScore.reset(true);
         // An ending match keeps the prefetched score art of the player's side for the page that follows.
         if (!disposed && !(host.battleActive?.() && host.matchEnding?.())) scoreRenderer?.release();
         hide('inactive');
@@ -692,6 +740,18 @@ export async function startHdMenus(
           : !snapshot.generation || snapshot.generation !== host.pictureGeneration?.()
             ? 'picture-generation'
             : null;
+      // Early score backdrop: the host says the score dialog is up, but its verified snapshot does not exist yet (or is
+      // not yet the one on screen). The normal path below owns every other case, including a complete snapshot of
+      // that dialog whose picture is verified.
+      const earlyHwnd = earlyScore.pending(now);
+      if (earlyHwnd !== null && snapshot && snapshot.dialogHwnd === earlyHwnd && snapshot.complete)
+        earlyScore.snapshot(earlyHwnd, identify(snapshot));
+      const early = earlyScore.pending(now);
+      if (early !== null && !(reason === null && snapshot?.dialogHwnd === early)) {
+        clearTimeout(earlyTimer);
+        earlyTimer = setTimeout(schedule, (earlyScore.remaining(now) ?? 0) + 5);
+        if (size && drawEarlyScore(size)) return;
+      }
       if (reason !== null && reason !== 'picture-size') hold.begin(now);
       const standIn =
         reason !== null && reason !== 'picture-size' && size ? hold.standIn(now, size.width, size.height) : null;
@@ -705,7 +765,7 @@ export async function startHdMenus(
         clearTimeout(holdTimer);
         holdTimer = setTimeout(schedule, (hold.remaining(now) ?? 0) + 5);
       }
-      const screen = identifyYrHdMenu(view);
+      const screen = identify(view);
       if (!screen) {
         hide('unknown-dialog');
         return;
@@ -768,8 +828,9 @@ export async function startHdMenus(
       }
       let scorePlan: ReturnType<HdMenuScoreRenderer['plan']> = null;
       const scoreTexts = new Map<number, { text: string; x: number }>();
-      if (screen !== 'score') scoreRenderer?.release();
-      else {
+      if (screen !== 'score') {
+        if (earlyScore.pending(now) === null) scoreRenderer?.release();
+      } else {
         if (!font) {
           hide('score-font-unavailable');
           return;
@@ -1116,7 +1177,10 @@ export async function startHdMenus(
         hold.shown(view);
         holdable = null;
         delete canvas.dataset.held;
+        // The verified page owns this dialog from now on: the early backdrop never covers it again.
+        earlyScore.drawn(view.dialogHwnd, screen);
       }
+      delete canvas.dataset.early;
       delete canvas.dataset.fallback;
       delete canvas.dataset.fallbackDetail;
     };
@@ -1147,11 +1211,36 @@ export async function startHdMenus(
           enabled,
         ]),
       ]);
+    // One hint request at a time; its answer is dropped if a dialog-changing input was sent meanwhile or a battle
+    // started (the request itself is the host's: a worker request that dies with the worker or the session).
+    let hintPending = false;
+    const readHint = (revision: number) => {
+      if (hintPending || !host.vm.getMenuHint) return;
+      hintPending = true;
+      host.vm
+        .getMenuHint()
+        .then((hint) => {
+          if (disposed || revision !== inputRevision || host.battleActive?.()) return;
+          earlyScore.hint(hint, performance.now());
+          schedule();
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          hintPending = false;
+        });
+    };
     const poll = async () => {
       const revision = inputRevision;
+      if (host.battleActive?.()) earlyScore.reset(true);
       if (enabled && host.battleActive?.() && host.matchEnding?.()) {
         const side = host.side();
         if (side !== null && side >= 0) scoreRenderer?.prefetch(String(side));
+      }
+      if (enabled && scoreRenderer && !host.battleActive?.() && earlyScore.expecting) {
+        readHint(revision);
+        const side = host.side();
+        if (earlyScore.pending(performance.now()) !== null && side !== null && side >= 0)
+          scoreRenderer.prefetch(String(side));
       }
       try {
         const next = enabled && !host.battleActive?.() ? await host.vm.getMenuSnapshot!() : null;
@@ -1191,7 +1280,12 @@ export async function startHdMenus(
           schedule();
         }
       }
-      if (!disposed) timer = window.setTimeout(poll, snapshot || transitionTree !== null ? 80 : 250);
+      // While the score dialog is expected after a battle, ask for its hint often: that is the early backdrop's latency.
+      if (!disposed)
+        timer = window.setTimeout(
+          poll,
+          earlyScore.expecting && !host.battleActive?.() ? 60 : snapshot || transitionTree !== null ? 80 : 250,
+        );
     };
     const pointer = (event: PointerEvent) => {
       if (!snapshot) return;
@@ -1267,6 +1361,7 @@ export async function startHdMenus(
         return;
       }
       inputRevision++;
+      earlyScore.reset(earlyScore.expecting);
       transitionTree = snapshot ? dialogTree(snapshot) : transitionTree;
       transitionCandidate = null;
       snapshot = null;
@@ -1292,6 +1387,7 @@ export async function startHdMenus(
         abort.abort();
         clearTimeout(timer);
         clearTimeout(holdTimer);
+        clearTimeout(earlyTimer);
         if (request !== null) cancelAnimationFrame(request);
         resize.disconnect();
         host.screen.removeEventListener('pointermove', pointer);

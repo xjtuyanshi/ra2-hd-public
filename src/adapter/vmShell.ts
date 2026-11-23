@@ -4,7 +4,7 @@ import type { GameCommandState } from '../games/commandState';
 import type { GameRenderPreparation, GameRenderState } from '../games/renderState';
 import type { GuestMemRecordResult } from './memRecord';
 import type { VmDiagnosticAction, VmDiagnostics, VmRuntimeInfo } from './vmDiagnostics';
-import type { MenuSnapshot } from '../vm86/menuSnapshot';
+import type { MenuHint, MenuSnapshot } from '../vm86/menuSnapshot';
 
 /** Final input coordinates in the shim and actual presentation-surface bounds. */
 export interface VmPointerState {
@@ -56,6 +56,11 @@ export interface VmShell extends SessionRuntime {
   getPointerState(): Promise<VmPointerState | null>;
   /** Read-only dialog metadata for picture-only presentation; original controls retain all input. */
   getMenuSnapshot?(): Promise<MenuSnapshot | null>;
+  /**
+   * The dialog that is up now, as far as the host already knows it (see `MenuHint`); null when no dialog is up or the
+   * host cannot tell. Absent where menu snapshots are paired with their picture (no stale window to bridge).
+   */
+  getMenuHint?(): Promise<MenuHint | null>;
   /** Read the actual logic frame rate on demand; return null if unsupported or unloaded. */
   getGamePerformance(): Promise<GamePerformanceSample | null>;
   /**

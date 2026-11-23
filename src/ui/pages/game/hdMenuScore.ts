@@ -174,6 +174,14 @@ export interface ScorePlan {
   ink: Map<number, ScoreInk>;
 }
 
+/**
+ * The page before the game has drawn anything onto it: the plain backdrop of `side`, no row bars, no texts. What the
+ * early score backdrop (hdMenuScoreEarly.ts) paints while the dialog's verified picture does not exist yet.
+ */
+export function backdropScorePlan(side: string): ScorePlan {
+  return { side, rows: YR_SCORE_ROW_FRAMES.map(() => false), numbers: new Map(), ink: new Map() };
+}
+
 export interface HdMenuScoreRenderer {
   /**
    * The plan for this picture: null when not certain (keep the original), undefined while the 1x art loads.
