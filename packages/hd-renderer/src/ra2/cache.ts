@@ -231,7 +231,13 @@ export interface Ra2CacheOptions {
 
 /** Where an HD sprite atlas is recorded (manifest.spriteAtlasHd / library spriteAtlasesHd entries). */
 export interface HdAtlasRef {
-  compressed?: { color?: CompressedSource[]; remap?: CompressedSource[] };
+  /**
+   * greyMask: a single-channel mask of the colour PNG's non-grey texels (255 where any channel differs), as a block
+   * variant only. ra2/sprites.ts tells grey-encoded house paint from other painted texels by exact greyness, which a
+   * block-compressed colour page does not keep; with the compressed colour page the shader reads this mask instead,
+   * so painted texels decide as on the PNG. A compressed colour variant whose mask is listed but fails is not used.
+   */
+  compressed?: { color?: CompressedSource[]; remap?: CompressedSource[]; greyMask?: CompressedSource[] };
   file: string;
   remap: string;
   /**
@@ -275,6 +281,8 @@ export interface HdAtlas {
   paintSaturation?: number;
   /** HdAtlasRef.greyTolerance, present only when the colour page is the compressed variant. */
   greyTolerance?: number;
+  /** HdAtlasRef.compressed.greyMask, loaded only with the compressed colour variant. */
+  greyMask?: Texture;
 }
 
 /**
@@ -349,17 +357,12 @@ export async function loadHdTexture(
  * for decoding and `upload`.
  */
 export async function loadHdAtlas(base: string, ref: HdAtlasRef, upload?: PageUpload): Promise<HdAtlas> {
-  const loadAtlasPage = async (
-    file: string,
-    variants: CompressedSource[] | undefined,
-    space: Texture['colorSpace'],
-    channels: 'rgba' | 'red',
-  ) => {
+  const variant = async (variants: CompressedSource[] | undefined, space: Texture['colorSpace']) => {
     const compressed =
       variants?.length && upload?.formats?.length
         ? await loadBlockVariant(base, variants, upload.formats, space, [ref.width, ref.height])
         : null;
-    if (!compressed) return loadHdTexture(`${base}/${file}`, space, upload, channels);
+    if (!compressed) return null;
     try {
       await upload?.(compressed);
       return compressed;
@@ -368,14 +371,35 @@ export async function loadHdAtlas(base: string, ref: HdAtlasRef, upload?: PageUp
       throw error;
     }
   };
+  let greyMask: Texture | undefined;
+  const loadAtlasPage = async (
+    file: string,
+    variants: CompressedSource[] | undefined,
+    space: Texture['colorSpace'],
+    channels: 'rgba' | 'red',
+    maskVariants?: CompressedSource[],
+  ) => {
+    let compressed = await variant(variants, space);
+    if (compressed && maskVariants?.length) {
+      const mask = await variant(maskVariants, NoColorSpace).catch(() => null);
+      if (mask) greyMask = mask;
+      else {
+        // Without its mask the compressed page would decide paint differently from the PNG: take the PNG.
+        compressed.dispose();
+        compressed = null;
+      }
+    }
+    return compressed ?? loadHdTexture(`${base}/${file}`, space, upload, channels);
+  };
   const pages = await Promise.allSettled([
-    loadAtlasPage(ref.file, ref.compressed?.color, SRGBColorSpace, 'rgba'),
+    loadAtlasPage(ref.file, ref.compressed?.color, SRGBColorSpace, 'rgba', ref.compressed?.greyMask),
     loadAtlasPage(ref.remap, ref.compressed?.remap, NoColorSpace, 'red'),
   ]);
   const failed = pages.find((page) => page.status === 'rejected');
   if (failed) {
     // Half a pair is no atlas: free the page that did load (its GPU texture or its bitmap).
     for (const page of pages) if (page.status === 'fulfilled') page.value.dispose();
+    greyMask?.dispose();
     throw failed.reason;
   }
   const [color, remap] = pages.map((page) => (page as PromiseFulfilledResult<Texture>).value) as [Texture, Texture];
@@ -386,6 +410,7 @@ export async function loadHdAtlas(base: string, ref: HdAtlasRef, upload?: PageUp
     paintSaturation: ref.paintSaturation ?? 1,
     scale: ref.scale,
     ...(compressed && typeof ref.greyTolerance === 'number' ? { greyTolerance: ref.greyTolerance } : {}),
+    ...(compressed && greyMask ? { greyMask } : {}),
   };
 }
 

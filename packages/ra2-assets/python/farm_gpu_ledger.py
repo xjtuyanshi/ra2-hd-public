@@ -112,6 +112,10 @@ class Library:
                 parts['HD colour'] = (c, True) if c is not None else (px * 4 * MIP, False)
                 c = variant_bytes(lib, (hd.get('compressed') or {}).get('remap'))
                 parts['HD paint'] = (c, True) if c is not None else (px * MIP, False)
+                # Loaded only with the compressed colour page (cache.ts loadHdAtlas).
+                if parts['HD colour'][1]:
+                    c = variant_bytes(lib, (hd.get('compressed') or {}).get('greyMask'))
+                    if c is not None: parts['grey mask'] = (c, True)
             m = self.N.get(str(i))
             if m:
                 c = variant_bytes(lib, m.get('compressed'))

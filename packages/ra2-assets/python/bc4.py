@@ -118,8 +118,12 @@ def write_hdtc(png: Path, out: Path, measure: bool = True) -> dict | None:
     with Image.open(png) as im:
         if im.mode not in ('L', 'P', 'RGB', 'RGBA'): raise ValueError(f'{png}: mode {im.mode}')
         img = np.asarray(im.convert('L') if im.mode == 'L' else im.getchannel('R'))
+    return write_hdtc_array(img, out, measure)
+
+
+def write_hdtc_array(img: np.ndarray, out: Path, measure: bool = True) -> dict | None:
     h, w = img.shape
-    if w % 4 or h % 4: raise ValueError(f'{png}: {w}x{h} is not a multiple of the 4x4 block')
+    if w % 4 or h % 4: raise ValueError(f'{w}x{h} is not a multiple of the 4x4 block')
     levels = 1 + int(math.floor(math.log2(max(w, h))))
     figures = None
     part = out.with_name(out.name + '.part')

@@ -537,6 +537,8 @@ interface SpriteGraphFeatures {
   hdSupersample: boolean;
   /** The HD page's house-paint saturation; below 1 it adds nodes. */
   paintSaturation: number;
+  /** A block-compressed colour page with its grey mask (HdAtlas.greyMask): the grey test reads the mask. */
+  greyMask: boolean;
   windows: boolean;
   materials: boolean;
   capture: TerrainDepth | null;
@@ -548,6 +550,7 @@ interface SpriteGraphFeatures {
     atlas: SamplingClass;
     hd: SamplingClass;
     remap: SamplingClass;
+    greyMask: SamplingClass;
     windows: SamplingClass;
     materials: SamplingClass;
   };
@@ -593,6 +596,8 @@ class SpriteGraph {
   readonly hdScale = uniform(1);
   /** The bound HD page's grey test tolerance (hdGreyTolerance). */
   readonly hdGreyTolerance = uniform(PNG_GREY_TOLERANCE);
+  /** The bound HD page's grey mask (features.greyMask). */
+  readonly hdGreyMask: ShaderNode;
   readonly windowsPage: ShaderNode;
   readonly materialPage: ShaderNode;
   /** Per-instance anchor code of capture-enabled layers, for the materials that are captured. */
@@ -610,6 +615,7 @@ class SpriteGraph {
     this.atlasPage = textureSlot(sampling.atlas);
     this.hdColour = textureSlot(sampling.hd);
     this.hdRemap = textureSlot(sampling.remap);
+    this.hdGreyMask = textureSlot(sampling.greyMask);
     this.windowsPage = textureSlot(sampling.windows);
     this.materialPage = textureSlot(sampling.materials);
     // The texture slots stand where the layer's own textures stood: texture() takes a texture node as well.
@@ -1225,9 +1231,12 @@ class SpriteGraph {
         } else {
           let hdArt: ShaderNode;
           let hdPaint: ShaderNode;
+          // Non-grey texels of the PNG, sampled exactly like the colour (see HdAtlas.greyMask).
+          let hdNonGrey: ShaderNode | null = null;
           if (!features.hdSupersample) {
             hdArt = texture(hdColour, atlasUv);
             hdPaint = texture(hdRemap, atlasUv).r;
+            if (features.greyMask) hdNonGrey = texture(this.hdGreyMask, atlasUv).r;
           } else {
             // See HD_SUPERSAMPLE_ABOVE_SCALE. The footprint is measured in HD texels; colour is averaged weighted by
             // alpha (the pages hold straight alpha, so a transparent tap must not pull its bled colour in).
@@ -1239,16 +1248,20 @@ class SpriteGraph {
             const rgb: ShaderNode = vec3(0).toVar();
             const alpha: ShaderNode = float(0).toVar();
             const paintSum: ShaderNode = float(0).toVar();
+            const nonGreySum: ShaderNode | null = features.greyMask ? float(0).toVar() : null;
             for (const [sx, sy] of HD_SUPERSAMPLE_TAPS) {
               const at: ShaderNode = atlasUv.add(dx.mul(sx)).add(dy.mul(sy));
               const tap: ShaderNode = texture(hdColour, at).level(lod).toVar();
               rgb.addAssign(tap.rgb.mul(tap.a));
               alpha.addAssign(tap.a);
               paintSum.addAssign(texture(hdRemap, at).level(lod).r);
+              // Weighted like the colour: the alpha-weighted average is non-grey when a tap that counts is.
+              nonGreySum?.addAssign(texture(this.hdGreyMask, at).level(lod).r.mul(tap.a));
             }
             const taps = HD_SUPERSAMPLE_TAPS.length;
             hdArt = vec4(rgb.div(max(alpha, 1e-5)), alpha.div(taps));
             hdPaint = paintSum.div(taps);
+            hdNonGrey = nonGreySum;
           }
           const sourcePaint: ShaderNode = indexedHousePaint.mul(step(15.5, index)).mul(step(index, 31.5));
           const paint: ShaderNode = max(hdPaint, sourcePaint).toVar('spritePaint');
@@ -1260,10 +1273,10 @@ class SpriteGraph {
           // encoded grey paint for these sprites (keep its redraw shading); older pages have an empty mask or bake
           // the palette's red into a non-grey masked texel. Reuse the indexed taps for the owner's original ramp in
           // those places, retaining the HD colour/detail everywhere else. The weighted ramp also covers mask fringes.
-          const nonGrey: ShaderNode = step(
-            this.hdGreyTolerance,
-            max(hdArt.r.sub(hdArt.g).abs(), hdArt.g.sub(hdArt.b).abs()),
-          );
+          // A block-compressed colour page does not keep exact greys: its grey mask carries the PNG's own decision.
+          const nonGrey: ShaderNode = hdNonGrey
+            ? step(1e-6, hdNonGrey)
+            : step(this.hdGreyTolerance, max(hdArt.r.sub(hdArt.g).abs(), hdArt.g.sub(hdArt.b).abs()));
           const indexedFallback: ShaderNode = max(
             sourcePaint.mul(float(1).sub(step(1e-6, hdPaint))),
             indexedHousePaint.mul(step(1e-6, hdPaint)).mul(nonGrey),
@@ -1758,6 +1771,7 @@ function spriteGraphFor(cache: Ra2Cache, features: SpriteGraphFeatures): SpriteG
   const key = [
     features.hd ? `hd${features.paintSaturation < 1 ? features.paintSaturation : ''}` : 'indexed',
     features.hdSupersample ? 'supersample' : '',
+    features.greyMask ? `greymask/${features.sampling.greyMask}` : '',
     features.windows ? 'windows' : '',
     features.materials ? 'materials' : '',
     objectId(features.capture),
@@ -1985,6 +1999,7 @@ export class SpriteLayer {
       hd: !!hd,
       hdSupersample: hdSupersampled(hd, hdScale),
       paintSaturation: hd ? (hd.paintSaturation ?? 1) : 1,
+      greyMask: !!hd?.greyMask,
       windows: !!windows,
       materials: !!materials,
       capture,
@@ -1992,6 +2007,7 @@ export class SpriteLayer {
         atlas: samplingClass(atlas.texture),
         hd: hd ? samplingClass(hd.color) : 'filtered',
         remap: hd ? samplingClass(hd.remap) : 'filtered',
+        greyMask: hd?.greyMask ? samplingClass(hd.greyMask) : 'filtered',
         windows: windows ? samplingClass(windows) : 'filtered',
         materials: materials ? samplingClass(materials.texture) : 'filtered',
       },
@@ -2021,6 +2037,7 @@ export class SpriteLayer {
         graph.hdColour.value = hd.color;
         graph.hdRemap.value = hd.remap;
         graph.hdGreyTolerance.value = hdGreyTolerance(hd);
+        if (hd.greyMask) graph.hdGreyMask.value = hd.greyMask;
       }
       if (windows) graph.windowsPage.value = windows;
       if (materials) graph.materialPage.value = materials.texture;

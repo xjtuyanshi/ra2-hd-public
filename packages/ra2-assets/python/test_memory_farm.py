@@ -89,6 +89,21 @@ class MemoryFarmTests(unittest.TestCase):
             self.assertEqual(N['pages'][str(p)]['atlas'], L['spriteAtlasesHd'][p]['file'])
             self.assertEqual(M.page_classes(L), {0: 'library 5x building', 1: 'cell art'})
 
+    def test_grey_mask_codes_the_png_decision_exactly(self):
+        import bc4, struct
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d); rng = np.random.default_rng(5)
+            rgba = rng.integers(0, 255, (16, 24, 4), dtype=np.uint8)
+            rgba[:8, :, 1] = rgba[:8, :, 0]; rgba[:8, :, 2] = rgba[:8, :, 0]   # exact greys in the top half
+            Image.fromarray(rgba).save(tmp / 'c.png')
+            store = M.Store(tmp / 'store', Path('/nonexistent'))
+            out, fig = store.grey_mask(tmp / 'c.png', 'test')
+            self.assertEqual((fig['err_max'], fig['zero_flips']), (0, 0))
+            b = out.read_bytes(); n = struct.unpack('<I', b[20:24])[0]
+            dec = bc4.from_blocks(bc4.decode_blocks(np.frombuffer(b[24:24 + n], np.uint8).reshape(-1, 8)), 16, 24)
+            s = rgba[..., :3].astype(int)
+            np.testing.assert_array_equal(dec > 0, (s[..., 0] != s[..., 1]) | (s[..., 1] != s[..., 2]))
+
     @unittest.skipUnless(os.environ.get('ASTCIO'), 'set ASTCIO to a built tools/astcio (macOS)')
     def test_library_theatre_end_to_end(self):
         with tempfile.TemporaryDirectory() as d:

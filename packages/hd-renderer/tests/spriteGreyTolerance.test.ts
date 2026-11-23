@@ -52,4 +52,42 @@ describe('grey-encoded house paint test of HD pages', () => {
     hd.color.dispose();
     hd.remap.dispose();
   });
+
+  it('loads the grey mask with the compressed colour page, and takes the PNG when the mask fails', async () => {
+    const ref = {
+      file: 'p.png',
+      remap: 'p-paint.png',
+      scale: 2,
+      width: 8,
+      height: 8,
+      compressed: {
+        color: [{ file: 'p.hdtc', format: 'astc4x4' as const }],
+        greyMask: [{ file: 'p-grey.hdtc', format: 'bc4' as const }],
+      },
+    };
+    const upload = Object.assign(vi.fn(), { formats: ['astc4x4', 'bc4'] as const });
+    const fetch = vi.fn(async (url: string) =>
+      url.endsWith('.png')
+        ? new Response(new Uint8Array([1]))
+        : ({ ok: true, arrayBuffer: async () => blocks(8, url.includes('grey') ? 8 : 16) } as unknown as Response),
+    );
+    vi.stubGlobal('fetch', fetch);
+    vi.stubGlobal('createImageBitmap', async () => ({ width: 8, height: 8, close: vi.fn() }));
+    const hd = await loadHdAtlas('/lib', ref, upload);
+    expect((hd.color as { isCompressedTexture?: boolean }).isCompressedTexture).toBe(true);
+    expect((hd.greyMask as { isCompressedTexture?: boolean } | undefined)?.isCompressedTexture).toBe(true);
+    // The mask fails: the colour comes from the PNG and no mask is attached.
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    fetch.mockImplementation(async (url: string) =>
+      url.includes('grey')
+        ? new Response('missing', { status: 404 })
+        : url.endsWith('.png')
+          ? new Response(new Uint8Array([1]))
+          : ({ ok: true, arrayBuffer: async () => blocks(8, 16) } as unknown as Response),
+    );
+    const png = await loadHdAtlas('/lib', ref, upload);
+    expect((png.color as { isCompressedTexture?: boolean }).isCompressedTexture).not.toBe(true);
+    expect(png.greyMask).toBeUndefined();
+    expect(fetch.mock.calls.map(([url]) => url)).toContain('/lib/p.png');
+  });
 });
