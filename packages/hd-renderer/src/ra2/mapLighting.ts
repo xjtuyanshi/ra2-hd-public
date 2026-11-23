@@ -80,10 +80,11 @@ export class MapLightGrade {
     this.grid = { ...grid, exists: new Uint8Array(grid.width * grid.height).fill(1) };
     this.lighting = engineLighting(lighting);
     this.baseLighting = this.lighting;
+    // Rows 0..h-1: the full light; rows h..2h-1: the same without light sources (one binding, see samplePlain).
     this.texture = new DataTexture(
-      new Uint8Array(grid.width * grid.height * 4),
+      new Uint8Array(grid.width * grid.height * 8),
       grid.width,
-      grid.height,
+      grid.height * 2,
       RGBAFormat,
       UnsignedByteType,
     );
@@ -177,6 +178,10 @@ export class MapLightGrade {
         // Exactly the engine's value at the default share of 1.
         data[c * 4 + k] = encode(s === 1 ? full : p * plain.tint[c * 3 + k]! + (full - p * plain.tint[c * 3 + k]!) * s);
       }
+      // Lower half: the terrain multiplier without light sources (samplePlain).
+      const q = (this.width * this.height + c) * 4;
+      for (let k = 0; k < 3; k++) data[q + k] = encode(p * plain.tint[c * 3 + k]!);
+      data[q + 3] = 255;
       // Alpha: the object level (the engine's I without tint or its largest channel), weighted like the terrain light.
       const o = level[c]!;
       data[c * 4 + 3] = encode(s === 1 ? o : plain.level[c]! + (o - plain.level[c]!) * s);
@@ -194,19 +199,35 @@ export class MapLightGrade {
     return { terrain: [i * t[c * 3]!, i * t[c * 3 + 1]!, i * t[c * 3 + 2]!], objects: this.light.level[c]! };
   }
 
+  /** Texture coordinate of world (x, z) in the upper (full light) or lower (no sources) half, clamped to its half. */
+  private uv(xz: ShaderNode, lower = false): ShaderNode {
+    const h = this.height;
+    const y: ShaderNode = (xz as ShaderNode).y.clamp(0.5, h - 0.5).add(lower ? h : 0);
+    return vec2((xz as ShaderNode).x.div(this.width), y.div(2 * h));
+  }
+
   /** Weighted light at world (x, z) as a shader node: rgb = terrain multiplier (sRGB scale). */
   sample(xz: ShaderNode): ShaderNode {
-    return texture(this.texture, xz.div(vec2(this.width, this.height))).rgb.mul(MAP_LIGHT_RANGE);
+    return texture(this.texture, this.uv(xz)).rgb.mul(MAP_LIGHT_RANGE);
+  }
+
+  /**
+   * The same terrain multiplier without the light sources (the map's [Lighting] alone), weighted alike: the lush2 tone
+   * classifies ground by this light, so a radiation site's green light does not turn ground into "grass" (sun tint
+   * B x0.7, chroma) — polish5 round 2 item 5 (live: HD B x0.4-0.5 inside a Desolator field, ORIGINAL B x1.04).
+   */
+  samplePlain(xz: ShaderNode): ShaderNode {
+    return texture(this.texture, this.uv(xz, true)).rgb.mul(MAP_LIGHT_RANGE);
   }
 
   /** Weighted object level at world (x, z) as a shader node (sRGB scale). */
   sampleLevel(xz: ShaderNode): ShaderNode {
-    return texture(this.texture, xz.div(vec2(this.width, this.height))).a.mul(MAP_LIGHT_RANGE);
+    return texture(this.texture, this.uv(xz)).a.mul(MAP_LIGHT_RANGE);
   }
 
   /** Both at once (one texture read): rgb = terrain multiplier, a = object level. */
   sampleBoth(xz: ShaderNode): ShaderNode {
-    return texture(this.texture, xz.div(vec2(this.width, this.height))).mul(MAP_LIGHT_RANGE);
+    return texture(this.texture, this.uv(xz)).mul(MAP_LIGHT_RANGE);
   }
 
   dispose(): void {
@@ -238,6 +259,14 @@ function terrainShade(intensity: number, tint: Float32Array, c: number): number 
  */
 export function mapLightAt(grade: MapLightGrade | null | undefined, xz: ShaderNode): ShaderNode {
   return grade ? grade.sampleBoth(xz) : vec4(1);
+}
+
+/**
+ * Light-source share of the terrain light at (x, z): (light without sources) / (full light), per channel (sRGB scale),
+ * or null without a map grade. 1 wherever no source reaches.
+ */
+export function sourceRatioAt(grade: MapLightGrade | null | undefined, xz: ShaderNode): ShaderNode | null {
+  return grade ? grade.samplePlain(xz).div(grade.sample(xz).max(1e-3)) : null;
 }
 
 /** Terrain-class multiplier (level x tint, sRGB scale) at a world position (x, z); 1 without a map grade. */

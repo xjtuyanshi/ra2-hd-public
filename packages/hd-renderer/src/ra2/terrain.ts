@@ -86,7 +86,7 @@ import type { TerrainBuild } from '../terrain';
 import type { ShaderNode } from '../tsl';
 import { LEVEL_HEIGHT, skipMirrorLayer } from '../world';
 import { NO_TILE, ra2Screen, type Ra2Cache, tileAtlasPixel } from './cache';
-import { srgbScale, terrainGradeAt } from './mapLighting';
+import { sourceRatioAt, srgbScale, terrainGradeAt } from './mapLighting';
 import { SHORE_MAX, SHORE_MIN } from './shoreField';
 import { spriteLookFor } from './spriteLook';
 import { isWaterFamilyTile } from '../../../ra2-assets/src/waterMask';
@@ -1002,12 +1002,18 @@ function mappedArtGrade(
   uv: ShaderNode,
   nodes: AtmosphereNodes,
   wet: ShaderNode = float(0),
+  sourceRatio: ShaderNode | null = null,
 ): ShaderNode {
   return Fn(() => {
     const result = source.toVar(),
       shade = nodes.alive.gradeCoverage(nodes.alive.coverage);
     If(nodes.cloudTone.strength.greaterThan(0), () => {
-      result.assign(map.grade(source, uv, shade, nodes.night, wet));
+      if (sourceRatio) {
+        // Tone the ground as lit by the map's [Lighting] alone, then put the light sources' share back (sRGB scale,
+        // clipped like the engine): a source's tint (a radiation site's green) is not re-graded as grass.
+        const plain: ShaderNode = srgbScale(source, sourceRatio);
+        result.assign(srgbScale(map.grade(plain, uv, shade, nodes.night, wet), float(1).div(sourceRatio.max(1e-3))));
+      } else result.assign(map.grade(source, uv, shade, nodes.night, wet));
     });
     return result;
   })();
@@ -1144,7 +1150,10 @@ function createPlainGround(cache: Ra2Cache, toneMap: CloudToneMap | null): MeshS
   return plainArtMaterial(
     grassArt(srgbScale(raw.rgb, terrainGradeAt(cache.mapLight, positionWorld.xz)), raw.rgb, nodes),
     nodes,
-    toneMap ? (colour) => mappedArtGrade(colour, toneMap, uv, nodes) : undefined,
+    toneMap
+      ? (colour) =>
+          mappedArtGrade(colour, toneMap, uv, nodes, float(0), sourceRatioAt(cache.mapLight, positionWorld.xz))
+      : undefined,
   );
 }
 
@@ -1347,7 +1356,9 @@ function createMaterials(
       for (const level of waterLevels) waterBox.union(waterLevelBounds(level));
       // Every water cell widened by a cell, as waterLevelBounds widens a level's box.
       const rects = new Float32Array((waterCells?.length ?? 0) * 5);
-      (waterCells ?? []).forEach(({ x, y, level }, i) => rects.set([x - 1, y - 1, x + 2, y + 2, level * LEVEL_HEIGHT], i * 5));
+      (waterCells ?? []).forEach(({ x, y, level }, i) =>
+        rects.set([x - 1, y - 1, x + 2, y + 2, level * LEVEL_HEIGHT], i * 5),
+      );
       const mirrorWaterCells = waterCells ? new MirrorWaterCells(rects) : undefined;
       const reflectorNode = (mirror as unknown as { reflector: { updateBefore(frame: NodeFrame): unknown } }).reflector;
       const renderMirror = reflectorNode.updateBefore.bind(reflectorNode);
@@ -1647,7 +1658,15 @@ function createMaterials(
     const result = legacyAlbedo.toVar();
     If(nodes.cloudTone.strength.greaterThan(0).and(toneLand.greaterThan(0)), () => {
       let dressed: ShaderNode;
-      if (toneMap) dressed = mappedArtGrade(legacyAlbedo, toneMap, uv, nodes, shoreWetMask);
+      if (toneMap)
+        dressed = mappedArtGrade(
+          legacyAlbedo,
+          toneMap,
+          uv,
+          nodes,
+          shoreWetMask,
+          sourceRatioAt(cache.mapLight, positionWorld.xz),
+        );
       else {
         let mean: ShaderNode = vec3(0);
         for (const x of [-12, 12]) for (const y of [-6, 6]) mean = mean.add(tap(vec2(x, y)).mul(0.25));
