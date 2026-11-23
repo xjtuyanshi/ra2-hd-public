@@ -166,6 +166,13 @@ export const WHOLE_UPLOAD_PIXELS = 4 << 20;
  * backend is not three's WebGPU backend as read here (the WebGL2 fallback, tests, a later three), a page is uploaded
  * whole by `initTexture`, as before.
  */
+/** An image `copyExternalImageToTexture` accepts (ImageBitmap, image, canvas, video frame), not a typed-array image. */
+function isExternalImage(image: unknown): boolean {
+  if (!image || typeof image !== 'object') return false;
+  if ('data' in (image as object) && ArrayBuffer.isView((image as { data?: unknown }).data)) return false;
+  return true;
+}
+
 export class PageUploader {
   private readonly jobs: Job[] = [];
   private disposed = false;
@@ -199,7 +206,11 @@ export class PageUploader {
       (texture as Texture & { isCompressedTexture?: boolean }).isCompressedTexture ||
       !Number.isInteger(width) ||
       !Number.isInteger(height) ||
-      width * height <= this.wholePixels
+      width * height <= this.wholePixels ||
+      // Typed-array pages (DataTexture, DataArrayTexture: e.g. a projection part's 8-layer shadow) are not an external
+      // image: copyExternalImageToTexture throws for them, and the strip path would leave the texture allocated but
+      // empty (a projected unit with a page above wholePixels then drew solid black).
+      !isExternalImage(image)
     ) {
       this.renderer.initTexture(texture);
       return;

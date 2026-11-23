@@ -254,6 +254,22 @@ describe('atlas pages uploaded in strips', () => {
     expect(4096 * 4096).toBeGreaterThan(WHOLE_UPLOAD_PIXELS);
   });
 
+  it('uploads typed-array pages (a projection shadow array) whole: they are no external image to copy rows of', () => {
+    const host = gpuHost();
+    const uploader = new PageUploader(host.renderer, 64);
+    const shadow = page(2560, 3174);
+    (shadow.texture as unknown as { image: object }).image = {
+      data: new Uint8Array(16),
+      width: 2560,
+      height: 3174,
+      depth: 8,
+    };
+    expect(uploader.upload(shadow.texture)).toBeUndefined();
+    expect(host.uploadedWhole).toEqual([shadow.texture]);
+    expect(host.copies).toHaveLength(0);
+    expect(uploader.pending).toBe(0);
+  });
+
   it('falls back to a whole upload when the texture was not allocated as expected', () => {
     const host = gpuHost();
     host.refuseAllocation();
