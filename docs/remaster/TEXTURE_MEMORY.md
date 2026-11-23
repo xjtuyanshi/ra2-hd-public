@@ -60,7 +60,8 @@ source manifest SHA-256 and wall time. Do not use an incomplete farm.
 formats are `bc7`, `bc4`, `bc3`, `astc4x4` and `astc6x6`. BC3 is an explicit
 quality-review prototype, never an automatic replacement for existing farms.
 
-- An HD atlas reference may add `compressed.color` and `compressed.remap` arrays.
+- An HD atlas reference may add `compressed.color` and `compressed.remap` arrays,
+  and `compressed.greyMask` (see below).
 - A library `normals.json` page may add a `compressed` array.
 - An HD effects page may add a `compressed` array.
 - A vehicle `index.json` may add `compressedTextures`, mapping relative image
@@ -72,6 +73,28 @@ quality-review prototype, never an automatic replacement for existing farms.
   passes the adapter's block formats to the map load (`HdRenderer.adapterProfile`,
   the WebGPU device requests every adapter feature), the PNG is still decoded for
   the load's CPU passes (shore classification) and is not uploaded.
+
+House paint shading in `ra2/sprites.ts` depends on exact colour values: a painted
+texel whose sampled colour is exactly grey takes its remap index from the grey,
+any other one the original indexed ramp. Block coding does not keep greys exact
+(a block mixing paint and coloured art is coded in RGB); measured on 215 library
+pages, 37 % of painted texels, including those of the infantry ASTC pages, then
+switch to the original ramp, and the two shades differ by 2–4 ramp steps there.
+A per-page tolerance cannot fix it, because the test runs on the filtered colour:
+at paint borders about a third of the grey texels sit next to non-grey ones. So a
+compressed colour page with paint carries `compressed.greyMask`: a BC4 mask of
+the PNG's non-grey texels (binary, coded exactly), sampled exactly like the colour
+(alpha-weighted in the supersampled path). With it the shader reads the PNG's own
+decision; without it the PNG test is unchanged. A compressed colour page whose
+listed mask fails to load is replaced by its PNG. House paint itself may be a
+`bc4` remap variant: `bc4.py` codes zero texels exactly and never codes a non-zero
+texel as zero, so the shader's zero tests keep their result (other error bounded,
+measured per page).
+
+HD effect pages hold premultiplied colour that `live/effectSprites.ts` divides by
+`max(a, 0.02)` before its fire, glow and white-hot tests; block-coding noise in
+low-coverage texels changed that self-lit term on about 9 % of non-empty texels and
+lit millions of empty ones. They are not compressed.
 
 Two optional variant fields describe files that only some loaders can sample, so
 other loaders skip them without a fetch: `levels: 1` (level 0 only, accepted by
@@ -137,14 +160,16 @@ base farm in one command: compaction per theatre, cell-art frames (ore, overlays
 smudges, trees) moved off pages that mostly hold other art, pages and vehicle
 parts not a multiple of the 4x4 block padded with transparent texels on every
 plane (sizes in the manifests follow; frame rects are unchanged), then ASTC 4x4
-variants for library colour pages, vehicle colour, HD effect pages and terrain
-images. A JSON policy enables classes and sets a per-page gate on the measured
+variants for library colour pages (with grey masks), vehicle colour and terrain
+images, and BC4 house paint. A JSON policy enables classes and sets a per-page gate on the measured
 figures; a page that fails keeps only its PNG. Encoded and padded files live in a
 store named by source content hash, so rebuilding over a later base re-encodes
-only changed pages. Material pages, house paint, indexed pages, lit-window masks,
-cell art and UI are not compressed: on material pages ASTC 4x4 moved normals by
-up to 26 degrees (p99) and changed the specular class of about 6 % of texels;
-the masks are exact data; cell-art colour changed visibly in an earlier trial.
+only changed pages. House paint is coded as
+BC4 and painted colour pages get their grey mask. Material pages, indexed pages,
+lit-window masks, cell art, HD effect pages and UI are not compressed: on material
+pages ASTC 4x4 moved normals by up to 26 degrees (p99) and changed the specular
+class of about 6 % of texels; indexed pages and window masks are exact data read
+by nearest or exact tests; cell-art colour changed visibly in an earlier trial.
 
 ```bash
 python3 -B packages/ra2-assets/python/memory_farm.py --base "$BASE_FARM" \
