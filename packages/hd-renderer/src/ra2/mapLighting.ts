@@ -269,6 +269,11 @@ export function sourceRatioAt(grade: MapLightGrade | null | undefined, xz: Shade
   return grade ? grade.samplePlain(xz).div(grade.sample(xz).max(1e-3)) : null;
 }
 
+/** Terrain multiplier without light sources (the map's [Lighting] alone) at (x, z); 1 without a map grade. */
+export function plainGradeAt(grade: MapLightGrade | null | undefined, xz: ShaderNode): ShaderNode {
+  return grade ? grade.samplePlain(xz) : vec3(1);
+}
+
 /** Terrain-class multiplier (level x tint, sRGB scale) at a world position (x, z); 1 without a map grade. */
 export function terrainGradeAt(grade: MapLightGrade | null | undefined, xz: ShaderNode): ShaderNode {
   return grade ? grade.sample(xz) : vec3(1);

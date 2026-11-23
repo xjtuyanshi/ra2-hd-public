@@ -86,7 +86,7 @@ import type { TerrainBuild } from '../terrain';
 import type { ShaderNode } from '../tsl';
 import { LEVEL_HEIGHT, skipMirrorLayer } from '../world';
 import { NO_TILE, ra2Screen, type Ra2Cache, tileAtlasPixel } from './cache';
-import { sourceRatioAt, srgbScale, terrainGradeAt } from './mapLighting';
+import { plainGradeAt, sourceRatioAt, srgbScale, terrainGradeAt } from './mapLighting';
 import { SHORE_MAX, SHORE_MIN } from './shoreField';
 import { spriteLookFor } from './spriteLook';
 import { isWaterFamilyTile } from '../../../ra2-assets/src/waterMask';
@@ -463,7 +463,9 @@ export function buildRa2Terrain(cache: Ra2Cache): Ra2TerrainBuild {
         transformMean: meanCoordinates
           ? (mean, at) => {
               const world = texture(meanCoordinates, at).xz;
-              return srgbScale(mean, terrainGradeAt(cache.mapLight, world));
+              // The tone classifies by the map's [Lighting] alone (see mappedArtGrade's sourceRatio): light sources
+              // (a radiation site's green) must not move a block's mean into the grass class.
+              return srgbScale(mean, plainGradeAt(cache.mapLight, world));
             }
           : undefined,
         sourceVersion: meanCoordinates ? () => cache.mapLight?.texture.version ?? 0 : undefined,
