@@ -1,3 +1,4 @@
+import type { CompressedSource } from './texture';
 /**
  * Optional per-map material sidecar (contract only): `<cache>/<map>/materials.json`, written by
  * `pnpm hd:materials -- --terrain <map>` next to the map's manifest without touching it. Renderers that find it prefer
@@ -57,6 +58,12 @@ export interface MapMaterials {
   waterSurfaceScale?: number;
   /** How the files were made (source images, filter width), for review. */
   notes?: string;
+  /**
+   * Block-compressed copies of terrain images, by the file they were encoded from (terrainMap, else the manifest's
+   * file): a renderer whose device has the format may draw the copy instead of that file; the file stays the
+   * fallback and the source of every CPU pass. A copy made from another file is never used.
+   */
+  terrainMapCompressed?: Record<string, CompressedSource[]>;
 }
 
 /** CIE Lab (D65) of an sRGB colour given as 0..255 channels. */
