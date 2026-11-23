@@ -2043,6 +2043,8 @@ export class LiveView {
         current.snapshot.view,
         cameraAlpha,
       );
+      // Before this frame's objects: an evicted page's sprites are drawn from its indexed page in this same frame.
+      this.stepEviction();
       // Sprite pages, voxel models, and the meshes and redraw projections built from them, arrive asynchronously.
       const libraryRevision = (this.library?.revision ?? 0) + this.voxelUnits.revision;
       const artRevision = this.effectArt?.revision ?? 0;
@@ -2115,7 +2117,6 @@ export class LiveView {
     );
     // After everything this frame's own objects needed: art ahead of need takes what is left of the frame's pace.
     this.stepAhead();
-    this.stepEviction();
     // Out of sight is the time to build: once when there is a scene at all (behind the game's loading screen), and
     // once more when the match's opening is in, so the passes and quality tiers have the shaders of its units too.
     if (this.hiddenFromSight && current && !this.hd.warming) {

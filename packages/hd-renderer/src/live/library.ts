@@ -427,6 +427,8 @@ export class LiveLibrary {
     const entry = this.hdPages.get(index);
     if (typeof entry !== 'object') return false;
     this.hdPages.delete(index);
+    // The view lays its objects out again (its sprites go to the indexed page until the pair is back).
+    this.revision++;
     entry.color.dispose();
     entry.remap.dispose();
     entry.greyMask?.dispose();
