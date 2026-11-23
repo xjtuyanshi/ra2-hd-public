@@ -1,7 +1,13 @@
 import { loadSpriteMaterialAtlas } from '../src/ra2/spriteMaterials';
 import { PageUploader } from '../src/pageUpload';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { loadBlockVariant, parseBlockTexture, supportedBlockFormats } from '../src/compressedTexture';
+import {
+  blockPayloadReleased,
+  loadBlockVariant,
+  parseBlockTexture,
+  refetchBlockPayload,
+  supportedBlockFormats,
+} from '../src/compressedTexture';
 import {
   LinearFilter,
   LinearMipmapLinearFilter,
@@ -149,7 +155,9 @@ describe('offline GPU block textures', () => {
     // A mipmapped page never fetches it; the effect page loader does.
     expect(await loadBlockVariant('/fx', variants, ['astc4x4'], SRGBColorSpace, [8, 8])).toBeNull();
     expect(fetch).not.toHaveBeenCalled();
-    const t = await loadBlockVariant('/fx', variants, ['astc4x4'], SRGBColorSpace, [8, 8], undefined, { baseOnly: true });
+    const t = await loadBlockVariant('/fx', variants, ['astc4x4'], SRGBColorSpace, [8, 8], undefined, {
+      baseOnly: true,
+    });
     expect(t?.mipmaps).toHaveLength(1);
     t?.dispose();
   });
@@ -160,12 +168,57 @@ describe('offline GPU block textures', () => {
     const variants = [{ file: 't.hdtc', format: 'astc4x4' as const, width: 8, height: 12 }];
     expect(await loadBlockVariant('/map', variants, ['astc4x4'], SRGBColorSpace, [8, 10])).toBeNull();
     expect(fetch).not.toHaveBeenCalled();
-    const t = await loadBlockVariant('/map', variants, ['astc4x4'], SRGBColorSpace, [8, 10], undefined, { padded: true });
+    const t = await loadBlockVariant('/map', variants, ['astc4x4'], SRGBColorSpace, [8, 10], undefined, {
+      padded: true,
+    });
     expect([t?.image.width, t?.image.height]).toEqual([8, 12]);
     t?.dispose();
     // The stored size must be the declared one and hold the whole picture.
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const small = [{ file: 't.hdtc', format: 'astc4x4' as const, width: 8, height: 8 }];
-    expect(await loadBlockVariant('/map', small, ['astc4x4'], SRGBColorSpace, [8, 10], undefined, { padded: true })).toBeNull();
+    expect(
+      await loadBlockVariant('/map', small, ['astc4x4'], SRGBColorSpace, [8, 10], undefined, { padded: true }),
+    ).toBeNull();
+  });
+});
+
+describe('block payload after upload (mem5 round 2)', () => {
+  it('keeps only the mip sizes after the upload and fetches the payload again on demand', async () => {
+    const fetchMock = vi.fn(async () => new Response(payload('bc7')));
+    vi.stubGlobal('fetch', fetchMock);
+    const t = (await loadBlockVariant('/farm', [{ file: 'a.hdtc', format: 'bc7' }], ['bc7'], NoColorSpace, [4, 4]))!;
+    expect(t.mipmaps.map((m) => m.data.byteLength)).toEqual([16, 16, 16]);
+    expect(blockPayloadReleased(t)).toBe(false);
+    // The renderer calls onUpdate once both backends have copied the payload.
+    t.onUpdate?.(t);
+    expect(blockPayloadReleased(t)).toBe(true);
+    expect(t.mipmaps.map((m) => [m.data.byteLength, m.width, m.height])).toEqual([
+      [0, 4, 4],
+      [0, 2, 2],
+      [0, 1, 1],
+    ]);
+    const version = t.version;
+    expect(await refetchBlockPayload(t)).toBe(true);
+    expect(fetchMock).toHaveBeenLastCalledWith('/farm/a.hdtc', { signal: undefined });
+    expect(t.mipmaps.map((m) => m.data.byteLength)).toEqual([16, 16, 16]);
+    expect(t.version).toBeGreaterThan(version);
+    // ...and releases it again after that upload.
+    t.onUpdate?.(t);
+    expect(blockPayloadReleased(t)).toBe(true);
+    expect(await refetchBlockPayload(new Texture())).toBe(false);
+  });
+  it('a payload that changed size is not taken', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(payload('bc7'))),
+    );
+    const t = (await loadBlockVariant('/farm', [{ file: 'a.hdtc', format: 'bc7' }], ['bc7'], NoColorSpace, [4, 4]))!;
+    t.onUpdate?.(t);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(blocks(8, 8))),
+    );
+    expect(await refetchBlockPayload(t)).toBe(false);
+    expect(blockPayloadReleased(t)).toBe(true);
   });
 });

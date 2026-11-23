@@ -102,8 +102,65 @@ export function parseBlockTexture(
   texture.minFilter = levels === 1 ? LinearFilter : LinearMipmapLinearFilter;
   texture.generateMipmaps = false;
   texture.needsUpdate = true;
-  // Block bytes stay available for device/context recreation; they are much smaller than decoded PNGs.
   return texture;
+}
+
+/** Where a released block texture's payload can be fetched again (refetchBlockPayload). */
+interface BlockSourceRecord {
+  url: string;
+  format: BlockFormat;
+  colorSpace: Texture['colorSpace'];
+  use: BlockTextureUse;
+  released: boolean;
+}
+const blockSources = new WeakMap<CompressedTexture, BlockSourceRecord>();
+
+/**
+ * After its upload a block texture keeps only the mip sizes, like a PNG page keeps only its dimensions (ra2/cache.ts
+ * loadHdTexture): both backends have copied the payload when the renderer calls onUpdate. Measured on a 600-unit
+ * XMP27T8 match with the play15j-m1 farm, the payloads still held were 1.2 GiB of library pages, the terrain map's
+ * 158 MiB and most of the vehicle projections' buffers (mem5 round 2 profile). refetchBlockPayload brings a payload
+ * back from its file when a texture has to be uploaded again.
+ */
+function releaseAfterUpload(texture: CompressedTexture, record: BlockSourceRecord): void {
+  const release = () => {
+    texture.mipmaps = texture.mipmaps.map(({ width, height }) => ({ data: new Uint8Array(0), width, height }));
+    record.released = true;
+    texture.onUpdate = null;
+    texture.removeEventListener('dispose', release);
+  };
+  texture.addEventListener('dispose', release);
+  texture.onUpdate = release;
+}
+
+/** Whether the texture's block payload was released after upload (see releaseAfterUpload). */
+export function blockPayloadReleased(texture: Texture): boolean {
+  return blockSources.get(texture as CompressedTexture)?.released === true;
+}
+
+/**
+ * Fetch a released block texture's payload again from its variant file and mark the texture for upload (it releases
+ * the bytes after that upload too). False when the texture was not loaded by loadBlockVariant, still holds its
+ * payload, or the file no longer parses to the same sizes.
+ */
+export async function refetchBlockPayload(texture: Texture, signal?: AbortSignal): Promise<boolean> {
+  const compressed = texture as CompressedTexture;
+  const record = blockSources.get(compressed);
+  if (!record?.released) return false;
+  const response = await fetch(record.url, { signal });
+  if (!response.ok) return false;
+  const fresh = parseBlockTexture(await response.arrayBuffer(), record.format, record.colorSpace, record.use);
+  const same =
+    fresh.mipmaps.length === compressed.mipmaps.length &&
+    fresh.mipmaps.every(
+      (m, i) => m.width === compressed.mipmaps[i]!.width && m.height === compressed.mipmaps[i]!.height,
+    );
+  if (!same) return false;
+  compressed.mipmaps = fresh.mipmaps;
+  record.released = false;
+  releaseAfterUpload(compressed, record);
+  compressed.needsUpdate = true;
+  return true;
 }
 
 /** Unsupported or failed variants never suppress the original file. Order is BC7/BC4, ASTC, then prototype BC3. */
@@ -141,6 +198,9 @@ export async function loadBlockVariant(
           texture.dispose();
           throw new Error('compressed dimensions differ from manifest');
         }
+        const record: BlockSourceRecord = { url: `${base}/${source.file}`, format, colorSpace, use, released: false };
+        blockSources.set(texture, record);
+        releaseAfterUpload(texture, record);
         return texture;
       } catch (error) {
         if (signal?.aborted) throw error;
