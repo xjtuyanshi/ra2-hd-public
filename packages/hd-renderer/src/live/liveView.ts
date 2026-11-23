@@ -1,3 +1,4 @@
+import { pagesToEvict, type PageEvictionSettings } from './pageEviction';
 import { supportedBlockFormats } from '../compressedTexture';
 import type { AliveChange, AliveOptions } from '../livingWorld';
 import { hdInfantryPageIsBare } from '../ra2/infantryArt';
@@ -322,6 +323,11 @@ function visibleObjectEffects(snapshot: LiveSnapshot): LiveEffects | null | unde
 export interface LiveViewOptions extends VoxelUnitsOptions {
   /** URL of the map's HD cache directory (manifest.json inside). */
   mapBase: string;
+  /**
+   * Drop HD library pages not drawn for a while once they hold more than a budget (live/pageEviction.ts; the
+   * 16 GB preset is PAGE_EVICTION_16GB). Absent: pages stay loaded for the whole match, as before.
+   */
+  pageEviction?: PageEvictionSettings | null;
   /** URL of the type library root (holding <theater>/library.json and common/effects/), for players' art. */
   libraryBase?: string;
   forceWebGL?: boolean;
@@ -959,6 +965,11 @@ export class LiveView {
   /** Rules types asked for ahead of their first object (see prepare), and what is still on its way for them. */
   private readonly preparedTypes = new Set<string>();
   private readonly aheadPages = new Set<number>();
+  /** When each library page last had sprites to draw (performance.now()), for page eviction. */
+  private readonly pageLastDrawn = new Map<number, number>();
+  private evictionCheckAt = 0;
+  /** HD library pages dropped so far by page eviction (diagnostics). */
+  pagesEvicted = 0;
   private readonly aheadVoxels = new Set<string>();
   /** Houses whose side is known (prepareFactoryTypes); cleared with the match's timeline. */
   private readonly factoryHouses = new Set<number>();
@@ -2104,6 +2115,7 @@ export class LiveView {
     );
     // After everything this frame's own objects needed: art ahead of need takes what is left of the frame's pace.
     this.stepAhead();
+    this.stepEviction();
     // Out of sight is the time to build: once when there is a scene at all (behind the game's loading screen), and
     // once more when the match's opening is in, so the passes and quality tiers have the shaders of its units too.
     if (this.hiddenFromSight && current && !this.hd.warming) {
@@ -3523,9 +3535,12 @@ export class LiveView {
     const meanwhile = this.indexedMeanwhile;
     for (const list of meanwhile.values()) list.length = 0;
     this.indexedSprites = 0;
+    const drawnAt = performance.now();
     for (const key of batch.keys()) {
       const instances = batch.get(key)!;
       if (key === 'map' || key < 0 || !instances.length) continue;
+      // Optional: test views made without the constructor have no eviction state.
+      this.pageLastDrawn?.set(key, drawnAt);
       const layer = this.pageLayer(key);
       if (layer) {
         layer.setInstances(instances, reorder);
@@ -5073,6 +5088,30 @@ export class LiveView {
       }
       layer.setInstances(instances);
       this.uploadedOverlays.set(page, instances);
+    }
+  }
+
+  /**
+   * Page eviction (LiveViewOptions.pageEviction), checked every two seconds: a page's final sprite layer and its HD
+   * pair go; its next sprites are drawn from the indexed page (flushSprites) while the pair loads again. Pages that
+   * overlay or smudge layers draw from, and pages preloaded ahead of use, stay.
+   */
+  private stepEviction(): void {
+    const settings = this.options?.pageEviction;
+    const library = this.library;
+    if (!settings || !library || this.outOfSight) return;
+    const now = performance.now();
+    if (now < this.evictionCheckAt) return;
+    this.evictionCheckAt = now + 2000;
+    const pinned = (page: number) =>
+      this.aheadPages.has(page) || this.overlayLayers.has(page) || this.smudgeLayers.has(page as SmudgePage);
+    for (const page of pagesToEvict(library.hdPagesHeld(), this.pageLastDrawn, now, settings, pinned)) {
+      const entry = this.pageLayers.get(page);
+      if (entry) {
+        this.disposeOverlayLayer(entry.layer);
+        this.pageLayers.delete(page);
+      }
+      if (library.evictHdPage(page)) this.pagesEvicted++;
     }
   }
 

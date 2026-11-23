@@ -409,6 +409,30 @@ export class LiveLibrary {
     return [...looks.values()];
   }
 
+  /**
+   * GPU bytes of every loaded HD pair (colour, house paint, grey mask with their mip chains), by page; pages still on
+   * their way are not counted. For page eviction (live/pageEviction.ts).
+   */
+  hdPagesHeld(): Map<number, number> {
+    const held = new Map<number, number>();
+    for (const [index, entry] of this.hdPages) if (typeof entry === 'object') held.set(index, hdAtlasBytes(entry));
+    return held;
+  }
+
+  /**
+   * Drop a loaded HD pair from the GPU and forget it: the next hdPage(index) loads it again like a first use. The
+   * caller has removed every layer that drew from it. False when the page was not loaded.
+   */
+  evictHdPage(index: number): boolean {
+    const entry = this.hdPages.get(index);
+    if (typeof entry !== 'object') return false;
+    this.hdPages.delete(index);
+    entry.color.dispose();
+    entry.remap.dispose();
+    entry.greyMask?.dispose();
+    return true;
+  }
+
   /** Whether the page has an HD atlas that has not failed to load. */
   hasHdPage(index: number): boolean {
     const refs = (this.library as TypeLibrary & { spriteAtlasesHd?: (HdAtlasRef | null)[] }).spriteAtlasesHd;
@@ -582,4 +606,24 @@ function indexedSettings(texture: Texture): void {
 function desaturate(r: number, g: number, b: number, factor: number): [number, number, number] {
   const max = Math.max(r, g, b);
   return [r, g, b].map((c) => Math.round(max - (max - c) * factor)) as [number, number, number];
+}
+
+/** Bytes per texel of the GPU formats HD pairs use (block formats from compressedTexture.ts, else RGBA8 / R8). */
+function texelBytes(texture: Texture): number {
+  const t = texture as Texture & { isCompressedTexture?: boolean };
+  const name = String(texture.format);
+  if (t.isCompressedTexture) return texture.format === RED_RGTC1_FORMAT ? 0.5 : 1;
+  return texture.format === RedFormat || name === 'red' ? 1 : 4;
+}
+const RED_RGTC1_FORMAT = 36283;
+
+/** A pair's GPU bytes: each texture's texels times its format's size, with a full mip chain (x 4/3). */
+export function hdAtlasBytes(atlas: HdAtlas): number {
+  let bytes = 0;
+  for (const texture of [atlas.color, atlas.remap, atlas.greyMask]) {
+    if (!texture) continue;
+    const { width = 0, height = 0 } = (texture.image ?? {}) as { width?: number; height?: number };
+    bytes += width * height * texelBytes(texture) * (4 / 3);
+  }
+  return Math.round(bytes);
 }
