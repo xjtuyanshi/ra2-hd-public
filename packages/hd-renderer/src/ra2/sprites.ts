@@ -1,4 +1,4 @@
-import { treeToneEligibleNode } from './livingTrees';
+import { REDRAWN_TREE_EDGE, treeToneEligibleNode } from './livingTrees';
 import { linearCloudFactor } from '../livingWorldNodes';
 import { objectCloudFactor, surfaceCloudFactor, surfaceFollowingCloudFactor } from '../objectCloudTone';
 import { cloudToneNode, cloudTreeToneNode } from '../cloudTone';
@@ -1312,14 +1312,26 @@ class SpriteGraph {
           const limit: ShaderNode = select(aaOn.and(nearEdge), aaLuminance, luminance(nearest))
             .div(max(luminance(colour), 1e-4))
             .min(1);
-          const fringed: ShaderNode = mix(colour.mul(limit), colour, solid).toVar('spriteFringedColour');
+          // Redrawn tree pages (supersampled map pages) carry clean leaf colour up to their own soft alpha: the limit to
+          // the nearest original texel's luminance drew a dark line along the redrawn leaf edges there.
+          const redrawnTree: ShaderNode = features.hdSupersample
+            ? treeWind.greaterThan(0.5).and(aFlat.lessThan(0.5)).toVar('spriteRedrawnTree')
+            : float(0).greaterThan(1);
+          const redrawnTreeEdge: ShaderNode = smoothstep(REDRAWN_TREE_EDGE.from, REDRAWN_TREE_EDGE.to, coverage);
+          const fringed: ShaderNode = select(redrawnTree, colour, mix(colour.mul(limit), colour, solid)).toVar(
+            'spriteFringedColour',
+          );
           unlitShare = houseArt.mul(unlitShareNode(unlitTaps!, opaqueTaps!)).toVar('spriteUnlitShareHere');
           unlitColour = unlitOf(fringed).toVar('spriteUnlitColour');
           lit = shade(fringed, paint).toVar();
           litGlow = vec3(glow).toVar();
           // hd-spriteaa: on 2x pages the HD alpha is the original mask doubled (its steps), so the smooth outline
           // alone is the alpha; 4x pages carry redrawn alpha and keep it.
-          litAlpha = (features.hdSupersample ? hdArt.a.mul(edge) : select(aaOn, aaAlpha, hdArt.a.mul(edge))).toVar();
+          litAlpha = (
+            features.hdSupersample
+              ? hdArt.a.mul(select(redrawnTree, redrawnTreeEdge, edge))
+              : select(aaOn, aaAlpha, hdArt.a.mul(edge))
+          ).toVar();
           art = vec4(lit.add(litGlow), litAlpha);
         }
         const result: ShaderNode = mix(art, shadow, isShadow).toVar();

@@ -38,3 +38,25 @@ export function treeToneEligibleNode(
     .and(converter.lessThan(0.5))
     .and(paint.lessThan(0.5));
 }
+
+/**
+ * Silhouette edge of a living tree on a redrawn (supersampled, scale > 2) map page, from the quadratic B-spline coverage
+ * of the original 1x mask. Ordinary art takes smoothstep(0.35, 0.65): the smoothed original outline itself. Redrawn tree
+ * pages carry their own soft leaf alpha, encoded inside the original outline grown by one original texel and with the
+ * original's see-through gaps transparent (look_research/tree_install, round 2). Cutting that alpha again at the 1x
+ * outline replaced the painted leaf edges with one smooth closed contour (owner: "cut-out", "pasted on the lawn"), so
+ * here the 1x mask is only the outer limit: the edge is open wherever coverage reaches 0.2, which a straight solid
+ * edge gives about half an original texel outside it (one tap of weight 1/8 = 0.125 lies a full texel out), and is
+ * closed where no original texel lies within reach. A one-texel gap of the original keeps coverage 0.44 at its centre,
+ * so the gap must be transparent in the page itself (it is: the encoder clears it).
+ */
+export const REDRAWN_TREE_EDGE = { from: 0.02, to: 0.2 } as const;
+
+/** CPU twin of the redrawn-tree edge (tests, offline boards). */
+export function redrawnTreeEdge(coverage: number): number {
+  const t = Math.min(
+    Math.max((coverage - REDRAWN_TREE_EDGE.from) / (REDRAWN_TREE_EDGE.to - REDRAWN_TREE_EDGE.from), 0),
+    1,
+  );
+  return t * t * (3 - 2 * t);
+}
