@@ -72,7 +72,15 @@ quality-review prototype, never an automatic replacement for existing farms.
   variant array; a variant made from another file is never used. The live view
   passes the adapter's block formats to the map load (`HdRenderer.adapterProfile`,
   the WebGPU device requests every adapter feature), the PNG is still decoded for
-  the load's CPU passes (shore classification) and is not uploaded.
+  the load's CPU passes (shore classification) and is not uploaded. Before the
+  decoded pixels are dropped, the loader makes level 4 of the PNG's own mip chain
+  on the CPU, the way the GPU mipmap pass makes it for the PNG texture
+  (`ra2/terrainToneSource.ts`, a small mipmapped sRGB texture), and the cloud-tone
+  map samples its means (levels ~5.3 and ~7.6) from that instead of the compressed
+  copy's deep levels. ASTC error at those levels (mean 1.6–2, p99 13–15 levels on
+  XMP27T8) pushed the means across the grass/sand classification and moved the
+  tone by up to ±18 levels in bands along sand edges and shores; with the PNG
+  chain the 64-pixel block means match the PNG build within ±1.1 levels (mem5).
 
 House paint shading in `ra2/sprites.ts` depends on exact colour values: a painted
 texel whose sampled colour is exactly grey takes its remap index from the grey,

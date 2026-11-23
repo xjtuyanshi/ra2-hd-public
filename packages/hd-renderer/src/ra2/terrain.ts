@@ -453,8 +453,10 @@ export function buildRa2Terrain(cache: Ra2Cache): Ra2TerrainBuild {
       : null;
   const toneMap = cache.terrainMap
     ? new CloudToneMap({
-        texture: cache.terrainMap.texture,
-        uvScale: cache.terrainMap.uvScale,
+        // A compressed terrain copy: the means come from the PNG chain's own deep levels (Ra2Cache toneSource).
+        ...(cache.terrainMap.toneSource
+          ? { texture: cache.terrainMap.toneSource.texture, levelOffset: cache.terrainMap.toneSource.level }
+          : { texture: cache.terrainMap.texture, uvScale: cache.terrainMap.uvScale }),
         width: cache.terrainMap.ref.width,
         height: cache.terrainMap.ref.height,
         blockWidth: LUSH2_MEAN.blockWidth * cache.terrainMap.ref.scale,
@@ -1424,10 +1426,7 @@ function createMaterials(
           offsetXZ.x.sub(offsetXZ.y).mul((30 * map.ref.scale) / map.ref.width),
           offsetXZ.x.add(offsetXZ.y).mul((15 * map.ref.scale) / map.ref.height),
         );
-        const bed = srgbScale(
-          colourAt(clamp(uv.add(offsetUv), halfTexel, vec2(1).sub(halfTexel))).rgb,
-          grade,
-        );
+        const bed = srgbScale(colourAt(clamp(uv.add(offsetUv), halfTexel, vec2(1).sub(halfTexel))).rgb, grade);
         // Share rain darkening with the adjacent land, including at exactly zero optical depth.
         return wetGround(bed, groundWetness, paved, nodes).albedo;
       };

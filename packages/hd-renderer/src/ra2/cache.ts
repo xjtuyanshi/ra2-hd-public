@@ -22,6 +22,7 @@ import { MapLightGrade, setPaletteGrade, setPaletteNodes } from './mapLighting';
 import { AtmosphereNodes } from '../atmosphere';
 import { withDecodedPage, type PageUpload } from '../pageUpload';
 import { cliffFieldSteps, shoreFieldSteps, type ShoreLandValue } from './shoreField';
+import { TERRAIN_TONE_SOURCE_LEVEL, terrainToneLevelSteps, terrainToneSourceTexture } from './terrainToneSource';
 import { clearShoreSandiness, clearShoreTone } from './clearWater';
 import { defaultSliceClock, runStepsSliced, type SliceClock, type Steps } from '../timeSlice';
 
@@ -65,6 +66,11 @@ export interface Ra2Cache {
      * picture sits at the top left); absent when the texture has the composite's own size.
      */
     uvScale?: readonly [number, number];
+    /**
+     * With a block-compressed texture: mip level `level` of the PNG's own chain (terrainToneSource.ts), the source the
+     * cloud-tone means sample instead of the compressed copy's deep levels. Absent for the PNG texture.
+     */
+    toneSource?: { texture: Texture; level: number };
     waterMask: DataTexture;
     /** The terrain image contains a painted lake bed; only the enhanced water style uses bed optics. */
     waterBed: boolean;
@@ -588,13 +594,20 @@ export async function loadRa2Cache(base: string, options: Ra2CacheOptions = {}):
         : null;
     // The CPU passes above (shore class) have read the decoded composite; from here the GPU may take a compressed copy.
     const block = await loadTerrainBlockVariant(base, materials, material.file, ref, options.blockFormats);
+    let toneSource: { texture: Texture; level: number } | undefined;
     if (block) {
       block.texture.anisotropy = texture.anisotropy;
+      // The cloud-tone means read deep mip levels; they come from the PNG's own chain (terrainToneSource.ts), not
+      // from the compressed copy's, while the decoded pixels are still here.
+      const image = texture.image as { data: Uint8Array; width: number; height: number };
+      const level = await sliced(terrainToneLevelSteps(image.data, image.width, image.height));
+      toneSource = { texture: terrainToneSourceTexture(level), level: TERRAIN_TONE_SOURCE_LEVEL };
       texture.dispose();
     }
     terrainMap = {
       texture: block?.texture ?? texture,
       ...(block?.uvScale ? { uvScale: block.uvScale } : {}),
+      ...(toneSource ? { toneSource } : {}),
       waterMask: mask?.texture ?? emptyMask(),
       waterBed: material.waterBed,
       waterDetail,
