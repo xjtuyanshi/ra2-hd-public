@@ -1,3 +1,4 @@
+import { installBandedWriteTexture } from './writeTextureBands';
 import { CloudCoverageMap } from './cloudCoverageMap';
 import { supportedBlockFormats, type BlockFormat } from './compressedTexture';
 import type { CloudToneParams } from './cloudTone';
@@ -772,6 +773,8 @@ interface ParkedPipeline {
  * visual randomness, interpolation and effects live entirely on this side of the contract.
  */
 export class HdRenderer {
+  /** Restores the device queue's own writeTexture (installBandedWriteTexture), once. */
+  private restoreWriteTexture: (() => void) | null = null;
   readonly renderer: WebGPURenderer;
   readonly scene = new Scene();
   /** Native top-layer effect art is composited after the ground visibility mask. */
@@ -1122,6 +1125,10 @@ export class HdRenderer {
 
   async init(world?: HdWorld): Promise<void> {
     await this.renderer.init();
+    // Large texture writes go in bands of block rows (writeTextureBands.ts): same texels, bounded transfer memory.
+    const queue = (this.renderer.backend as { device?: { queue?: Parameters<typeof installBandedWriteTexture>[0] } })
+      .device?.queue;
+    if (queue && !this.restoreWriteTexture) this.restoreWriteTexture = installBandedWriteTexture(queue);
     // Static map previews use the same analytic cards as live matches; atmosphere must retain geometry depth there too.
     if (world?.sprites) this.painterDepthEnabled = true;
     const worldNodes = world ? (world.nodes ?? world.cache?.nodes ?? DEFAULT_ATMOSPHERE_NODES) : this.nodes;
@@ -2587,6 +2594,8 @@ export class HdRenderer {
 
   /** Release this renderer's shader resources and GPU targets; call once the view stops presenting. */
   dispose(): void {
+    this.restoreWriteTexture?.();
+    this.restoreWriteTexture = null;
     if (this.disposed) return;
     this.disposed = true;
     this.pipeline?.dispose();
