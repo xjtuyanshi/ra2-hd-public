@@ -1128,7 +1128,9 @@ export class HdRenderer {
     // Large texture writes go in bands of block rows (writeTextureBands.ts): same texels, bounded transfer memory.
     const queue = (this.renderer.backend as { device?: { queue?: Parameters<typeof installBandedWriteTexture>[0] } })
       .device?.queue;
-    if (queue && !this.restoreWriteTexture) this.restoreWriteTexture = installBandedWriteTexture(queue);
+    // Diagnostics only: `globalThis.__hdWholeTextureWrites = true` before the view starts keeps whole-level writes (A/B).
+    const whole = (globalThis as { __hdWholeTextureWrites?: boolean }).__hdWholeTextureWrites === true;
+    if (queue && !whole && !this.restoreWriteTexture) this.restoreWriteTexture = installBandedWriteTexture(queue);
     // Static map previews use the same analytic cards as live matches; atmosphere must retain geometry depth there too.
     if (world?.sprites) this.painterDepthEnabled = true;
     const worldNodes = world ? (world.nodes ?? world.cache?.nodes ?? DEFAULT_ATMOSPHERE_NODES) : this.nodes;
