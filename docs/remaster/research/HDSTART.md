@@ -1,122 +1,100 @@
-# HD start experiment
+| Start: first native battle picture to HD, seconds | Plain 8h | hdstart | Qualification |
+| --- | ---: | ---: | --- |
+| XMP27T8 / 1: b1 -> a1 | 9.89 | 2.75 | Valid startup; later a1 lifecycle rig FAILS |
+| XMP27T8 / 2: b2 -> a2c | 9.85 | 2.41 | Complete first/second-match run |
+| XMP27T8 / 3: b3 -> a3 | 9.77 | 3.43 | Empty after-profile; strict 3-second MISS |
+| Additional same-fixture control: c1 -> a2c | 10.25 | 2.41 | Different load and remembered-type counts |
+| Snow XMP32S8: c-snow -> a-snow | 4.20 | 3.71 | MISS; different origin/cache state |
+| Same-session second match | Not measured | 1.26 | Real Abort/Yes/setup/Start |
 
-Historical experiment on `pilot/hdstart`, based on `pilot/8h-rc` dfce2c8b, using the unchanged
-private play15j farm. Raw logs and the detailed step report stay outside Git under
-`gameres/s2x/look_research/units/kit/hdstart/`.
+Verdict: substantially faster startup, not full acceptance: cold/shifted-origin starts exceed
+3 seconds, steady memory and identical pictures are unproven, and a later restart fails in Wine.
 
-## Baseline
+## Scope and Design
 
-Inherited real-menu XMP27T8 starts b1/b2/b3 reveal HD 9.89 / 9.85 / 9.77 seconds after the original
-battle picture. Machine logs identify no Blender or other live session. These are inherited
-observations, not new measurements. The observer included an additional performance probe;
-new runs remove it and measure start times only, limiting exact comparisons.
+Historical private experiment finalized 2026-11-24, `pilot/hdstart`, runtime baseline dfce2c8b
+(pilot/8h-rc at the cut), unchanged play15j farm. Resource paths are relative to the main checkout;
+source paths refer to the experimental worktree. All images and raw game evidence stay outside Git.
 
-The map is first named in skirmish setup, about 5.6 seconds before Start Game. The bridge
-already begins loading then. Its view is ready about 0.3 seconds after Start Game. Houses and
-theatre become readable around +1.4 seconds; the bridge does not use those house hints.
-The original picture appears at +4.5 to +4.7 seconds; the first complete state, including actual
-starting object types, arrives at +5.4 to +5.7 seconds. Art and hidden shader warm-up hold the
-reveal until about +14 seconds. No improvement or memory acceptance is claimed yet.
+The runs are not paired RNG/cache states: remembered counts 0/37/35 before versus 36/54/0 after.
+The inherited observer had an extra probe; the new c1 control uses startup-only instrumentation.
 
-Two new snow-baseline attempts failed before a usable menu: a copied prefix ownership marker,
-then an incomplete private installation copied from a mutable-file backup. Both are retained as
-failures in the private report. Neither is counted as a start-time sample.
+The native bridge enables four separately switchable options by default:
 
-## Loading overlap
+- `hd-start-preload=0`: keep theatre metadata serial with terrain. When enabled, the manifest
+  callback starts library/palette/sidecar reads early and the constructor joins the same promise.
+- `hd-start-menu=0`: disable boot/menu module preimport and interactive-menu hinted loading.
+  The import itself allocates no GPU device or map art. Existing input-yield/pacing rules remain.
+- `hd-start-visible=0`: retain the broad hidden-warm/global-art reveal gate. When enabled, the
+  first real running snapshot cancels speculative shader warm draws; current-frame demand,
+  nearby objects of every house and pending visible voxel roots must still settle.
+- `hd-start-cache=0`: disable persisted warm hints and use the tested `_uncached`/`no-store`
+  resource route. Existing validator caching and same-map GPU scene reuse are otherwise retained.
 
-`hd-start-preload=0` disables the default theatre-metadata overlap. Once the map manifest names
-its theatre, LiveView starts the library's metadata/palette/sidecar reads while terrain is still
-being decoded/built. It joins the same promise before applying scenario overrides and building
-the library. No second atlas/GPU cache is introduced. A metadata-join regression is added;
-verification is pending while the machine gate is busy.
+There is no forced reveal deadline or fabricated ready state. Original native presentation
+continues during preparation. Existing voxel stand-ins, bounded decode admission, upload pacing
+and GPU-backlog controls are reused. No extra texture pool is introduced.
 
-## Start-camera experiment
+Theatre-library fetch begins -5.153 s before Start in a2c, versus +0.582 s in the plain control.
+The actual native theatre/house hint arrives +1.629 s; actual starting types first arrive in
+the full scene +8.216 s, 0.843 s after the first battle-size frame. Remembered types are guesses,
+not authoritative facts. The renderer already knows the theatre from the cache manifest earlier.
 
-The native bridge enables four independently switchable start options by default:
+Universal initial-main-menu GPU preload of all three sides' MCV/base pages is NOT implemented;
+blindly retaining the large multi-page building sets would not establish the 0.3 GiB budget.
+Compiled pipelines are browser/driver-managed; decoded pages and whole old worlds are not
+persisted by this patch. Stale-map disposal retains its existing owner.
 
-- `hd-start-preload=0`: keep library metadata loading serial with terrain.
-- `hd-start-menu=0`: do not import the renderer graph during native boot; suppress hinted view
-  loading in interactive menus. Existing per-input quiet periods still apply when enabled.
-- `hd-start-visible=0`: retain the legacy global-art and broad hidden-warm reveal gate.
-- `hd-start-cache=0`: stop reading/writing persisted warm hints and use the `_uncached` HD-resource
-  route, which sends `no-store` and never answers a validator with 304.
+## Memory Evidence
 
-The visible-first path cancels speculative hidden shader draws when the first running snapshot
-arrives. The ordinary render path must still draw complete real frames, with no pending pipelines,
-before the bridge cross-fades. Library/effect frame demand is separate from background work;
-visible voxel projections still hold the gate. The completeness check includes every nearby
-house, not just the local player. Distant local objects no longer delay the start camera.
-Native game state, clocks, input, passthrough timing and the cross-fade are unchanged.
+Sum of owned Chrome browser/renderer/GPU footprints, not a deduplicated system total:
 
-The existing private HTTP validator cache supplies persisted packed-file bytes. Same-map views
-already retain GPU pages/pipelines between matches. Browser/driver compiled pipeline caches are
-opaque: this experiment does not serialize pipelines or decoded pages. It also does not retain
-whole old worlds across different maps or pin every side's base-building pages: those multi-page
-sets exceed the additional 0.3 GiB budget. Full three-side GPU menu residency is not implemented.
+| Target native frame | Plain GiB / actual frame | After GiB / actual frame | Delta GiB |
+| --- | --- | --- | ---: |
+| 1200 | 17.104 / 1232 | 17.757 / 1230 | +0.653 |
+| 1800 | 17.739 / 1839 | 18.828 / 1826 | +1.089 |
+| 2400 | 20.313 / 2434 | 20.228 / 2434 | -0.086 |
 
-No additional texture cache is allocated. New retained state consists of the imported module graph,
-one metadata promise during load, and bounded demand sets for pages already owned by the view.
-The expected steady-state delta is small, but the required memory-footprint and picture checks
-have not yet run. These implementation notes are not an acceptance or a start-time claim.
+Deltas use unrounded bytes. All process samples succeeded. The early increase is real.
+Only the last sample is within 0.3 GiB. Seven brutal AIs are still constructing; random
+countries/colours and late control-run contention prevent a steady-state claim.
+Second-match totals are 19.824 / 19.893 / 20.139 GiB. The resident-memory ceiling remains UNPROVEN.
 
-Initial gated regressions pass: 195 tests across four suites (libraryPagesAhead, livePreparation,
-startVisible, hdBridge). Additional completeness/effect-demand tests, server bypass, typecheck,
-full check and real-resource acceptance remain pending at this checkpoint.
+## Verification and Limits
 
-Expanded gated regressions pass: 391 tests in ten suites, including current demand promotion,
-nearby-enemy completeness and the server's no-store bypass. All workspace typechecks pass.
-Changed files are formatted. Full check and private-resource acceptance remain pending.
+- Current runtime source passes all workspace typechecks, 10 focused suites / 391 tests, and
+  gated `pnpm run check`: 427 suites, 4,957 passed, 2 skipped, production Vite build PASS.
+  Workers are bounded to three, forks pool; existing large-chunk advisory retained.
+  Runtime source is unchanged from checked commit 7979e98a; later tracked changes are docs only.
+- a2c completes actual first/second matches and backslash original/HD with no page errors.
+  Independent empty-profile restart a3 works once; subsequent a4 fails before HD opens,
+  with a Wine read page fault and Agent hello timeout. Restart reliability is NOT accepted.
+- b1/b2/b3 report no Blender/other live at launch. a1 and c-snow have Blender at launch.
+  a2c has Blender at every critical snapshot. a3 has another game before Start/reveal;
+  a-snow has another game throughout. No quiet after-matrix is established.
+- Six native-pixel image crop pairs were inspected: no gross central corruption identified,
+  but seed, colours, camera and capture moments differ. Full same-camera identity is INCONCLUSIVE.
+- a2/a2b are invalid starts: the shared copy source changed to a restricted map set, and the
+  setup selects the wrong map. Future clones use the executor's OWN successful stopped fixture;
+  shared files are never repaired/restored. a2's erroneous zero timeout exit is not a pass.
+- Snow moves from origin 15451 to 15453, so remembered types drop from 53 to zero.
+  Browser storage cannot be treated as portable across ports. This is not an equal-cache test.
+- No universal 3-second result, <=0.3 GiB steady-state proof, live switch-off run, or real-game
+  map/house-settings invalidation is established. Manual input during the original-only gap is
+  untested. The original menu has no Restart Mission control; unavailability is not a pass.
 
-The gated full `pnpm run check` passes: all typechecks, 427 suites, 4,957 passing tests and
-two reported skips, then the production Vite build. Worker count is bounded to three through
-`VITEST_MAX_WORKERS`; this installed Vitest defaults to forks. The build reports its existing
-large-chunk advisory. Neither skips nor asset-free tests establish private game acceptance.
+## Delivery
 
-First private live sample a1: fade complete 2.699 s after first native battle-frame receipt,
-observed at 2.747 s (inherited baseline 9.77-9.89 s). Backslash toggles original/HD and no page
-error is logged. The complete a1 run FAILS its later lifecycle check: the rig incorrectly used
-setup-screen dimensions for an in-battle Abort button. The rig mapping is corrected, but second
-match/restart are not accepted yet. Three time-after-reveal owned-Chrome footprints grow from
-16.70 to 19.53 GiB during seven-AI construction; they are not a comparable memory delta.
+Private detailed report, wall-clock/phase tables, corrected load notes and failures:
+`gameres/s2x/look_research/units/kit/hdstart/REPORT.md`, `STEPS.log`, and archived `PROGRESS.md`.
+Raw `runs/full-check.log`, start JSON/logs and six `picture-review-*.png` crops remain private.
+Picture receipt/submission timings are not display latency or GPU execution measurements;
+overlapping fetch/decode/upload intervals must not be added. No FPS benchmark is claimed.
 
-Fresh plain controls use runtime source identical to dfce2c8b in the same worktree, temporarily
-detached with no active task, then restore pilot/hdstart. XMP27T8 control c1: 10.250 s; XMP32S8
-snow control: 4.200 s. Both runs complete with no page errors. The XMP27T8 control owned-Chrome
-footprints at actual frames 1232/1839/2434 are 17.104/17.739/20.313 GiB. These are browser +
-renderer + GPU footprints, not Wine/system totals, and still grow as seven brutal AIs construct.
+NEW entry: `gameres/s2x/play/原生高清-第13版-整合测试8h-快速开局.command`.
+Executable/syntax and both default / `RA2_HDSTART=0 --check` pass. End-to-end owner-style
+launching is deliberately untested because it writes protected owner settings.
 
-Contention correction from the raw process snapshots: a1 starts with a Blender light-direction
-bake, and the snow control with a Blender library bake. They are NOT established quiet-machine
-samples. C1 has no Blender in its start/end snapshots; a separate navy game appears late, after
-its reveal, potentially affecting the final memory sample. Earlier private no-Blender labels
-were incorrect. Future rig output records process snapshots before Start and at reveal as well.
-
-Run a2 does not start the native battle: the private rig's attempted coordinate fix used a
-stale worker surface for the 800x600 shell. Its reveal-timeout path also returned zero;
-that observer bug is corrected to fail, and a2 is explicitly NOT acceptance evidence.
-Shell and in-battle modal coordinates are now separate in the fixed-size private rig.
-
-Further investigation of a2b finds the shared source game changed after the successful control:
-bonus map files disappear and a restricted mission packet/custom two-player map appears.
-The setup screenshot and saved INI confirm a different map (ScenIndex reset to zero), so these
-no-start runs are invalid. Attribution to input scaling alone was premature. The private runner
-now clones its OWN successful stopped control installation/prefix, never repairs shared files.
-
-With that frozen fixture, a2c completes: first reveal 2.406 s, actual second match 1.257 s;
-backslash original/HD works, no page errors. Blender is in every critical process snapshot.
-At matched native frames, owned-Chrome deltas are +0.653 / +1.089 / -0.086 GiB for target
-frames 1200/1800/2400; all process measurements succeed. The early increase is real.
-Only the last sample is within 0.3 GiB; a steady-state ceiling is NOT established by this run.
-The original skirmish menu has no Restart Mission; independent app restart remains to verify.
-
-Independent restart a3 with an empty browser profile completes with no page errors, but reveal
-is 3.429 s (bridge 3.385), a strict-3-second MISS. No Blender in critical snapshots. This is an
-additional cold-profile case, not an apples-to-apples substitute for the warm-profile controls.
-The private launcher has a validated RA2_HDSTART=0/1 global switch; syntax and switch-off path
-checks pass without running the protected owner game.
-
-The snow after-run completes at 3.713 s, but is cache-confounded: another game occupies the
-first port pair, moving the page from the control's 15451 to 15453. Remembered warm types drop
-from 53 to zero because browser storage is origin-scoped. Do not claim an equal-cache snow
-comparison. The launcher searches 15450..15459; the runner's old PORT_FIRST environment value
-is not a supported override. Repeat warm cases only when the original origin is available.
+All owned children are stopped/waited; no observed SIG9/MEM_HOLD, no heavy build with an owned
+live game, no max above 2, no push/cloud/downloads, no writes to owner launchers/worktree,
+protected owner INI or existing HD farms. Keep this candidate experimental, not accepted.
