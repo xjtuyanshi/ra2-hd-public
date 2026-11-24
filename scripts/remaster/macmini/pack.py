@@ -319,7 +319,16 @@ def plan_library_mini(plan, dest, source):
 def plan_map_mini(plan, dest, source):
     """A map cache without the large terrain pictures its runtime JSON does not name, nor the tools' notes."""
     named = runtime_strings(source, ['manifest.json', 'materials.json', 'lights.json', 'windows.json'])
-    tool_notes = re.compile(r'^(prepare|trees2-install|trees2-rollback)\.json$')
+    # materials.json's terrain picture replaces the manifest's (ra2/cache.ts resolveTerrainMaterials): the manifest's
+    # own is then never read.
+    try:
+        override = json.loads((source / 'materials.json').read_text()).get('terrainMap')
+        base = json.loads((source / 'manifest.json').read_text()).get('terrainMap', {}).get('file')
+        if override and base and override != base:
+            named.discard(base)
+    except (OSError, ValueError, AttributeError):
+        pass
+    tool_notes = re.compile(r'^(prepare|trees2-install|trees2-rollback)\.json$|^\.')
 
     def skip(rel):
         name = rel.split('/')[-1]
