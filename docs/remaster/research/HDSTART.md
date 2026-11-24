@@ -66,3 +66,8 @@ full check and real-resource acceptance remain pending at this checkpoint.
 Expanded gated regressions pass: 391 tests in ten suites, including current demand promotion,
 nearby-enemy completeness and the server's no-store bypass. All workspace typechecks pass.
 Changed files are formatted. Full check and private-resource acceptance remain pending.
+
+The gated full `pnpm run check` passes: all typechecks, 427 suites, 4,957 passing tests and
+two reported skips, then the production Vite build. Worker count is bounded to three through
+`VITEST_MAX_WORKERS`; this installed Vitest defaults to forks. The build reports its existing
+large-chunk advisory. Neither skips nor asset-free tests establish private game acceptance.
