@@ -262,6 +262,12 @@ export interface HdAtlasRef {
   height: number;
   /** House-paint saturation in linear light, 0..1; absent means 1. Preserves Rec.709 luminance. */
   paintSaturation?: number;
+  /**
+   * 'half': the page's files hold only what the "no mip 0" look tier loads (a play package written by
+   * scripts/remaster/macmini/pack.py): block variants start at level 1, the PNGs are half size. `width`/`height`
+   * stay the full page's, so sprite rectangles and UVs are unchanged; the loader takes the files as they are.
+   */
+  stored?: 'half';
 }
 
 /**
@@ -396,11 +402,13 @@ export async function loadHdAtlas(
   skipLevel0 = false,
   minScale = 4,
 ): Promise<HdAtlas> {
-  const half = skipLevel0 && (ref.scale ?? 2) >= minScale;
+  const prehalved = ref.stored === 'half';
+  const half = !prehalved && skipLevel0 && (ref.scale ?? 2) >= minScale;
+  const size = prehalved ? [Math.max(1, ref.width >> 1), Math.max(1, ref.height >> 1)] : [ref.width, ref.height];
   const variant = async (variants: CompressedSource[] | undefined, space: Texture['colorSpace']) => {
     const compressed =
       variants?.length && upload?.formats?.length
-        ? await loadBlockVariant(base, variants, upload.formats, space, [ref.width, ref.height])
+        ? await loadBlockVariant(base, variants, upload.formats, space, size)
         : null;
     if (!compressed) return null;
     // A block page whose level 1 is not a whole number of blocks cannot start there: its PNG is decoded at half size.

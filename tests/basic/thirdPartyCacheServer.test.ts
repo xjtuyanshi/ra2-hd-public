@@ -61,6 +61,8 @@ describe('private HD cache validation', () => {
     await writeFile(join(directory, 'plain.hdtc'), 'y'.repeat(10));
     await writeFile(join(directory, 'page.png'), 'png');
     await writeFile(join(directory, 'page.png.gz'), 'never');
+    // A play package ships only the gzip copy.
+    await writeFile(join(directory, 'only.bc4.hdtc.gz'), 'gz-only');
     vi.stubEnv('RA2_HD_CACHE_DIR', directory);
     const { serveHdCache } = await import('../../vite.config');
     const request = (url: string, headers: Record<string, string>) => {
@@ -88,6 +90,12 @@ describe('private HD cache validation', () => {
     expect(request('/page.astc4x4.hdtc', { 'accept-encoding': 'gzip', range: 'bytes=0-9' }).encoding).toBeNull();
     expect(request('/plain.hdtc', { 'accept-encoding': 'gzip' })).toEqual({ length: 10, encoding: null, vary: null });
     expect(request('/page.png', { 'accept-encoding': 'gzip' })).toEqual({ length: 3, encoding: null, vary: null });
+    expect(request('/only.bc4.hdtc', { 'accept-encoding': 'gzip' })).toEqual({
+      length: 7,
+      encoding: 'gzip',
+      vary: 'Accept-Encoding',
+    });
+    expect(request('/only.bc4.hdtc', {}).length).toBeUndefined();
   });
 
   it('uses a complete pointer layer only for cursor assets and retains the base cache for incomplete layers', async () => {

@@ -39,7 +39,8 @@ echo "剩余：${FREE_G} GB"
 [ "${FREE_G:-0}" -ge 10 ] || note '游戏包所在磁盘剩余不足 10 GB；Wine 环境和记录需要空间。'
 
 section '游戏包内容'
-for part in code node wine game/YURI hd; do
+[ -w "$PKG" ] || note '游戏包在只读位置（还在 .dmg 里？）；请先把文件夹拖到「文稿」。'
+for part in code wine game/YURI hd; do
   if [ -e "$PKG/$part" ]; then echo "  ${part}：$(du -sh "$PKG/$part" 2>/dev/null | cut -f1)"; else note "游戏包缺少 $part"; fi
 done
 [ -f "$PKG/game/YURI/gamemd.exe" ] || [ -n "$RA2_GAME_DIR" ] || note '没有 game/YURI/gamemd.exe（自己的游戏文件夹）。'
@@ -56,11 +57,12 @@ else
 fi
 
 section 'Node'
-if "$PKG/node/bin/node" -v 2>/dev/null; then
-  "$PKG/node/bin/node" -e 'console.log("  node 可运行，" + process.arch)'
+export PATH="$PKG/node/bin:/usr/local/bin:/opt/homebrew/bin:$PATH"
+NODE="$(command -v node)"
+if [ -n "$NODE" ] && "$NODE" -e 'process.exit(+process.versions.node.split(".")[0] >= 20 ? 0 : 1)' 2>/dev/null; then
+  echo "  $NODE $("$NODE" -v) $("$NODE" -p process.arch)"
 else
-  note 'Node 无法运行（node/bin/node）。'
-  xattr -l "$PKG/node/bin/node" 2>/dev/null | head -3
+  note '没有可用的 Node 20 以上（游戏包 node 文件夹、/usr/local/bin 或 Homebrew 都没有）。'
 fi
 
 section 'Rosetta 2（Wine 需要）'

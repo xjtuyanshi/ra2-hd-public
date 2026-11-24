@@ -3,20 +3,36 @@
 
 The package is a folder that runs the native HD build without a development environment on the target:
 
-  code/         tracked files of --code, its node_modules trees, the built native-host DLL/helper and relay library
-  node/         an official Node.js macOS arm64 release, extracted from --node-tarball (never downloaded here)
-  wine/         a copy of --wine-app (the Wine .app bundle the owner already uses)
-  game/         a copy of --game, the player's own game folder (optional: --no-game, then the target asks for it)
-  hd/           the HD cache subset: _library/<theatres>, _library/common, _ui, vehicles-pages and the chosen maps
-  start/selfcheck .command files from this folder, copied next to them
+  code/   tracked files of --code, the runtime part of its node_modules (development tools such as TypeScript,
+          Vitest, Playwright, Prettier, tsx and @types are left out), the built native-host DLL/helper and relay library
+  node/   an official Node.js macOS arm64 release from --node-tarball, when given (never downloaded here); without it
+          the package's launcher uses an installed Node 20+ (/usr/local/bin, Homebrew)
+  wine/   a copy of --wine-app (the Wine .app bundle the owner already uses)
+  game/   a copy of --game, the player's own game folder (optional: --no-game, then the target asks for it)
+  hd/     the HD cache for the Mac mini look only (--hd-mode mini, default) or a plain copy (--hd-mode copy)
 
-Every file is resolved through symlinks (farms point into a shared content-hash store) and written once; later
-copies of the same resolved file are hard links when the target volume allows it. Symlinks inside code/ (pnpm's
-node_modules layout) and inside the Wine bundle are kept as relative links. Nothing is ever downloaded; a missing
-input is reported, not fetched. --dry-run writes the full list (every file with its size) to --list and prints
-the per-part totals; it creates nothing else.
+--hd-mode mini writes what `hd-tier=mini` actually loads, and nothing else:
+  * library pages (spriteAtlasesHd, all scales >= 2): level 0 is never loaded, so a block variant is written from
+    level 1 on (gzip'd as <name>.hdtc.gz; the page server sends it with Content-Encoding) and its PNG is dropped;
+    where level 1 is not a whole number of 4x4 blocks, or a page has no block variant, the PNGs are written at half
+    size instead. Such pages are marked `"stored": "half"` in library.json (ra2/cache.ts loadHdAtlas);
+  * building material pages (normals.json) and files no runtime JSON references are left out;
+  * library.json gets `packageRequires` (the block formats kept): a device without them refuses the HD view
+    instead of drawing holes (live/liveView.ts);
+  * maps: files their runtime JSON (manifest, materials, lights, windows, scenario types) does not reference are left
+    out; map, vehicle and common block files are gzip'd the same way.
+
+Every unchanged file is resolved through symlinks (farms point into a shared content-hash store) and written once;
+repeats are hard links. Symlinks inside code/ (pnpm's node_modules layout) and the Wine bundle stay relative links,
+so the target must be APFS or Mac OS Extended (scripts/remaster/macmini/build_dmg.sh writes into a disk image).
+--dry-run writes the full list (every file with its size) to --list and prints per-part totals (hd after the mini
+transform is estimated there; the build prints the measured result); it creates nothing else.
 """
 import argparse
+import gzip
+import re
+import struct
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import shutil
@@ -41,8 +57,13 @@ class Plan:
         self.entries = []
         self.seen_real = {}  # resolved source -> first destination (dedupe)
         self.missing = []
+        self.notes = []
+        self.dests = set()
 
     def file(self, part, dest, source):
+        if dest in self.dests:
+            return
+        self.dests.add(dest)
         real = os.path.realpath(source)
         try:
             size = os.path.getsize(real)
@@ -92,6 +113,19 @@ class Plan:
         return out
 
 
+# Development tools the play launcher never loads (it runs Vite, which transpiles with its own esbuild).
+DEV_TOOL = re.compile(
+    r'(^|/)(typescript|prettier|vitest|tsx|playwright|playwright-core|@playwright|@vitest|@types)(/|$)'
+    r'|(^|/)\.pnpm/(typescript|prettier|vitest|tsx|playwright|playwright-core)@[^/]*(/|$)'
+    r'|(^|/)\.pnpm/@(playwright|vitest|types)\+[^/]*(/|$)'
+    r'|(^|/)\.pnpm/(@esbuild\+[^/]*|esbuild)@0\.28\.[^/]*(/|$)'  # tsx's esbuild; Vite keeps its own
+)
+
+
+def dev_tool(rel):
+    return bool(DEV_TOOL.search(rel))
+
+
 def plan_code(plan, code):
     if not (code / 'scripts/remaster/native/play-native.mjs').is_file():
         die(f'--code is not a checkout of this project: {code}')
@@ -105,7 +139,7 @@ def plan_code(plan, code):
     modules = [code / 'node_modules'] + sorted((code / 'packages').glob('*/node_modules'))
     for module_dir in modules:
         if module_dir.is_dir():
-            plan.tree('code', Path('code') / module_dir.relative_to(code), module_dir, keep_links=True)
+            plan.tree('code', Path('code') / module_dir.relative_to(code), module_dir, keep_links=True, skip=dev_tool)
     built = ['packages/native-host/build/ddraw.dll', 'packages/native-host/build/ra2launch.exe']
     for rel in built:
         if (code / rel).is_file():
@@ -121,7 +155,7 @@ def plan_code(plan, code):
 
 def plan_node(plan, tarball):
     if not tarball:
-        plan.missing.append('node: no --node-tarball given (official node-v<version>-darwin-arm64.tar.gz needed)')
+        plan.notes.append('node: none packed; the target uses an installed Node 20+ (official .pkg or Homebrew)')
         return
     tarball = Path(tarball)
     if not tarball.is_file():
@@ -154,20 +188,132 @@ def farm_maps(farm, theatres):
     return found
 
 
-def plan_hd(plan, farm, theatres, maps):
+def plan_hd(plan, farm, theatres, maps, mode, map_home=None):
     lib = farm / '_library'
     for name in list(theatres) + ['common']:
         if not (lib / name).is_dir():
             plan.missing.append(f'hd: {lib / name} missing')
             continue
-        plan.tree('hd', Path('hd/_library') / name, lib / name, keep_links=False)
+        if mode == 'mini' and name != 'common':
+            plan_library_mini(plan, Path('hd/_library') / name, lib / name)
+        else:
+            plan.tree('hd', Path('hd/_library') / name, lib / name, keep_links=False)
     for name in ['_ui', 'vehicles-pages']:
         if (farm / name).is_dir():
             plan.tree('hd', Path('hd') / name, farm / name, keep_links=False)
         else:
             plan.missing.append(f'hd: {farm / name} missing')
     for name in maps:
-        plan.tree('hd', Path('hd') / name, farm / name, keep_links=False)
+        home = (map_home or {}).get(name, farm)
+        if mode == 'mini':
+            plan_map_mini(plan, Path('hd') / name, home / name)
+        else:
+            plan.tree('hd', Path('hd') / name, home / name, keep_links=False)
+    if mode == 'mini':
+        # Block files are written gzip'd only (the page server answers <name>.hdtc from <name>.hdtc.gz).
+        plan.entries = [gzip_entry(entry) for entry in plan.entries]
+
+
+BLOCK_SIDE = {'astc4x4': 4, 'bc4': 4, 'bc7': 4, 'bc3': 4}
+GZ_RATIO = 0.3  # dry-run estimate for gzip'd block files (measured 28 % on full m1 pages, mem5 round 4)
+HALF_PNG_RATIO = 0.27  # dry-run estimate for a PNG written at half size
+
+
+def gzip_entry(entry):
+    part, dest, kind, source, size = entry
+    if part != 'hd' or not str(dest).endswith('.hdtc') or kind not in ('file', 'hardlink', 'strip'):
+        return entry
+    if kind == 'hardlink':
+        return (part, Path(f'{dest}.gz'), kind, f'{source}.gz', 0)
+    return (part, Path(f'{dest}.gz'), kind + '+gz', source, int(size * GZ_RATIO))
+
+
+def hdtc_header(path):
+    with open(path, 'rb') as handle:
+        head = handle.read(20)
+    if len(head) < 20:
+        return None
+    magic, version, width, height, levels = struct.unpack('<5I', head)
+    return (width, height, levels) if magic == 0x43544448 and version == 1 else None
+
+
+def runtime_strings(directory, names):
+    found = set()
+    for name in names:
+        path = directory / name
+        if not path.is_file():
+            continue
+        stack = [json.loads(path.read_text())]
+        while stack:
+            item = stack.pop()
+            if isinstance(item, str):
+                found.add(item)
+            elif isinstance(item, dict):
+                stack.extend(item.values())
+            elif isinstance(item, list):
+                stack.extend(item)
+    return found
+
+
+def plan_library_mini(plan, dest, source):
+    """What hd-tier=mini loads from one theatre library (see the module docstring)."""
+    library = json.loads((source / 'library.json').read_text())
+    taken = set()
+    formats = set()
+    for ref in library.get('spriteAtlasesHd') or []:
+        if not ref or (ref.get('scale') or 2) < 2:
+            continue
+        compressed = ref.get('compressed') or {}
+        variants = [v for kind in ('color', 'remap', 'greyMask') for v in compressed.get(kind) or []]
+
+        def strippable(variant):
+            head = hdtc_header(source / variant['file'])
+            side = BLOCK_SIDE.get(variant['format'])
+            return (head and side and 'width' not in variant and 'height' not in variant
+                    and head[0] == ref['width'] and head[1] == ref['height'] and head[2] >= 2
+                    and (head[0] >> 1) % side == 0 and (head[1] >> 1) % side == 0)
+
+        keep_blocks = bool(compressed.get('color')) and all(strippable(v) for v in variants)
+        if keep_blocks:
+            for variant in variants:
+                plan.entries.append(('hd', dest / variant['file'], 'strip', str(source / variant['file']),
+                                     os.path.getsize(source / variant['file']) // 4))
+                taken.add(variant['file'])
+                formats.add(variant['format'])
+            if not compressed.get('remap'):
+                plan.entries.append(('hd', dest / ref['remap'], 'half-png', str(source / ref['remap']),
+                                     int(os.path.getsize(source / ref['remap']) * HALF_PNG_RATIO)))
+        else:
+            ref.pop('compressed', None)
+            for name in (ref['file'], ref['remap']):
+                plan.entries.append(('hd', dest / name, 'half-png', str(source / name),
+                                     int(os.path.getsize(source / name) * HALF_PNG_RATIO)))
+        taken.update({ref['file'], ref['remap']} | {v['file'] for v in variants})
+        ref['stored'] = 'half'
+    if formats:
+        library['packageRequires'] = sorted(formats)
+    plan.entries.append(('hd', dest / 'library.json', 'json', json.dumps(library, separators=(',', ':')), 0))
+    taken.add('library.json')
+    # Everything else the runtime JSON references (palettes, lit-window masks, depth template …), unchanged; the
+    # material sidecar (normals.json) and its pages are not shipped: the mini tier never draws them.
+    for name in sorted(runtime_strings(source, ['library.json', 'windows.json', 'sprites-hd.json']) - taken):
+        if (source / name).is_file():
+            plan.file('hd', dest / name, source / name)
+    for name in ['windows.json', 'sprites-hd.json']:
+        if (source / name).is_file():
+            plan.file('hd', dest / name, source / name)
+
+
+def plan_map_mini(plan, dest, source):
+    """A map cache without the large terrain pictures its runtime JSON does not name, nor the tools' notes."""
+    named = runtime_strings(source, ['manifest.json', 'materials.json', 'lights.json', 'windows.json'])
+    tool_notes = re.compile(r'^(prepare|trees2-install|trees2-rollback)\.json$')
+
+    def skip(rel):
+        name = rel.split('/')[-1]
+        return '/' not in rel and (tool_notes.match(name) or (name.startswith('terrain-map') and name not in named))
+
+    plan.tree('hd', dest, source, keep_links=False, skip=skip)
 
 
 def plan_app(plan, part, dest, source):
@@ -183,20 +329,57 @@ def plan_templates(plan):
         plan.file('launcher', Path(name), HERE / template)
 
 
-def write(plan, out):
+def strip_level0(data):
+    """HDTC v1 without its first mip level (parseBlockTexture's layout: header, then length-prefixed levels)."""
+    magic, version, width, height, levels = struct.unpack_from('<5I', data)
+    (length,) = struct.unpack_from('<I', data, 20)
+    rest = data[24 + length:]
+    return struct.pack('<5I', magic, version, max(1, width >> 1), max(1, height >> 1), levels - 1) + rest
+
+
+def transform(job):
+    kind, source, target = job
+    if kind == 'half-png':
+        from PIL import Image  # only the mini build needs Pillow
+        Image.MAX_IMAGE_PIXELS = None
+        with Image.open(source) as image:
+            image.load()
+            half = image.resize((max(1, image.width >> 1), max(1, image.height >> 1)), Image.Resampling.LANCZOS)
+        half.save(target, optimize=False, compress_level=6)
+        return
+    data = Path(source).read_bytes()
+    if kind.startswith('strip'):
+        data = strip_level0(data)
+    if kind.endswith('+gz'):
+        with gzip.open(target, 'wb', compresslevel=6) as handle:
+            handle.write(data)
+    else:
+        target.write_bytes(data)
+
+
+def write(plan, out, workers=3):
     out.mkdir(parents=True, exist_ok=False)
     archives = {}
+    jobs = []
     try:
         for index, (part, dest, kind, source, _) in enumerate(plan.entries):
             target = out / dest
             target.parent.mkdir(parents=True, exist_ok=True)
             if kind == 'link':
                 os.symlink(source, target)
+            elif kind == 'hardlink' and str(source).endswith('.gz'):
+                continue  # linked after the transforms below
             elif kind == 'hardlink':
                 try:
                     os.link(out / source, target)
                 except OSError:
                     shutil.copy2(out / source, target)
+            elif kind == 'json':
+                target.write_text(source)
+            elif kind in ('file+gz', 'strip+gz', 'strip'):
+                jobs.append((kind, source, target))
+            elif kind == 'half-png':
+                jobs.append((kind, source, target))
             elif kind == 'tar':
                 tar_path, member = source.split('::', 1)
                 archive = archives.get(tar_path) or archives.setdefault(tar_path, tarfile.open(tar_path))
@@ -211,6 +394,17 @@ def write(plan, out):
     finally:
         for archive in archives.values():
             archive.close()
+    # Transformed HD files (gzip, level-0 strip, half-size PNG) in a few threads: zlib and Pillow release the GIL.
+    deferred = [entry for entry in plan.entries if entry[2] == 'hardlink' and str(entry[3]).endswith('.gz')]
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for done, _ in enumerate(pool.map(transform, jobs)):
+            if done % 100 == 0:
+                print(f'  transformed {done}/{len(jobs)}', flush=True)
+    for part, dest, kind, source, _ in deferred:  # repeats of a gzip'd file, linked once the first exists
+        try:
+            os.link(out / source, out / dest)
+        except OSError:
+            shutil.copy2(out / source, out / dest)
     for name in ['启动-红警2高清-MacMini.command', '首次自检.command']:
         os.chmod(out / name, 0o755)
 
@@ -229,11 +423,21 @@ def main():
     parser.add_argument('--out', type=Path, help='package folder to create (must not exist)')
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--list', type=Path, help='dry run: write every file with its size here (TSV)')
+    parser.add_argument('--map-farm', type=Path, action='append', default=[],
+                        help='further farms searched for --maps after --farm (e.g. one with more compressed maps)')
+    parser.add_argument('--hd-mode', choices=['mini', 'copy'], default='mini',
+                        help='mini: only what hd-tier=mini loads (default); copy: the farm subset as it is')
+    parser.add_argument('--workers', type=int, default=3)
     parser.add_argument('--floor-gib', type=float, default=20, help='refuse to build below this much free space left')
     args = parser.parse_args()
 
     theatres = [t for t in args.theatres.split(',') if t]
     available = farm_maps(args.farm, theatres)
+    map_home = {name: args.farm for name in available}
+    for extra in args.map_farm:  # a later farm's copy of a map wins (it was built for the package)
+        for name in farm_maps(extra, theatres):
+            map_home[name] = extra
+        available = sorted(set(available) | set(map_home))
     if args.maps:
         maps = [m for m in args.maps.split(',') if m]
     elif args.map_file:
@@ -253,7 +457,7 @@ def main():
         if not args.game or not (args.game / 'gamemd.exe').is_file():
             die('--game must hold gamemd.exe (or pass --no-game)')
         plan.tree('game', Path('game/YURI'), args.game, keep_links=False)
-    plan_hd(plan, args.farm, theatres, maps)
+    plan_hd(plan, args.farm, theatres, maps, args.hd_mode, map_home)
 
     totals = plan.totals()
     grand = sum(total for _, total in totals.values())
@@ -265,13 +469,16 @@ def main():
     print(f'  {"total":9s} {len(plan.entries):7d} entries {grand / GIB:8.2f} GiB ({grand / 1e9:.1f} GB)')
     for line in plan.missing:
         print(f'  MISSING  {line}')
+    for line in plan.notes:
+        print(f'  NOTE     {line}')
 
     if args.dry_run:
         if args.list:
             with open(args.list, 'w') as listing:
                 listing.write('part\tpath\tkind\tbytes\tsource\n')
                 for part, dest, kind, source, size in plan.entries:
-                    listing.write(f'{part}\t{dest}\t{kind}\t{size}\t{source}\n')
+                    shown = '(generated)' if kind == 'json' else source
+                    listing.write(f'{part}\t{dest}\t{kind}\t{size}\t{shown}\n')
                 listing.write(f'total\t\t\t{grand}\t\n')
             print(f'full list: {args.list}')
         return
@@ -283,7 +490,10 @@ def main():
     if free - grand < args.floor_gib * GIB:
         die(f'{args.out.parent} has {free / GIB:.1f} GiB free; the package needs {grand / GIB:.1f} GiB and '
             f'{args.floor_gib:.0f} GiB must stay free')
-    write(plan, args.out)
+    write(plan, args.out, args.workers)
+    inodes = {f.lstat().st_ino: f.lstat().st_size for f in args.out.rglob('*') if f.is_file() and not f.is_symlink()}
+    measured = sum(inodes.values())
+    print(f'measured on disk (hard links once): {measured / GIB:.2f} GiB')
     print(f'package written: {args.out}')
 
 

@@ -125,6 +125,20 @@ describe('HD atlas pages are decoded off the main thread', () => {
     expect(host.bitmaps[0]!.close).toHaveBeenCalledTimes(1);
   });
 
+  it('a page stored at half size (play package) is decoded as stored even when the tier skips level 0', async () => {
+    const host = stubHost();
+    await loadHdAtlas(
+      '/hd-cache/_library/snow',
+      { file: 'a@4x.png', remap: 'a@4x-remap.png', scale: 4, width: 16, height: 8, stored: 'half' },
+      undefined,
+      true,
+      2,
+    );
+    expect(host.decode).toHaveBeenCalledTimes(2);
+    for (const [, options] of host.decode.mock.calls)
+      expect(options).toEqual({ colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+  });
+
   it('half a pair is no atlas: the page that loaded is freed and the load rejects', async () => {
     const host = stubHost(['a@2x-remap.png']);
     const failure = await loadHdAtlas('/hd-cache/_library/urban', {

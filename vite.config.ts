@@ -358,10 +358,18 @@ export function serveHdCache(req: IncomingMessage, res: ServerResponse): void {
   const fileParts = cursorLayer ? parts.slice(2) : parts;
   let current = root;
   let file: Stats;
+  const acceptsGzip = /\bgzip\b/.test(String(req.headers['accept-encoding'] ?? '')) && req.headers.range === undefined;
+  // A play package (scripts/remaster/macmini/pack.py) ships block files only as <name>.hdtc.gz.
+  let gzipOnly = false;
   try {
     if (!fileParts.length || parts.some((part) => part === '.' || part === '..')) throw new Error('bad path');
-    for (const part of fileParts) {
-      const actual = readdirSync(current).find((name) => name.toLowerCase() === part.toLowerCase());
+    for (const [index, part] of fileParts.entries()) {
+      const names = readdirSync(current);
+      let actual = names.find((name) => name.toLowerCase() === part.toLowerCase());
+      if (!actual && index === fileParts.length - 1 && acceptsGzip && extname(part).toLowerCase() === '.hdtc') {
+        actual = names.find((name) => name.toLowerCase() === `${part.toLowerCase()}.gz`);
+        gzipOnly = !!actual;
+      }
       if (!actual) throw new Error('missing');
       current = join(current, actual);
     }
@@ -378,12 +386,8 @@ export function serveHdCache(req: IncomingMessage, res: ServerResponse): void {
   // sent as that copy with Content-Encoding: gzip to a client that accepts it. Block files keep transparent texels at
   // full rate, so a farm of them is ~1.8x the bytes of the PNG pages; gzip takes them to ~28 %. PNG and every other
   // file are served as before.
-  let encoding: 'gzip' | null = null;
-  if (
-    extname(current).toLowerCase() === '.hdtc' &&
-    /\bgzip\b/.test(String(req.headers['accept-encoding'] ?? '')) &&
-    req.headers.range === undefined
-  ) {
+  let encoding: 'gzip' | null = gzipOnly ? 'gzip' : null;
+  if (!gzipOnly && extname(current).toLowerCase() === '.hdtc' && acceptsGzip) {
     try {
       const gz = statSync(`${current}.gz`);
       if (gz.isFile()) {

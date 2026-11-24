@@ -16,7 +16,8 @@ MINI_OPTIONS="${RA2_MINI_OPTIONS-hd-tier=mini hd-evict=60-1024 hd-scale=0.75}"
 FAST_START="${RA2_HDSTART:-1}"
 CHECK=0
 MINI_ARGS=(); for o in $MINI_OPTIONS; do MINI_ARGS+=(--hd-option "$o"); done
-export PATH="$PKG/node/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+# Node: the package's own node/ folder when it has one, else an installed official Node (/usr/local/bin) or Homebrew.
+export PATH="$PKG/node/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 stop_here() {
   echo
@@ -48,8 +49,11 @@ else stop_here 'RA2_INT3_SIZE 必须是 auto 或宽x高，例如 2560x1440。'
 fi
 
 [ "$(uname -m)" = arm64 ] || stop_here '这个游戏包只支持 Apple 芯片（M 系列）的 Mac。'
-[ -x "$PKG/node/bin/node" ] || stop_here '游戏包里缺少 Node（node 文件夹）。请重新复制完整的游戏包。'
-"$PKG/node/bin/node" -e '' 2>/dev/null || stop_here 'Node 无法运行。请先双击「首次自检.command」，把生成的记录发回。'
+[ -w "$PKG" ] || stop_here '游戏包在只读位置（例如还在 .dmg 磁盘映像里）。请先把整个「红警2高清-MacMini」文件夹拖到「文稿」，再从那里双击启动。'
+NODE="$(command -v node)"
+[ -n "$NODE" ] || stop_here '找不到 Node。请安装 Node.js 官网的 macOS 安装包（.pkg，版本 20 以上），或把官方 node 压缩包解开放进游戏包的 node 文件夹。'
+NODE_MAJOR="$("$NODE" -p 'process.versions.node.split(".")[0]' 2>/dev/null)"
+[ "${NODE_MAJOR:-0}" -ge 20 ] 2>/dev/null || stop_here "Node 版本太旧或无法运行（$NODE）。需要 Node 20 以上。"
 [ -x "$WT/scripts/remaster/native/play-native.sh" ] || stop_here '游戏包里缺少程序代码（code 文件夹）。请重新复制完整的游戏包。'
 [ -f "$WT/node_modules/vite/bin/vite.js" ] || stop_here '游戏包里的程序组件不完整（code/node_modules）。请重新复制完整的游戏包。'
 [ -f "$WT/packages/native-host/build/ddraw.dll" ] && [ -f "$WT/packages/native-host/build/ra2launch.exe" ] ||
@@ -68,7 +72,7 @@ done
 
 if [ "$CHECK" -eq 1 ]; then
   echo "游戏包：$PKG"
-  echo "Node：$("$PKG/node/bin/node" -v)；Chrome：$CHROME"
+  echo "Node：$NODE $("$NODE" -v)；Chrome：$CHROME"
   echo "游戏：$GAME"
   echo "Wine：$WINE"
   echo "画质：${MINI_OPTIONS:-完整画质}；快速开局：$FAST_START"

@@ -1576,6 +1576,18 @@ export class LiveView {
           libraryData,
         )
       : null;
+    // A play package (scripts/remaster/macmini/pack.py) ships block pages without their PNGs: a device that cannot
+    // sample those formats would show holes, so the view refuses to start and the original picture stays.
+    const required = (library?.library as { packageRequires?: string[] } | undefined)?.packageRequires ?? [];
+    if (required.length) {
+      const formats = options.forceWebGL ? [] : (await adapter).blockFormats;
+      const missing = required.filter((format) => !formats.includes(format as (typeof formats)[number]));
+      if (missing.length)
+        throw new Error(
+          `This HD package needs GPU texture formats ${missing.join(', ')} (WebGPU texture-compression-astc / -bc), ` +
+            'which this browser and GPU do not offer; the original picture is shown instead.',
+        );
+    }
     // The map's own [Lighting] stages the view (engine-exact from the light sidecar when present).
     const lighting = cache.lights?.lighting.normal ??
       cache.manifest.lighting ?? { ambient: 1, level: 0.032, red: 1, green: 1, blue: 1, ground: 0 };
