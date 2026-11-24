@@ -260,6 +260,12 @@ def plan_library_mini(plan, dest, source):
     """What hd-tier=mini loads from one theatre library (see the module docstring)."""
     library = json.loads((source / 'library.json').read_text())
     taken = set()
+    planned = set()  # a page file shared by two atlas entries is written once
+
+    def add(kind, name, size):
+        if name not in planned:
+            planned.add(name)
+            plan.entries.append(('hd', dest / name, kind, str(source / name), size))
     formats = set()
     for ref in library.get('spriteAtlasesHd') or []:
         if not ref or (ref.get('scale') or 2) < 2:
@@ -277,18 +283,15 @@ def plan_library_mini(plan, dest, source):
         keep_blocks = bool(compressed.get('color')) and all(strippable(v) for v in variants)
         if keep_blocks:
             for variant in variants:
-                plan.entries.append(('hd', dest / variant['file'], 'strip', str(source / variant['file']),
-                                     os.path.getsize(source / variant['file']) // 4))
+                add('strip', variant['file'], os.path.getsize(source / variant['file']) // 4)
                 taken.add(variant['file'])
                 formats.add(variant['format'])
             if not compressed.get('remap'):
-                plan.entries.append(('hd', dest / ref['remap'], 'half-png', str(source / ref['remap']),
-                                     int(os.path.getsize(source / ref['remap']) * HALF_PNG_RATIO)))
+                add('half-png', ref['remap'], int(os.path.getsize(source / ref['remap']) * HALF_PNG_RATIO))
         else:
             ref.pop('compressed', None)
             for name in (ref['file'], ref['remap']):
-                plan.entries.append(('hd', dest / name, 'half-png', str(source / name),
-                                     int(os.path.getsize(source / name) * HALF_PNG_RATIO)))
+                add('half-png', name, int(os.path.getsize(source / name) * HALF_PNG_RATIO))
         taken.update({ref['file'], ref['remap']} | {v['file'] for v in variants})
         ref['stored'] = 'half'
     if formats:
