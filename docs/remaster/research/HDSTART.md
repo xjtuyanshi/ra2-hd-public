@@ -108,3 +108,9 @@ At matched native frames, owned-Chrome deltas are +0.653 / +1.089 / -0.086 GiB f
 frames 1200/1800/2400; all process measurements succeed. The early increase is real.
 Only the last sample is within 0.3 GiB; a steady-state ceiling is NOT established by this run.
 The original skirmish menu has no Restart Mission; independent app restart remains to verify.
+
+Independent restart a3 with an empty browser profile completes with no page errors, but reveal
+is 3.429 s (bridge 3.385), a strict-3-second MISS. No Blender in critical snapshots. This is an
+additional cold-profile case, not an apples-to-apples substitute for the warm-profile controls.
+The private launcher has a validated RA2_HDSTART=0/1 global switch; syntax and switch-off path
+checks pass without running the protected owner game.
