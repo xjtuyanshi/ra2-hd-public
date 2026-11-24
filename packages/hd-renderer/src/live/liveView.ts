@@ -1533,9 +1533,7 @@ export class LiveView {
         onManifest:
           options.libraryBase && options.preloadDuringLoad !== false
             ? (manifest) => {
-                libraryData = LiveLibrary.prefetch(
-                  `${options.libraryBase!.replace(/\/$/, '')}/${manifest.theater}`,
-                );
+                libraryData = LiveLibrary.prefetch(`${options.libraryBase!.replace(/\/$/, '')}/${manifest.theater}`);
                 // The terrain can fail before this promise is joined; preserve its rejection without an orphan.
                 void libraryData.catch(() => undefined);
               }
@@ -2125,12 +2123,7 @@ export class LiveView {
     this.stepAhead();
     // Out of sight is the time to build: once when there is a scene at all (behind the game's loading screen), and
     // once more when the match's opening is in, so the passes and quality tiers have the shaders of its units too.
-    if (
-      this.hiddenFromSight &&
-      current &&
-      !this.hd.warming &&
-      !(this.visibleFirst && current.snapshot.frame > 0)
-    ) {
+    if (this.hiddenFromSight && current && !this.hd.warming && !(this.visibleFirst && current.snapshot.frame > 0)) {
       const stage =
         current.snapshot.frame !== WARM_FRAME && current.snapshot.frame > 0 && this.settled >= 1 && !this.warmMerged
           ? 2

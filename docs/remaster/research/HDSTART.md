@@ -62,3 +62,7 @@ have not yet run. These implementation notes are not an acceptance or a start-ti
 Initial gated regressions pass: 195 tests across four suites (libraryPagesAhead, livePreparation,
 startVisible, hdBridge). Additional completeness/effect-demand tests, server bypass, typecheck,
 full check and real-resource acceptance remain pending at this checkpoint.
+
+Expanded gated regressions pass: 391 tests in ten suites, including current demand promotion,
+nearby-enemy completeness and the server's no-store bypass. All workspace typechecks pass.
+Changed files are formatted. Full check and private-resource acceptance remain pending.

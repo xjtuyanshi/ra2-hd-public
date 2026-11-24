@@ -24,9 +24,7 @@ describe('effect art asynchronous revisions', () => {
   it('promotes a background effect page into the current picture without requesting or decoding it twice', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => library }));
     let resolvePage!: (texture: DataTexture) => void;
-    vi.mocked(loadIndexedPage).mockImplementation(
-      () => new Promise<DataTexture>((resolve) => (resolvePage = resolve)),
-    );
+    vi.mocked(loadIndexedPage).mockImplementation(() => new Promise<DataTexture>((resolve) => (resolvePage = resolve)));
     const source = art();
     await source.load();
     expect(source.pageState(0, true)).toBe('loading');
