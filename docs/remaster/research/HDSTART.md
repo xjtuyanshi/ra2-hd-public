@@ -95,3 +95,9 @@ Run a2 does not start the native battle: the private rig's attempted coordinate 
 stale worker surface for the 800x600 shell. Its reveal-timeout path also returned zero;
 that observer bug is corrected to fail, and a2 is explicitly NOT acceptance evidence.
 Shell and in-battle modal coordinates are now separate in the fixed-size private rig.
+
+Further investigation of a2b finds the shared source game changed after the successful control:
+bonus map files disappear and a restricted mission packet/custom two-player map appears.
+The setup screenshot and saved INI confirm a different map (ScenIndex reset to zero), so these
+no-start runs are invalid. Attribution to input scaling alone was premature. The private runner
+now clones its OWN successful stopped control installation/prefix, never repairs shared files.
