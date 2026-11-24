@@ -50,3 +50,19 @@ Three-column boards retain native device pixels. Action/house-colour coverage
 must distinguish visible evidence from off-camera snapshot observations.
 Missing resources, missing actions, timeouts, incomplete recordings and skipped
 checks are not passes.
+
+## Private Candidate Disposition (2026-11-24)
+
+play15m is sealed. All six libraries load with zero problems and broken links;
+5198 infantry frames per theatre have exact PNG visible-colour/alpha/remap/
+index/offset readback. Black-frame and accepted-navy provenance checks pass.
+The full code check passes: 426 test files, 4954 tests passed and two skipped,
+plus typechecking and production build. Earlier temp-path failures are retained.
+
+This candidate is NOT READY for complete live acceptance. Four private captures
+produce native-pixel comparisons and eleven fully decoded ten-second clips with
+zero page exceptions, but optional sidecar 404s and Vite warnings remain. Three
+house-colour coverage, prone-under-fire, complete firing/death coverage and
+rocketeer landing are not established. A baseline snow capture has a retained
+shared-slot cleanup failure. The detailed fault list, Chinese owner notes and
+current readiness manifest remain in the private integration kit, outside Git.
