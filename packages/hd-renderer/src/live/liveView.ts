@@ -324,6 +324,8 @@ export interface LiveViewOptions extends VoxelUnitsOptions {
   mapBase: string;
   /** URL of the type library root (holding <theater>/library.json and common/effects/), for players' art. */
   libraryBase?: string;
+  /** Overlap theatre metadata with map loading; false keeps the serial diagnostic path. */
+  preloadDuringLoad?: boolean;
   forceWebGL?: boolean;
   /** 16 remap colours (palette indices 16..31) for a colour scheme index; defaults to ramps of HOUSE_COLORS. */
   houseRemap?: (colorIndex: number) => [number, number, number][];
@@ -1515,6 +1517,7 @@ export class LiveView {
 
   static async create(canvas: HTMLCanvasElement, options: LiveViewOptions): Promise<LiveView> {
     waterPreset.style = options.water ?? 'classic';
+    let libraryData: ReturnType<typeof LiveLibrary.prefetch> | undefined;
     // Only trees are static: overlays and smudges change during a match and are drawn by the view (cellLayer).
     const [world, requiredLimits] = await Promise.all([
       loadRa2World(options.mapBase, {
@@ -1522,13 +1525,27 @@ export class LiveView {
         voxelLook: options.voxelLook,
         smoothVoxel: options.smoothVoxel,
         voxelProjection: options.voxelProjection,
+        onManifest:
+          options.libraryBase && options.preloadDuringLoad !== false
+            ? (manifest) => {
+                libraryData = LiveLibrary.prefetch(
+                  `${options.libraryBase!.replace(/\/$/, '')}/${manifest.theater}`,
+                );
+                // The terrain can fail before this promise is joined; preserve its rejection without an orphan.
+                void libraryData.catch(() => undefined);
+              }
+            : undefined,
       }),
       HdRenderer.adapterLimits(),
     ]);
     const cache = world.cache!;
     // The theater's type library (art for everything players can build), when it has been extracted.
     const library = options.libraryBase
-      ? await LiveLibrary.load(`${options.libraryBase.replace(/\/$/, '')}/${cache.manifest.theater}`, cache)
+      ? await LiveLibrary.load(
+          `${options.libraryBase.replace(/\/$/, '')}/${cache.manifest.theater}`,
+          cache,
+          libraryData,
+        )
       : null;
     // The map's own [Lighting] stages the view (engine-exact from the light sidecar when present).
     const lighting = cache.lights?.lighting.normal ??

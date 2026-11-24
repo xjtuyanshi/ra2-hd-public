@@ -93,6 +93,16 @@ function uploads(lib: LiveLibrary) {
 }
 
 describe('atlas pages fetched ahead of their first use', () => {
+  it('joins prefetched metadata without fetching it twice or decoding an atlas page', async () => {
+    const { requested } = await library();
+    const prepared = LiveLibrary.prefetch('/library/temperate');
+    await prepared;
+    const fetcher = vi.mocked(fetch);
+    const requests = fetcher.mock.calls.length;
+    expect(await LiveLibrary.load('/library/temperate', {} as Ra2Cache, prepared)).not.toBeNull();
+    expect(fetcher.mock.calls).toHaveLength(requests);
+    expect(requested()).toEqual([]);
+  });
   it('lists every page a type draws from: body, bib, build-up, layers and shadows, with the recorded ones', async () => {
     const { lib, types } = await library();
     expect(lib.typePages(types.YARD!)).toEqual([0, 1, 2, 3]);

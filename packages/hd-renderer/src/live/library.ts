@@ -83,22 +83,12 @@ export class LiveLibrary {
     private readonly depthTemplate: Ra2Cache['depthTemplate'],
   ) {}
 
-  /** Null when the theater has no extracted library (pnpm hd:library), in which case the map cache is used alone. */
-  static async load(base: string, cache: Ra2Cache): Promise<LiveLibrary | null> {
+  /** Small metadata/palette reads can overlap terrain decoding without allocating a second set of atlas pages. */
+  static async prefetch(base: string) {
     const root = base.replace(/\/$/, '');
     const response = await fetch(`${root}/library.json`).catch(() => null);
     if (!response?.ok) return null;
     const library = (await response.json()) as TypeLibrary;
-    const scenario = cache.scenarioTypes;
-    if (scenario && library.types) {
-      // A sidecar of another theatre names stock types by the same ids but was matched against other art.
-      if (scenario.theater !== library.theater)
-        console.warn(
-          `[HD] scenario types were made for ${scenario.theater}, the library is ${library.theater}: ignored`,
-        );
-      else
-        library.types = scenarioTypeTable(library.types, scenario.types, (message) => console.warn(`[HD] ${message}`));
-    }
     // HD pages recorded outside library.json (a sidecar written by a later tool, same shape as spriteAtlasesHd), so
     // library.json itself never has to be rewritten.
     const [sidecar, palettes, windows, materials] = await Promise.all([
@@ -120,6 +110,28 @@ export class LiveLibrary {
         ? sidecar
         : (sidecar as { spriteAtlasesHd?: unknown } | null)?.spriteAtlasesHd;
       if (Array.isArray(pages)) library.spriteAtlasesHd = pages as TypeLibrary['spriteAtlasesHd'];
+    }
+    return { library, palettes, windows, materials };
+  }
+
+  /** Null when the theater has no extracted library (pnpm hd:library), in which case the map cache is used alone. */
+  static async load(
+    base: string,
+    cache: Ra2Cache,
+    prepared?: ReturnType<typeof LiveLibrary.prefetch>,
+  ): Promise<LiveLibrary | null> {
+    const root = base.replace(/\/$/, '');
+    const data = await (prepared ?? LiveLibrary.prefetch(root));
+    if (!data) return null;
+    const { library, palettes, windows, materials } = data;
+    const scenario = cache.scenarioTypes;
+    if (scenario && library.types) {
+      if (scenario.theater !== library.theater)
+        console.warn(
+          `[HD] scenario types were made for ${scenario.theater}, the library is ${library.theater}: ignored`,
+        );
+      else
+        library.types = scenarioTypeTable(library.types, scenario.types, (message) => console.warn(`[HD] ${message}`));
     }
     // Palette rows keep manifest order even when the files arrive in another order.
     for (const [key, palette] of palettes) addPalette(cache, LIBRARY_PALETTE_PREFIX + key, palette);

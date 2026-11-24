@@ -1798,6 +1798,7 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
         const view = await LiveView.create(canvas, {
           mapBase: `/hd-cache/${encodeURIComponent(mapName)}`,
           libraryBase: '/hd-cache/_library',
+          preloadDuringLoad: params.get('hd-start-preload') !== '0',
           // Without hd-time, the map's own [Lighting] decides day, dusk or night (a preset's hour applies to day maps).
           ...(timeOfDay !== undefined ? { timeOfDay } : {}),
           ...(dayHour !== undefined ? { dayHour } : {}),
