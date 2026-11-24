@@ -72,6 +72,8 @@ export class LiveLibrary {
   private depthTemplateDisposed = false;
   /** The 16 GB look tier's "no mip 0" for 4x/5x pages (live/lookTier.ts); off by default. */
   skipLevel0 = false;
+  /** With skipLevel0: the smallest page scale it applies to (4 = 4x/5x pages; 2 = every HD page, `mip1all`). */
+  skipLevel0MinScale = 4;
   /** Uploads a freshly decoded page straight to the GPU (the view's PageUploader); see loadIndexedPage. */
   uploadPage: PageUpload | null = null;
 
@@ -386,7 +388,9 @@ export class LiveLibrary {
     const refs = (this.library as TypeLibrary & { spriteAtlasesHd?: (HdAtlasRef | null)[] }).spriteAtlasesHd;
     const ref = refs?.[index];
     if (!ref) return null;
-    return this.entry(this.hdPages, index, ahead, (upload) => loadHdAtlas(this.base, ref, upload, this.skipLevel0));
+    return this.entry(this.hdPages, index, ahead, (upload) =>
+      loadHdAtlas(this.base, ref, upload, this.skipLevel0, this.skipLevel0MinScale),
+    );
   }
 
   /**

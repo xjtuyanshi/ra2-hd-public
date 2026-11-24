@@ -1,3 +1,4 @@
+import { setHalfProjectionPages } from '../ra2/voxelProjection';
 import type { LookTier } from './lookTier';
 import { pagesToEvict, type PageEvictionSettings } from './pageEviction';
 import { supportedBlockFormats } from '../compressedTexture';
@@ -1229,6 +1230,7 @@ export class LiveView {
     // The opt-in 16 GB look tier (live/lookTier.ts): each switch on its own.
     const tier = options.lookTier;
     if (tier?.skipLevel0 && library) library.skipLevel0 = true;
+    if (tier?.skipLevel0All && library) library.skipLevel0MinScale = 2;
     if (tier?.noMaterials) hd.materialsOff = true;
     if (tier?.halfCapture) hd.terrainDepth.setCaptureScale(0.5);
     this.shroud = new ShroudLayer(world.width, world.height);
@@ -1536,6 +1538,8 @@ export class LiveView {
     waterPreset.style = options.water ?? 'classic';
     // Only trees are static: overlays and smudges change during a match and are drawn by the view (cellLayer).
     const adapter = HdRenderer.adapterProfile();
+    // The Mac mini look tier's half-size vehicle pages apply to every projection page this page loads.
+    setHalfProjectionPages(!!options.lookTier?.halfProjections);
     const [world, { limits: requiredLimits }] = await Promise.all([
       loadRa2World(options.mapBase, {
         includeObject: (object) => object.kind === 'tree',

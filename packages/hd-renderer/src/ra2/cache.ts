@@ -374,32 +374,38 @@ export async function loadHdTexture(
  * for decoding and `upload`.
  */
 /**
- * Drop level 0 of a block texture (the 16 GB look tier's "no mip 0" for 4x/5x pages) when level 1 is still a whole
- * number of blocks, as WebGPU requires of a block texture's base level; otherwise the texture stays as it is.
+ * Drop level 0 of a block texture (the 16 GB look tier's "no mip 0") when level 1 is still a whole number of blocks, as
+ * WebGPU requires of a block texture's base level; false (texture unchanged) otherwise.
  */
-function dropBaseLevel(texture: Texture): void {
+export function dropBaseLevel(texture: Texture): boolean {
   const t = texture as Texture & { mipmaps?: { width: number; height: number }[] };
   const next = t.mipmaps?.[1];
-  if (!next || next.width % 4 || next.height % 4) return;
+  if (!next || next.width % 4 || next.height % 4) return false;
   t.mipmaps = t.mipmaps!.slice(1) as typeof t.mipmaps;
   (t.image as { width: number; height: number }) = { width: next.width, height: next.height };
+  return true;
 }
 
 export async function loadHdAtlas(
   base: string,
   ref: HdAtlasRef,
   upload?: PageUpload,
-  /** The 16 GB look tier (live/lookTier.ts): pages of scale 4 and above load without their level 0. */
+  /** The 16 GB look tier (live/lookTier.ts): pages of scale `minScale` and above load without their level 0. */
   skipLevel0 = false,
+  minScale = 4,
 ): Promise<HdAtlas> {
-  const half = skipLevel0 && (ref.scale ?? 2) >= 4;
+  const half = skipLevel0 && (ref.scale ?? 2) >= minScale;
   const variant = async (variants: CompressedSource[] | undefined, space: Texture['colorSpace']) => {
     const compressed =
       variants?.length && upload?.formats?.length
         ? await loadBlockVariant(base, variants, upload.formats, space, [ref.width, ref.height])
         : null;
     if (!compressed) return null;
-    if (half) dropBaseLevel(compressed);
+    // A block page whose level 1 is not a whole number of blocks cannot start there: its PNG is decoded at half size.
+    if (half && !dropBaseLevel(compressed)) {
+      compressed.dispose();
+      return null;
+    }
     try {
       await upload?.(compressed);
       return compressed;

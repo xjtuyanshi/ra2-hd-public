@@ -1,3 +1,4 @@
+import { dropBaseLevel } from './cache';
 import { loadBlockVariant, type BlockFormat, type CompressedSource } from '../compressedTexture';
 import {
   ClampToEdgeWrapping,
@@ -250,6 +251,16 @@ export function voxelProjectionFor(nodes: AtmosphereNodes = DEFAULT_ATMOSPHERE_N
   return state;
 }
 
+/**
+ * The Mac mini look tier (live/lookTier.ts `vehhalf`): projection pages load at half size. They are drawn about three
+ * times minified (VoxelProjectionState.sharpen) and addressed through normalised UVs (rect / atlasSize), so a half-size
+ * page draws the same frames from its level 1. Set before the view loads its world.
+ */
+let halfPages = false;
+export function setHalfProjectionPages(on: boolean): void {
+  halfPages = on;
+}
+
 /** No colour conversion or Y flip at upload: the shader decodes sRGB exactly like the engine LUT. */
 async function loadAtlas(
   url: string,
@@ -268,16 +279,19 @@ async function loadAtlas(
       size,
       signal,
     );
-    if (compressed) return compressed;
+    if (compressed && (!halfPages || dropBaseLevel(compressed))) return compressed;
+    compressed?.dispose();
   }
   const response = await fetch(url, { signal });
   if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
+  const want = halfPages ? [Math.max(1, size[0]! >> 1), Math.max(1, size[1]! >> 1)] : size;
   const bitmap = await createImageBitmap(await response.blob(), {
     colorSpaceConversion: 'none',
     premultiplyAlpha: 'none',
     imageOrientation: 'none',
+    ...(halfPages ? { resizeWidth: want[0], resizeHeight: want[1], resizeQuality: 'high' as const } : {}),
   });
-  if (signal.aborted || bitmap.width !== size[0] || bitmap.height !== size[1]) {
+  if (signal.aborted || bitmap.width !== want[0] || bitmap.height !== want[1]) {
     bitmap.close();
     throw new Error(`${url}: cancelled or atlas dimensions differ from manifest`);
   }
@@ -375,14 +389,16 @@ async function loadShadow(
   decoder: ShadowDecoder,
 ): Promise<DataArrayTexture> {
   const [width, height] = size;
+  const scale = halfPages ? 0.5 : 1;
   const data = await decoder.decode(
     layers.map((file) => directory + file),
     width,
     height,
     signal,
+    scale,
   );
   if (signal.aborted) throw new Error('cancelled');
-  return shadowTexture(data, width, height);
+  return shadowTexture(data, Math.max(1, Math.floor(width * scale)), Math.max(1, Math.floor(height * scale)));
 }
 
 /**
@@ -396,15 +412,15 @@ class ShadowDecoder {
   private nextId = 1;
   private readonly waiting = new Map<number, { resolve(data: Uint8Array): void; reject(error: Error): void }>();
 
-  decode(urls: string[], width: number, height: number, signal: AbortSignal): Promise<Uint8Array> {
+  decode(urls: string[], width: number, height: number, signal: AbortSignal, scale = 1): Promise<Uint8Array> {
     const worker = this.start();
-    if (!worker) return decodeShadowLayers(urls, width, height, signal);
+    if (!worker) return decodeShadowLayers(urls, width, height, signal, scale);
     const id = this.nextId++;
     const base = typeof location === 'undefined' ? undefined : location.href;
     const absolute = urls.map((url) => (base ? new URL(url, base).href : url));
     return new Promise<Uint8Array>((resolve, reject) => {
       this.waiting.set(id, { resolve, reject });
-      worker.postMessage({ id, urls: absolute, width, height } satisfies ShadowDecodeRequest);
+      worker.postMessage({ id, urls: absolute, width, height, scale } satisfies ShadowDecodeRequest);
     });
   }
 

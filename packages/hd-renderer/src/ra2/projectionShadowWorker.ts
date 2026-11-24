@@ -9,6 +9,7 @@ export interface ShadowDecodeRequest {
   urls: string[];
   width: number;
   height: number;
+  scale?: number;
 }
 
 export type ShadowDecodeReply = { id: number; data: Uint8Array } | { id: number; error: string };
@@ -19,8 +20,8 @@ const scope = globalThis as unknown as {
 };
 
 scope.onmessage = (event) => {
-  const { id, urls, width, height } = event.data;
-  decodeShadowLayers(urls, width, height).then(
+  const { id, urls, width, height, scale } = event.data;
+  decodeShadowLayers(urls, width, height, undefined, scale ?? 1).then(
     (data) => scope.postMessage({ id, data }, [data.buffer]),
     (error: unknown) => scope.postMessage({ id, error: error instanceof Error ? error.message : String(error) }),
   );

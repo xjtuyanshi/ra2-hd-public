@@ -10,6 +10,8 @@ export async function decodeShadowLayers(
   width: number,
   height: number,
   signal?: AbortSignal,
+  /** Output at this share of the page size (0.5: the Mac mini look tier's half-size projection pages). */
+  scale = 1,
 ): Promise<Uint8Array> {
   const results = await Promise.allSettled(
     urls.map(async (url) => {
@@ -28,16 +30,22 @@ export async function decodeShadowLayers(
     if (failure) throw failure.reason;
     if (signal?.aborted || bitmaps.some((bitmap) => bitmap.width !== width || bitmap.height !== height))
       throw new Error('cancelled or shadow atlas dimensions differ from manifest');
-    const canvas = new OffscreenCanvas(width, height);
+    const w = Math.max(1, Math.floor(width * scale));
+    const h = Math.max(1, Math.floor(height * scale));
+    const canvas = new OffscreenCanvas(w, h);
     const context = canvas.getContext('2d', { willReadFrequently: true });
     if (!context) throw new Error('Cannot decode projection shadow pixels');
-    const data = new Uint8Array(width * height * urls.length);
+    const data = new Uint8Array(w * h * urls.length);
     bitmaps.forEach((bitmap, layer) => {
-      context.clearRect(0, 0, width, height);
-      context.drawImage(bitmap, 0, 0);
-      const rgba = context.getImageData(0, 0, width, height).data;
-      const base = layer * width * height;
-      for (let pixel = 0; pixel < width * height; pixel++) data[base + pixel] = rgba[pixel * 4]!;
+      context.clearRect(0, 0, w, h);
+      if (scale === 1) context.drawImage(bitmap, 0, 0);
+      else {
+        context.imageSmoothingQuality = 'high';
+        context.drawImage(bitmap, 0, 0, w, h);
+      }
+      const rgba = context.getImageData(0, 0, w, h).data;
+      const base = layer * w * h;
+      for (let pixel = 0; pixel < w * h; pixel++) data[base + pixel] = rgba[pixel * 4]!;
     });
     return data;
   } finally {
