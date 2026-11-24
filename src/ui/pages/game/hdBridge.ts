@@ -768,6 +768,10 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
   const paceMode = parseHdPace(params.get('hd-pace'));
   const bufferScale = parseHdScale(params.get('hd-scale'));
   const native = host.vm.runtimeInfo?.backend === 'native';
+  const menuWarm = params.get('hd-start-menu') !== '0';
+  // Parse the renderer graph during native boot/menu time, without making a device or loading game art.
+  const liveViewModule = native && menuWarm ? import('../../../../packages/hd-renderer/src/live/liveView') : null;
+  void liveViewModule?.catch(() => undefined);
   let fadeStartedAt: number | null = null;
   let fadeFinished = false;
   /** Presentation only: the logical hole is closed while the last HD picture waits for and fades to the original. */
@@ -821,7 +825,8 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
     ui?.setEnabled(uiVisible());
     commandLayer?.setEnabled(hdShowing());
   };
-  const storage = browserWarmStorage();
+  const storage = params.get('hd-start-cache') === '0' ? null : browserWarmStorage();
+  const cacheBase = params.get('hd-start-cache') === '0' ? '/hd-cache/_uncached' : '/hd-cache';
   /** Layout the view was last shown with (this page load or an earlier one), see `layout`. */
   let shownLayout: HdShownLayout | null = readShownLayout(storage);
   /** An earlier match showed top-layer art: views get its pass before they are shown (see readTopEffects). */
@@ -1778,7 +1783,7 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
     let moodModule: typeof import('../../../../packages/hd-renderer/src/ra2/mapMood') | null = null;
     let applyViewMood: ((mode: MapMoodMode, resetLook?: boolean) => void) | null = null;
     void Promise.all([
-      import('../../../../packages/hd-renderer/src/live/liveView'),
+      liveViewModule ?? import('../../../../packages/hd-renderer/src/live/liveView'),
       preset ? import('../../../../packages/hd-renderer/src/HdRenderer') : null,
       import('../../../../packages/hd-renderer/src/ra2/mapMood'),
       params.has('hd-tone') ? import('../../../../packages/hd-renderer/src/ra2/moistTone') : null,
@@ -1798,8 +1803,10 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
         const dayHour = preset && renderer ? renderer.LOOK_PRESETS[preset].hour : undefined;
         const baseAlive = parseAliveParams(params, 'hd-alive');
         const view = await LiveView.create(canvas, {
-          mapBase: `/hd-cache/${encodeURIComponent(mapName)}`,
-          libraryBase: '/hd-cache/_library',
+          mapBase: `${cacheBase}/${encodeURIComponent(mapName)}`,
+          libraryBase: `${cacheBase}/_library`,
+          preloadDuringLoad: params.get('hd-start-preload') !== '0',
+          visibleFirst: params.get('hd-start-visible') !== '0',
           // hd-evict=16gb (or <idle s>:<budget MiB>): drop HD library pages undrawn for a while (live/pageEviction.ts).
           pageEviction: parsePageEviction(params.get('hd-evict')),
           // hd-tier=16gb (or nomat,mip1,halfcap): the opt-in 16 GB look tier (live/lookTier.ts); never a default.
@@ -1832,7 +1839,7 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
             : {}),
           ...(params.get('hd-vlook') === 'remaster' ? { voxelLook: 'remaster' } : {}),
           ...(projectionDir && !/\.\.|[\\:]/.test(projectionDir)
-            ? { voxelProjection: `/hd-cache/${projectionDir}` }
+            ? { voxelProjection: `${cacheBase}/${projectionDir}` }
             : {}),
         });
         const initialSettings = structuredClone(view.hd.settings);
@@ -1976,6 +1983,7 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
     const hintInterval = nativeDialogSurface || nativeMenuSurface ? 500 : 150;
     if (
       !enabled ||
+      (!menuWarm && (nativeDialogSurface || nativeMenuSurface)) ||
       fadeOut ||
       stateMap !== null ||
       !host.vm.getRenderPreparation ||

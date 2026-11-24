@@ -38,6 +38,10 @@ describe('private HD cache validation', () => {
     expect(first.headers.get('Content-Length')).toBe(5);
     const etag = String(first.headers.get('ETag'));
     expect(request({ 'if-none-match': etag }).statusCode).toBe(304);
+    const uncached = request({ 'if-none-match': etag }, '/_uncached/asset.json');
+    expect(uncached.statusCode).toBe(200);
+    expect(uncached.headers.get('Cache-Control')).toBe('no-store');
+    expect(uncached.headers.get('Content-Length')).toBe(5);
     expect(request({ 'if-modified-since': String(first.headers.get('Last-Modified')) }).statusCode).toBe(304);
     await writeFile(file, 'other');
     await utimes(file, 10, 10);

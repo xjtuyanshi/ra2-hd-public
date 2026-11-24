@@ -93,6 +93,32 @@ function uploads(lib: LiveLibrary) {
 }
 
 describe('atlas pages fetched ahead of their first use', () => {
+  it('separates the current frame demand from a previous camera while preserving unfinished loads', async () => {
+    const { lib, arrive } = await library();
+    lib.page(0);
+    expect(lib.loadingDemand).toBe(1);
+    lib.beginFrameDemand();
+    lib.page(1);
+    expect(lib.loading).toBe(2);
+    expect(lib.loadingDemand).toBe(1);
+    await arrive('sprites-0.png');
+    expect(lib.loadingDemand).toBe(1);
+    await arrive('sprites-1.png', false);
+    expect(lib.loadingDemand).toBe(0);
+    expect(lib.failedDemandPage).toBe(true);
+    lib.beginFrameDemand();
+    expect(lib.failedDemandPage).toBe(false);
+  });
+  it('joins prefetched metadata without fetching it twice or decoding an atlas page', async () => {
+    const { requested } = await library();
+    const prepared = LiveLibrary.prefetch('/library/temperate');
+    await prepared;
+    const fetcher = vi.mocked(fetch);
+    const requests = fetcher.mock.calls.length;
+    expect(await LiveLibrary.load('/library/temperate', {} as Ra2Cache, prepared)).not.toBeNull();
+    expect(fetcher.mock.calls).toHaveLength(requests);
+    expect(requested()).toEqual([]);
+  });
   it('lists every page a type draws from: body, bib, build-up, layers and shadows, with the recorded ones', async () => {
     const { lib, types } = await library();
     expect(lib.typePages(types.YARD!)).toEqual([0, 1, 2, 3]);

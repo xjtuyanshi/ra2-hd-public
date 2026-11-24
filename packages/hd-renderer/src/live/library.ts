@@ -68,6 +68,7 @@ export class LiveLibrary {
   private readonly windowPages = new Map<number, Texture | Pending>();
   private readonly materialPages = new Map<number, SpriteMaterialAtlas | Pending>();
   private readonly typePageLists = new WeakMap<LibraryType, readonly number[]>();
+  private readonly frameDemand = new Map<Map<number, unknown>, Set<number>>();
   private materialsDisposed = false;
   private depthTemplateDisposed = false;
   /** The 16 GB look tier's "no mip 0" for 4x/5x pages (live/lookTier.ts); off by default. */
@@ -87,22 +88,12 @@ export class LiveLibrary {
     private readonly depthTemplate: Ra2Cache['depthTemplate'],
   ) {}
 
-  /** Null when the theater has no extracted library (pnpm hd:library), in which case the map cache is used alone. */
-  static async load(base: string, cache: Ra2Cache): Promise<LiveLibrary | null> {
+  /** Small metadata/palette reads can overlap terrain decoding without allocating a second set of atlas pages. */
+  static async prefetch(base: string) {
     const root = base.replace(/\/$/, '');
     const response = await fetch(`${root}/library.json`).catch(() => null);
     if (!response?.ok) return null;
     const library = (await response.json()) as TypeLibrary;
-    const scenario = cache.scenarioTypes;
-    if (scenario && library.types) {
-      // A sidecar of another theatre names stock types by the same ids but was matched against other art.
-      if (scenario.theater !== library.theater)
-        console.warn(
-          `[HD] scenario types were made for ${scenario.theater}, the library is ${library.theater}: ignored`,
-        );
-      else
-        library.types = scenarioTypeTable(library.types, scenario.types, (message) => console.warn(`[HD] ${message}`));
-    }
     // HD pages recorded outside library.json (a sidecar written by a later tool, same shape as spriteAtlasesHd), so
     // library.json itself never has to be rewritten.
     const [sidecar, palettes, windows, materials] = await Promise.all([
@@ -124,6 +115,28 @@ export class LiveLibrary {
         ? sidecar
         : (sidecar as { spriteAtlasesHd?: unknown } | null)?.spriteAtlasesHd;
       if (Array.isArray(pages)) library.spriteAtlasesHd = pages as TypeLibrary['spriteAtlasesHd'];
+    }
+    return { library, palettes, windows, materials };
+  }
+
+  /** Null when the theater has no extracted library (pnpm hd:library), in which case the map cache is used alone. */
+  static async load(
+    base: string,
+    cache: Ra2Cache,
+    prepared?: ReturnType<typeof LiveLibrary.prefetch>,
+  ): Promise<LiveLibrary | null> {
+    const root = base.replace(/\/$/, '');
+    const data = await (prepared ?? LiveLibrary.prefetch(root));
+    if (!data) return null;
+    const { library, palettes, windows, materials } = data;
+    const scenario = cache.scenarioTypes;
+    if (scenario && library.types) {
+      if (scenario.theater !== library.theater)
+        console.warn(
+          `[HD] scenario types were made for ${scenario.theater}, the library is ${library.theater}: ignored`,
+        );
+      else
+        library.types = scenarioTypeTable(library.types, scenario.types, (message) => console.warn(`[HD] ${message}`));
     }
     // Palette rows keep manifest order even when the files arrive in another order.
     for (const [key, palette] of palettes) addPalette(cache, LIBRARY_PALETTE_PREFIX + key, palette);
@@ -157,6 +170,23 @@ export class LiveLibrary {
     for (const entries of [this.pages, this.hdPages, this.windowPages, this.materialPages, this.voxels])
       for (const entry of entries.values()) if (entry === 'loading') count++;
     return count;
+  }
+
+  /** Start-camera demand is separate from remembered/off-screen preloads that may still be in flight. */
+  beginFrameDemand(): void {
+    for (const demand of this.frameDemand.values()) demand.clear();
+  }
+
+  get loadingDemand(): number {
+    let count = 0;
+    for (const [entries, demand] of this.frameDemand)
+      for (const index of demand) if (entries.get(index) === 'loading' || entries.get(index) === 'ahead') count++;
+    return count;
+  }
+
+  get failedDemandPage(): boolean {
+    for (const index of this.frameDemand.get(this.pages) ?? []) if (this.pages.get(index) === 'failed') return true;
+    return false;
   }
 
   /** Whether a compatible material page exists and has not failed; this never requests the PNG. */
@@ -197,6 +227,11 @@ export class LiveLibrary {
     ahead: boolean,
     load: (upload: PageUpload | undefined) => Promise<T | null>,
   ): T | null {
+    if (!ahead) {
+      let demand = this.frameDemand.get(entries);
+      if (!demand) this.frameDemand.set(entries, (demand = new Set()));
+      demand.add(index);
+    }
     const entry = entries.get(index);
     if (entry === undefined) {
       entries.set(index, ahead ? 'ahead' : 'loading');

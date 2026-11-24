@@ -218,6 +218,8 @@ export async function loadMaskTexture(url: string): Promise<Texture | null> {
 
 export interface Ra2CacheOptions {
   nodes?: AtmosphereNodes;
+  /** Start independent theatre work before the map's long image/pixel passes; does not transfer ownership. */
+  onManifest?: (manifest: HdCacheManifest) => void;
   /** Use the manifest's whole-map terrain image (AI-upscaled when available); default true. */
   terrainMap?: boolean;
   /** Use the HD sprite atlas when the cache has one; default true. */
@@ -490,6 +492,7 @@ export async function loadRa2Cache(base: string, options: Ra2CacheOptions = {}):
   if (!manifestResponse.ok) throw new Error(`${url('manifest.json')}: HTTP ${manifestResponse.status}`);
   const manifestBytes = await manifestResponse.arrayBuffer();
   const manifest = JSON.parse(new TextDecoder().decode(manifestBytes)) as HdCacheManifest;
+  options.onManifest?.(manifest);
   const tileBytes = decodeBase64(manifest.cells.tile);
   const tile = new Uint16Array(tileBytes.buffer, tileBytes.byteOffset, tileBytes.byteLength / 2);
 

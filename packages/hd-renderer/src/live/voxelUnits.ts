@@ -145,6 +145,13 @@ export class VoxelUnits {
     return this.meshing.size + this.pending.size;
   }
 
+  /** A pending off-screen/prepared model must not hold the start camera behind the original picture. */
+  pendingRoot(root: Object3D): boolean {
+    for (const waiting of this.pending.values()) for (const unit of waiting) if (unit.root === root) return true;
+    for (const standIn of this.standIns.values()) if (standIn.units.has(root as Group)) return true;
+    return false;
+  }
+
   /** Successful section requests served by persistent storage or freshly built, for startup diagnostics. */
   get cacheHits(): number {
     return this.smoothBuilder?.cacheHits ?? 0;
