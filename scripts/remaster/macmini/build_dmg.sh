@@ -37,6 +37,17 @@ attached="$MNT"
 step 'package into the image'
 python3 "$HERE/pack.py" "$@" --out "$MNT/$NAME" --floor-gib 0.5 || exit 1
 
+if [ -n "${RA2_PKG_HOLD:-}" ]; then
+  # A caller test (e.g. a short live run of the written package) before the image is sealed: the mountpoint is
+  # written to that file; delete the file to continue.
+  echo "$MNT/$NAME" > "$RA2_PKG_HOLD"
+  step "holding for a test: package at $MNT/$NAME; delete $RA2_PKG_HOLD to continue"
+  while [ -e "$RA2_PKG_HOLD" ]; do sleep 5; done
+  # Leave nothing a run wrote: run folders, a Wine prefix, the session lock, self-check logs.
+  rm -rf "$MNT/$NAME"/code/packages/native-host/build/play-* "$MNT/$NAME/wine-prefix" "$MNT/$NAME/session.pid" \
+    "$MNT/$NAME"/自检记录-*.txt
+fi
+
 step 'checksums'
 ( cd "$MNT" && find "$NAME" -type f ! -name '.DS_Store' -print0 | sort -z | xargs -0 shasum -a 256 > SHA256SUMS.txt ) || exit 1
 echo "$(wc -l < "$MNT/SHA256SUMS.txt") files"

@@ -241,12 +241,21 @@ and its HD pair loads again like a first use; an evicted and reloaded page draws
   `ra2/voxelProjection.ts` `setHalfProjectionPages`). It is still opt-in; only the Mac mini launcher and the play
   package below pass it, together with `hd-evict=60-1024 hd-scale=0.75`.
 - `scripts/remaster/macmini/pack.py` builds a folder that runs on another Apple-silicon Mac without a development
-  environment: tracked code plus its `node_modules` trees and built native/relay outputs, an official Node.js macOS
-  arm64 tarball given with `--node-tarball` (never downloaded), the Wine app bundle, the player's own game folder
-  (`--no-game` leaves it out) and the HD cache subset for `--theatres` and the chosen maps. Files are resolved through
-  the farm's store links and written once (hard links for repeats). `--dry-run --list <tsv>` writes every file with
-  its size and prints per-part totals. The target needs APFS or Mac OS Extended (symlinks), Rosetta 2 (the Wine
-  build is x86_64) and Google Chrome.
+  environment: tracked code plus the runtime part of its `node_modules` (TypeScript, Vitest, Playwright, Prettier,
+  tsx and `@types` left out) and built native/relay outputs, optionally an official Node.js macOS arm64 tarball given
+  with `--node-tarball` (never downloaded; otherwise the target uses an installed Node 20+), the Wine app bundle, the
+  player's own game folder (`--no-game` leaves it out) and the HD cache for `--theatres` and the chosen maps.
+  `--dry-run --list <tsv>` writes every file with its size and prints per-part totals.
+- `--hd-mode mini` (default) writes only what `hd-tier=mini` loads: library block variants from level 1 on, stored
+  as `<name>.hdtc.gz` (the page server answers `<name>.hdtc` from it with `Content-Encoding: gzip`); half-size PNGs
+  where level 1 is not whole 4x4 blocks or a page has no block variant; those pages carry `"stored": "half"`
+  (`loadHdAtlas` then takes the files as they are). Material pages and files no runtime JSON names are left out, and
+  `library.json` gets `packageRequires`: a device without those block formats keeps the original picture instead of
+  drawing holes. Such a package cannot switch to the full look.
+- `build_dmg.sh <target folder> <pack.py arguments>` writes the package into an APFS sparse image on the target (any
+  file system, exFAT included), checksums every file, converts it to a compressed read-only `.dmg` (ULMO), removes the
+  sparse image and mounts the `.dmg` read-only to check every checksum again. The target needs APFS or Mac OS Extended
+  only inside the image (symlinks, permissions); the player drags the folder out of the image before running it.
 - The package's `start.command` resolves every path from its own folder, sets `RA2_NATIVE_PREBUILT=1` (the native
   launcher then uses the shipped `packages/relay/dist` instead of running pnpm) and checks Chrome, Rosetta, Node, Wine
   and the game folder before starting. `selfcheck.command` writes a log of the machine, memory, displays, disk,
