@@ -326,6 +326,8 @@ export interface LiveViewOptions extends VoxelUnitsOptions {
   libraryBase?: string;
   /** Overlap theatre metadata with map loading; false keeps the serial diagnostic path. */
   preloadDuringLoad?: boolean;
+  /** Reveal requires the real start camera, not speculative off-screen art or hidden shader permutations. */
+  visibleFirst?: boolean;
   forceWebGL?: boolean;
   /** 16 remap colours (palette indices 16..31) for a colour scheme index; defaults to ramps of HOUSE_COLORS. */
   houseRemap?: (colorIndex: number) => [number, number, number][];
@@ -912,6 +914,8 @@ export class LiveView {
   private hiddenFromSight = false;
   /** Warm-ups done in this stretch out of sight (see render): 0 none, 1 with the scene, 2 with the match's opening. */
   private warmStage = 0;
+  /** Kept explicit so prototype-based renderer fixtures retain their existing behavior. */
+  private readonly visibleFirst: boolean;
   /** Hidden, empty layers of the shader graphs a library page's layers draw with (see warmStandIns), by graph. */
   private readonly standInWarm = new Map<string, SpriteLayer>();
   private standInWarmPage: DataTexture | null = null;
@@ -1180,6 +1184,7 @@ export class LiveView {
     private readonly library: LiveLibrary | null,
     private readonly state: RenderState,
   ) {
+    this.visibleFirst = options.visibleFirst === true;
     hd.enablePainterDepth();
     hd.warmActiveFormOnly = true;
     hd.beforeDepthCapture = this.classifyFireEngulf;
@@ -1645,6 +1650,10 @@ export class LiveView {
     if (snapshot.frame !== WARM_FRAME) {
       if (this.matchSnapshot === snapshot) return;
       this.matchSnapshot = snapshot;
+      if (this.visibleFirst && snapshot.frame > 0 && this.outOfSight) {
+        this.warmList = null;
+        this.hd.cancelWarm();
+      }
     }
     const merged = this.withWarmList(snapshot);
     if (this.warmMerged && merged === snapshot) {
@@ -2116,7 +2125,12 @@ export class LiveView {
     this.stepAhead();
     // Out of sight is the time to build: once when there is a scene at all (behind the game's loading screen), and
     // once more when the match's opening is in, so the passes and quality tiers have the shaders of its units too.
-    if (this.hiddenFromSight && current && !this.hd.warming) {
+    if (
+      this.hiddenFromSight &&
+      current &&
+      !this.hd.warming &&
+      !(this.visibleFirst && current.snapshot.frame > 0)
+    ) {
       const stage =
         current.snapshot.frame !== WARM_FRAME && current.snapshot.frame > 0 && this.settled >= 1 && !this.warmMerged
           ? 2
@@ -2195,8 +2209,13 @@ export class LiveView {
     const snapshot = this.current?.snapshot;
     const local = snapshot?.localHouse;
     if (!snapshot || this.warming || this.warmMerged || local === undefined || local < 0) return false;
+    const bounds = this.visibleFirst ? this.nearViewBounds(this.previous, this.current!) : null;
+    if (this.visibleFirst && this.library?.failedDemandPage) return false;
     for (const object of snapshot.objects) {
-      if (object.owner !== local || object.nativeHidden) continue;
+      if (object.nativeHidden) continue;
+      if (bounds) {
+        if (!insideBounds(bounds, object, object.kind === 'building' ? BUILDING_OFF_VIEW_EXTRA_PX : 0)) continue;
+      } else if (object.owner !== local) continue;
       const visual = this.visuals.get(object.uid);
       const type = visual?.libraryType ?? this.library?.type(object.imageType ?? object.type);
       if (type?.invisible || this.cache.lights?.types[object.type]?.invisible) continue;
@@ -2207,7 +2226,7 @@ export class LiveView {
         visual.turretState === 'loading'
       )
         return false;
-      if (visual.mode === 'library-sprite') {
+      if (!this.visibleFirst && visual.mode === 'library-sprite') {
         const pages = type && this.library?.typePages(type);
         if (!pages?.length || pages.some((page) => !this.library!.pageSettled(page) || this.library!.pageFailed(page)))
           return false;
@@ -2222,9 +2241,15 @@ export class LiveView {
    * arrive, and the object is reported by diagnostics() instead.
    */
   loadingArt(): number {
+    const visibleOnly = this.visibleFirst && (this.current?.snapshot.frame ?? WARM_FRAME) > 0;
     let count =
-      (this.library?.loading ?? 0) + (this.effectArt?.loading ?? 0) + this.voxelUnits.loading + this.waitingArt;
+      (visibleOnly ? (this.library?.loadingDemand ?? 0) : (this.library?.loading ?? 0)) +
+      (visibleOnly ? (this.effectArt?.loadingDemand ?? 0) : (this.effectArt?.loading ?? 0)) +
+      (visibleOnly ? 0 : this.voxelUnits.loading) +
+      this.waitingArt;
     for (const visual of this.visuals.values()) {
+      if (visibleOnly && !visual.root.visible) continue;
+      if (visibleOnly && this.voxelUnits.pendingRoot(visual.root)) count++;
       if (visual.turretState === 'loading') count++;
       if (visual.mode !== 'placeholder' || !visual.pending) continue;
       const voxel = visual.libraryType?.voxel;
@@ -2880,6 +2905,7 @@ export class LiveView {
   }
 
   private applyObjects(previous: Timed | null, current: Timed, alpha: number): void {
+    this.library?.beginFrameDemand?.();
     const retained = this.buildingVisualHistory?.retained;
     const objects = retained?.size
       ? [...current.snapshot.objects, ...Array.from(retained.values(), (last) => last.object)]
@@ -2891,14 +2917,16 @@ export class LiveView {
     // Out of sight during a running match, cull distant non-local objects so shrouded AI bases across the map never
     // delay the first HD frame; warm(types) (WARM_FRAME) and local-player objects still prepare everywhere.
     const viewBounds =
-      this.hd.warming || current.snapshot.frame === WARM_FRAME ? null : this.nearViewBounds(previous, current);
-    const near = this.outOfSight ? null : viewBounds;
+      (!this.visibleFirst && this.hd.warming) || current.snapshot.frame === WARM_FRAME
+        ? null
+        : this.nearViewBounds(previous, current);
+    const near = this.outOfSight && !this.visibleFirst ? null : viewBounds;
     const localHouse = current.snapshot.localHouse;
     const cullHiddenNonLocal = this.outOfSight && viewBounds !== null && localHouse !== undefined && localHouse >= 0;
     const skipHiddenObject = (object: LiveObject) =>
       cullHiddenNonLocal &&
       !retained?.has(object.uid) &&
-      object.owner !== localHouse &&
+      (this.visibleFirst || object.owner !== localHouse) &&
       !insideBounds(viewBounds, object, object.kind === 'building' ? BUILDING_OFF_VIEW_EXTRA_PX : 0);
     if (this.painterDirty) {
       this.refineryCells = new Set<string>();
@@ -3402,6 +3430,7 @@ export class LiveView {
 
   /** Native effect art: anims, smoke particles, projectiles and debris, on the logic frame of the newest snapshot. */
   private applyEffects(snapshot: LiveSnapshot): void {
+    this.effectArt?.beginFrameDemand?.();
     if (!this.effectArt || !this.effectSprites) return;
     const instances = this.effectInstances;
     instances.length = 0;

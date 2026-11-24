@@ -29,3 +29,36 @@ its theatre, LiveView starts the library's metadata/palette/sidecar reads while 
 being decoded/built. It joins the same promise before applying scenario overrides and building
 the library. No second atlas/GPU cache is introduced. A metadata-join regression is added;
 verification is pending while the machine gate is busy.
+
+## Start-camera experiment
+
+The native bridge enables four independently switchable start options by default:
+
+- `hd-start-preload=0`: keep library metadata loading serial with terrain.
+- `hd-start-menu=0`: do not import the renderer graph during native boot; suppress hinted view
+  loading in interactive menus. Existing per-input quiet periods still apply when enabled.
+- `hd-start-visible=0`: retain the legacy global-art and broad hidden-warm reveal gate.
+- `hd-start-cache=0`: stop reading/writing persisted warm hints and use the `_uncached` HD-resource
+  route, which sends `no-store` and never answers a validator with 304.
+
+The visible-first path cancels speculative hidden shader draws when the first running snapshot
+arrives. The ordinary render path must still draw complete real frames, with no pending pipelines,
+before the bridge cross-fades. Library/effect frame demand is separate from background work;
+visible voxel projections still hold the gate. The completeness check includes every nearby
+house, not just the local player. Distant local objects no longer delay the start camera.
+Native game state, clocks, input, passthrough timing and the cross-fade are unchanged.
+
+The existing private HTTP validator cache supplies persisted packed-file bytes. Same-map views
+already retain GPU pages/pipelines between matches. Browser/driver compiled pipeline caches are
+opaque: this experiment does not serialize pipelines or decoded pages. It also does not retain
+whole old worlds across different maps or pin every side's base-building pages: those multi-page
+sets exceed the additional 0.3 GiB budget. Full three-side GPU menu residency is not implemented.
+
+No additional texture cache is allocated. New retained state consists of the imported module graph,
+one metadata promise during load, and bounded demand sets for pages already owned by the view.
+The expected steady-state delta is small, but the required memory-footprint and picture checks
+have not yet run. These implementation notes are not an acceptance or a start-time claim.
+
+Initial gated regressions pass: 195 tests across four suites (libraryPagesAhead, livePreparation,
+startVisible, hdBridge). Additional completeness/effect-demand tests, server bypass, typecheck,
+full check and real-resource acceptance remain pending at this checkpoint.

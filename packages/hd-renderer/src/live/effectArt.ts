@@ -50,6 +50,8 @@ export class EffectArt {
   private hdLoading: Promise<void> | null = null;
   private hdIndexLoading = false;
   private readonly hdPages = new Map<number, EffectPage | 'loading' | { failedAt: number }>();
+  private readonly demandedPages = new Set<number>();
+  private readonly demandedHdPages = new Set<number>();
   private readonly hdPinned = new Set<number>();
   private settledRevision = 0;
   /** Pages requested by preload(): kept when idle (every battle needs them again). */
@@ -110,6 +112,19 @@ export class EffectArt {
     let count = (this.state === 'loading' ? 1 : 0) + (this.hdIndexLoading ? 1 : 0);
     for (const entries of [this.pages, this.hdPages, this.voxels])
       for (const entry of entries.values()) if (entry === 'loading') count++;
+    return count;
+  }
+
+  beginFrameDemand(): void {
+    this.demandedPages.clear();
+    this.demandedHdPages.clear();
+  }
+
+  /** Common effects may preload without delaying a picture which contains none of them. */
+  get loadingDemand(): number {
+    let count = (this.state === 'loading' ? 1 : 0) + (this.hdIndexLoading ? 1 : 0);
+    for (const index of this.demandedPages) if (this.pages.get(index) === 'loading') count++;
+    for (const index of this.demandedHdPages) if (this.hdPages.get(index) === 'loading') count++;
     return count;
   }
 
@@ -261,7 +276,8 @@ export class EffectArt {
    * failed to load. A failed page is settled (callers skip its art instead of asking every frame) and requested again
    * PAGE_RETRY_SECONDS later.
    */
-  pageState(index: number): { texture: Texture; width: number; height: number } | 'loading' | null {
+  pageState(index: number, ahead = false): { texture: Texture; width: number; height: number } | 'loading' | null {
+    if (!ahead) this.demandedPages.add(index);
     const ref = this.library?.spriteAtlases[index];
     if (!ref) return null;
     const entry = this.pages.get(index);
@@ -295,7 +311,8 @@ export class EffectArt {
   }
 
   /** RGBA atlas page with the same settled/failure/retry contract as pageState(), in a separate page namespace. */
-  hdPageState(index: number): EffectPage | 'loading' | null {
+  hdPageState(index: number, ahead = false): EffectPage | 'loading' | null {
+    if (!ahead) this.demandedHdPages.add(index);
     const ref = this.hdLibrary?.pages[index];
     if (!ref) return null;
     const entry = this.hdPages.get(index);
@@ -353,7 +370,7 @@ export class EffectArt {
     }
     for (const page of pages) {
       this.pinned.add(page);
-      this.page(page);
+      this.pageState(page, true);
     }
     return [...pages].sort((a, b) => a - b);
   }
@@ -371,7 +388,7 @@ export class EffectArt {
     if (this.hdLibrary.bullets) for (const bullet of Object.values(this.hdLibrary.bullets)) collect(bullet);
     for (const page of pages) {
       this.hdPinned.add(page);
-      this.hdPageState(page);
+      this.hdPageState(page, true);
     }
     return [...pages].sort((a, b) => a - b);
   }

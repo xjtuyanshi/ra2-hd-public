@@ -351,6 +351,8 @@ export function serveHdCache(req: IncomingMessage, res: ServerResponse): void {
     return;
   }
   const parts = urlPath.split('/').filter(Boolean);
+  const uncached = parts[0] === '_uncached';
+  if (uncached) parts.shift();
   const cursorLayer = HD_CURSOR_DIR && parts[0]?.toLowerCase() === '_ui' && parts[1]?.toLowerCase() === 'cursor';
   const root = cursorLayer ? HD_CURSOR_DIR! : HD_CACHE_DIR;
   const fileParts = cursorLayer ? parts.slice(2) : parts;
@@ -375,7 +377,7 @@ export function serveHdCache(req: IncomingMessage, res: ServerResponse): void {
   // Reuse private browser bytes across launcher sessions, but validate every request so regenerated artwork is
   // visible immediately. ctime and inode also change when an exporter preserves size/mtime or replaces a file.
   const etag = `W/"${file.ino.toString(16)}-${file.size.toString(16)}-${file.mtimeMs.toString(16)}-${file.ctimeMs.toString(16)}"`;
-  res.setHeader('Cache-Control', 'private, max-age=0, must-revalidate');
+  res.setHeader('Cache-Control', uncached ? 'no-store' : 'private, max-age=0, must-revalidate');
   res.setHeader('ETag', etag);
   res.setHeader('Last-Modified', file.mtime.toUTCString());
   res.setHeader('Content-Type', HD_CACHE_TYPES[extname(current).toLowerCase()] ?? 'application/octet-stream');
@@ -388,7 +390,7 @@ export function serveHdCache(req: IncomingMessage, res: ServerResponse): void {
         modifiedSince !== undefined &&
         Number.isFinite(Date.parse(modifiedSince)) &&
         file.mtimeMs <= Date.parse(modifiedSince);
-  if (unchanged) {
+  if (!uncached && unchanged) {
     res.statusCode = 304;
     res.end();
     return;

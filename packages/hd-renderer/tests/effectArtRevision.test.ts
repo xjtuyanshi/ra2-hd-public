@@ -21,6 +21,25 @@ afterEach(() => {
 const art = () => new EffectArt('/synthetic', {} as Ra2Cache, 'temperate', true);
 
 describe('effect art asynchronous revisions', () => {
+  it('promotes a background effect page into the current picture without requesting or decoding it twice', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => library }));
+    let resolvePage!: (texture: DataTexture) => void;
+    vi.mocked(loadIndexedPage).mockImplementation(
+      () => new Promise<DataTexture>((resolve) => (resolvePage = resolve)),
+    );
+    const source = art();
+    await source.load();
+    expect(source.pageState(0, true)).toBe('loading');
+    expect(source.loading).toBe(1);
+    expect(source.loadingDemand).toBe(0);
+    source.beginFrameDemand();
+    expect(source.pageState(0)).toBe('loading');
+    expect(source.loadingDemand).toBe(1);
+    expect(loadIndexedPage).toHaveBeenCalledTimes(1);
+    resolvePage(new DataTexture());
+    await vi.waitFor(() => expect(source.loadingDemand).toBe(0));
+  });
+
   it('settles failed pages once and keeps the bounded retry policy without requesting every presentation frame', async () => {
     const now = vi.spyOn(performance, 'now').mockReturnValue(1000);
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => library }));

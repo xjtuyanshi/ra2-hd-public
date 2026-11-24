@@ -2225,6 +2225,15 @@ export class HdRenderer {
     this.warmPace = null;
   }
 
+  /** Stop speculative hidden draws; ordinary draws still compile every pipeline their actual picture needs. */
+  cancelWarm(): void {
+    this.warmQueue = null;
+    this.warmSlicer = null;
+    this.warmPace = null;
+    this.warmMist = null;
+    if (this.pipeline && this.pipelineKey !== this.settingsPipelineKey()) this.switchPipeline();
+  }
+
   /** Whether warm frames are still being drawn (see warm). */
   get warming(): boolean {
     return this.warmQueue !== null;

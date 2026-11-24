@@ -68,6 +68,7 @@ export class LiveLibrary {
   private readonly windowPages = new Map<number, Texture | Pending>();
   private readonly materialPages = new Map<number, SpriteMaterialAtlas | Pending>();
   private readonly typePageLists = new WeakMap<LibraryType, readonly number[]>();
+  private readonly frameDemand = new Map<Map<number, unknown>, Set<number>>();
   private materialsDisposed = false;
   private depthTemplateDisposed = false;
   /** Uploads a freshly decoded page straight to the GPU (the view's PageUploader); see loadIndexedPage. */
@@ -167,6 +168,23 @@ export class LiveLibrary {
     return count;
   }
 
+  /** Start-camera demand is separate from remembered/off-screen preloads that may still be in flight. */
+  beginFrameDemand(): void {
+    for (const demand of this.frameDemand.values()) demand.clear();
+  }
+
+  get loadingDemand(): number {
+    let count = 0;
+    for (const [entries, demand] of this.frameDemand)
+      for (const index of demand) if (entries.get(index) === 'loading' || entries.get(index) === 'ahead') count++;
+    return count;
+  }
+
+  get failedDemandPage(): boolean {
+    for (const index of this.frameDemand.get(this.pages) ?? []) if (this.pages.get(index) === 'failed') return true;
+    return false;
+  }
+
   /** Whether a compatible material page exists and has not failed; this never requests the PNG. */
   hasMaterialsPage(index: number): boolean {
     return (
@@ -205,6 +223,11 @@ export class LiveLibrary {
     ahead: boolean,
     load: (upload: PageUpload | undefined) => Promise<T | null>,
   ): T | null {
+    if (!ahead) {
+      let demand = this.frameDemand.get(entries);
+      if (!demand) this.frameDemand.set(entries, (demand = new Set()));
+      demand.add(index);
+    }
     const entry = entries.get(index);
     if (entry === undefined) {
       entries.set(index, ahead ? 'ahead' : 'loading');
