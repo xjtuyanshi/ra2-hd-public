@@ -946,7 +946,7 @@ export class VoxelUnit extends Group {
         // effect cards do (live/effectSprites.ts), mix in display space against the frame drawn so far and pick the
         // colour C so that normal blending (a * C + (1 - a) * below) lands exactly on that mix. The exposure is a
         // per-channel scale, which the power-law transfer carries through the mix, so unexposed values mix directly.
-        if (!hashed && review.__hdTranslucentDisplayMix !== false) {
+        if (review.__hdTranslucentDisplayMix !== false) {
           const below: ShaderNode = translucentBackdrop().rgb.max(0);
           const belowDisplay: ShaderNode = sRGBTransferOETF(below);
           const bodyDisplay: ShaderNode = sRGBTransferOETF(lit.max(0));
