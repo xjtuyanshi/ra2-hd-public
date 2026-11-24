@@ -2078,6 +2078,24 @@ describe('submerged (translucent) voxel bodies on water', () => {
 });
 
 describe('translucent voxel bodies draw a single layer', () => {
+  it('keeps an opaque (surfaced) unit on the opaque path: no depth twin, no translucent variant', () => {
+    const nodes = new AtmosphereNodes();
+    const unit = instantiateVoxel([{ role: 'body', turretOffset: 0, geometry: new BufferGeometry() }], new MeshStandardNodeMaterial(), nodes);
+    const part = unit.root.partMeshes[0]!;
+    const opaque = part.material;
+    unit.root.setOpacity(1);
+    expect(part.children.some((c) => c.name === 'voxel-depth-prepass')).toBe(false);
+    expect(part.material).toBe(opaque);
+    expect((part.material as MeshStandardNodeMaterial).name).not.toContain(':translucent');
+    // submerged, then surfaced again: back to the same opaque material, twin hidden
+    unit.root.setOpacity(0.5);
+    expect((part.material as MeshStandardNodeMaterial).name).toContain(':translucent');
+    unit.root.setOpacity(1);
+    expect(part.material).toBe(opaque);
+    const twin = part.children.find((c) => c.name === 'voxel-depth-prepass');
+    expect(twin?.visible ?? false).toBe(false);
+  });
+
   it('adds a depth-only twin per part while translucent and hides it when opaque again', () => {
     const nodes = new AtmosphereNodes();
     const geometry = new BufferGeometry();
