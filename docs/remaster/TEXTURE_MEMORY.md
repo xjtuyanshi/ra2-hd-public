@@ -196,3 +196,24 @@ scene (every type three sides can build plus what the map places, pages never
 evicted) is an upper bound, not a live measurement. Supporting BC7/ASTC upload does not establish encoder
 quality, Windows support, whole-match memory budgets, or first-appearance latency.
 Those require actual device, scene and native-resolution comparisons.
+
+## CPU copies after upload and page eviction
+
+Measured on a 600-unit XMP27T8 match with a compressed farm (mem5 round 2: heap sampling, an ImageBitmap tracker, a
+reachability walk from the page's globals and a memory-infra dump), the web page held 2.8 GiB of ArrayBuffer backing
+stores and 0.7 GiB of open ImageBitmaps, while its V8 objects were 0.23 GiB. What only fed an upload is now released
+when the renderer reports the upload (`onUpdate`), like PNG library pages and indexed pages already were:
+
+- block-compressed textures (`compressedTexture.ts`): the payload goes, the mip sizes stay; `refetchBlockPayload`
+  fetches a released payload again from its variant file and marks the texture for upload (no device-loss path uses
+  it yet; nothing else uploads these textures twice);
+- vehicle projection PNG pages (`ra2/voxelProjection.ts`): the decoded bitmap is closed; the 8-layer shadow arrays drop
+  their bytes;
+- terrain CPU fields (`ra2/cache.ts releaseCpuBytes`): the shore and cliff fields after their upload, the water mask
+  after its upload and the terrain build's read of it (`terrainMap.waterMaskRead`).
+
+`hd-evict=16gb` (or `<idle s>-<budget MiB>`; `live/pageEviction.ts`, `LiveViewOptions.pageEviction`) drops the HD pair
+of a library page that has not been drawn for the idle time once the library's HD pages exceed the budget (16 GB
+preset: 120 s, 2048 MiB). Overlay, smudge and preloaded pages stay. The view evicts before laying out a frame's
+objects and advances the library revision, so the page's sprites are drawn from its indexed page in that same frame
+and its HD pair loads again like a first use; an evicted and reloaded page draws the same pixels.
