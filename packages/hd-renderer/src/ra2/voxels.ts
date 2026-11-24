@@ -1,3 +1,6 @@
+import { float, vec4 } from 'three/tsl';
+import type { ShaderNode } from '../tsl';
+import { withinDisplay } from './vehiclePageDisplay';
 import { trackMirrorCullable } from '../mirrorCull';
 import { setObjectGroundAnchor } from '../objectGroundAnchor';
 import type { VoxelArticulation, VoxelSurfaceTilt } from './voxelArticulation';
@@ -35,6 +38,7 @@ import {
 import {
   setMeshEmissionBoost,
   voxelFill,
+  voxelLightingFor,
   voxelMaterialFor,
   voxelProjectedMaterialFor,
   type VoxelLocalLight,
@@ -667,6 +671,9 @@ export const VOXEL_CLEARANCE = CARD_CLEARANCE + 0.005;
 /** Units are numbered as they are made: neighbours on screen get different silhouette codes. */
 let nextSilhouetteSerial = 1;
 
+/** Normalised depth a translucent body's depth-only twin sits behind its colour pass (orthographic: about a cm). */
+const DEPTH_PREPASS_BIAS = 2e-6;
+
 export class VoxelUnit extends Group {
   /** Only body/turret/barrel originals; never infer membership by traversing shadow/reflection/foam children. */
   readonly partMeshes: Mesh[] = [];
@@ -683,7 +690,12 @@ export class VoxelUnit extends Group {
   /** Share of the ground light field this unit takes (vpl.ts meshLocalLight), shared like the look class. */
   private readonly localLight: VoxelLocalLight = { share: 1 };
   private readonly translucentMaterials = new Map<MeshStandardNodeMaterial, MeshStandardNodeMaterial>();
+  private readonly depthOnlyMaterials = new Map<MeshStandardNodeMaterial, MeshStandardNodeMaterial>();
+  /** Depth-only twin of each part while the body is translucent (see setOpacity). */
+  private readonly depthPrepasses = new Map<Mesh, Mesh>();
   bodyOpacity = 1;
+  /** Renderer nodes of this unit's materials (instantiateVoxel), for the translucent variant's display cap. */
+  voxelNodes: AtmosphereNodes | undefined;
   /** Up vector the game draws this body with (world axes), when its host reports one; null = follow the ground. */
   private surfaceUp: Vector3 | null = null;
   private readonly surfaceUpValue = new Vector3(0, 1, 0);
@@ -789,6 +801,72 @@ export class VoxelUnit extends Group {
     if (next === this.bodyOpacity) return;
     this.bodyOpacity = next;
     setVoxelNativePass(this, this.nativeDepth.enabled !== 0);
+    this.syncDepthPrepasses();
+  }
+
+  /**
+   * A translucent body (a submerged or diving submarine, a cloaked unit seen by its owner, a unit being erased) is one
+   * layer of the engine's picture at its opacity. Drawn as a transparent mesh without depth writes, every overlapping
+   * front face of the redraw (tower over hull, fins, deck boxes) blended on top of the one before, so a 50 % body showed
+   * at about 75-90 % with full-strength highlights: a submerged Boomer read as a nearly opaque pale hull where the
+   * original shows the water through it (navy_air2 live L16). A depth-only twin of each part, drawn first with the same
+   * vertex graph, keeps only the nearest surface; the transparent colour pass then blends that single layer.
+   */
+  private syncDepthPrepasses(): void {
+    const on = this.bodyOpacity < 1 && (globalThis as { __hdDepthPrepass?: boolean }).__hdDepthPrepass === true;  // opt-in: see REPORT (AO speckles)
+    for (const mesh of this.partMeshes) {
+      let twin = this.depthPrepasses.get(mesh);
+      if (!on) {
+        if (twin) twin.visible = false;
+        continue;
+      }
+      const drawn = mesh.material as MeshStandardNodeMaterial;
+      const source = physicalMaterials.get(drawn) ?? drawn;
+      if (!twin) {
+        twin = new Mesh(mesh.geometry, this.depthOnlyMaterial(source));
+        twin.name = 'voxel-depth-prepass';
+        // The shared graph reads per-object data (UserDataNode: ground anchor, tint, silhouette) from the drawn mesh.
+        twin.userData = mesh.userData;
+        twin.castShadow = twin.receiveShadow = false;
+        twin.frustumCulled = mesh.frustumCulled;
+        const part = mesh;
+        // The part's final (smooth) geometry may arrive later: the twin always draws what the part draws.
+        twin.onBeforeRender = () => {
+          if (twin!.geometry !== part.geometry) twin!.geometry = part.geometry;
+        };
+        // Exactly the part's world matrix (not identity x parent, which rounds differently): the colour pass then meets
+        // the same depth to the last bit (LessEqual) instead of failing in speckles.
+        twin.matrixAutoUpdate = false;
+        twin.updateMatrixWorld = () => {
+          twin!.matrixWorld.copy(part.matrixWorld);
+          twin!.matrixWorldNeedsUpdate = false;
+        };
+        mesh.add(twin);
+        this.depthPrepasses.set(mesh, twin);
+      }
+      twin.material = this.depthOnlyMaterial(source);
+      twin.renderOrder = mesh.renderOrder - 0.001;
+      twin.visible = true;
+    }
+  }
+
+  private depthOnlyMaterial(source: MeshStandardNodeMaterial): MeshStandardNodeMaterial {
+    let material = this.depthOnlyMaterials.get(source);
+    if (!material) {
+      material = source.clone();
+      inheritContactAO(source, material);
+      Object.assign(material.userData, source.userData);
+      material.name = `${source.name}:depth-prepass`;
+      material.colorWrite = false;
+      material.depthWrite = true;
+      material.transparent = false;
+      // The colour pass computes the same (native-card) depth in another pipeline, which can round a hair nearer or
+      // farther: speckled holes. The twin's depth sits a hair behind, so the colour pass always meets it (LessEqual).
+      const sourceDepth = source.depthNode as ShaderNode | null;
+      if (sourceDepth && (globalThis as { __hdPrepassBias?: boolean }).__hdPrepassBias !== false) material.depthNode = sourceDepth.add(DEPTH_PREPASS_BIAS);
+      this.depthOnlyMaterials.set(source, material);
+    }
+    return material;
   }
 
   /**
@@ -821,6 +899,15 @@ export class VoxelUnit extends Group {
       material.name = `${source.name}:translucent`;
       material.transparent = true;
       material.depthWrite = false;
+      // The engine blends a translucent body (submerged sub, cloak) at 50 % from palette colours that never exceed
+      // white: no pixel brighter than half white over the water. The HD body's highlights reach far above display
+      // white before tone mapping, so at 50 % they stayed bright (Boomer submerged: max 219 vs the original's 159,
+      // p95 +32 %, live L17). The variant keeps its colour inside display white (hue kept) before it is blended.
+      const sourceOutput = source.outputNode as ShaderNode | null;
+      if (sourceOutput && (globalThis as { __hdTranslucentCap?: boolean }).__hdTranslucentCap !== false) {
+        const exposure = voxelLightingFor(this.voxelNodes).sceneExposure;
+        material.outputNode = vec4(withinDisplay(sourceOutput.rgb, exposure, float(1)), sourceOutput.a);
+      }
       this.translucentMaterials.set(source, material);
       physicalMaterials.set(material, source);
       registerVoxelReflectionVariant(material, source);
@@ -832,6 +919,10 @@ export class VoxelUnit extends Group {
   disposeOpacityMaterials(): void {
     for (const material of this.translucentMaterials.values()) material.dispose();
     this.translucentMaterials.clear();
+    for (const material of this.depthOnlyMaterials.values()) material.dispose();
+    this.depthOnlyMaterials.clear();
+    for (const twin of this.depthPrepasses.values()) twin.removeFromParent();
+    this.depthPrepasses.clear();
   }
 
   /** The host's own tilt replaces the ground lookup (a locomotor that never tilts passes straight up). */
@@ -956,6 +1047,7 @@ export function instantiateVoxel(
   nodes?: AtmosphereNodes,
 ): { root: VoxelUnit; turret?: Group } {
   const root = new VoxelUnit();
+  root.voxelNodes = nodes;
   let turret: Group | undefined;
   const meshes: Mesh[] = [];
   for (const part of parts) {

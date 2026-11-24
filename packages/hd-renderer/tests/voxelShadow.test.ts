@@ -2076,3 +2076,30 @@ describe('submerged (translucent) voxel bodies on water', () => {
     expect(shadows.some((s) => s.visible)).toBe(true);
   });
 });
+
+describe('translucent voxel bodies draw a single layer', () => {
+  it('adds a depth-only twin per part while translucent and hides it when opaque again', () => {
+    const nodes = new AtmosphereNodes();
+    const geometry = new BufferGeometry();
+    const unit = instantiateVoxel([{ role: 'body', turretOffset: 0, geometry }], new MeshStandardNodeMaterial(), nodes);
+    const part = unit.root.partMeshes[0]!;
+    (globalThis as { __hdDepthPrepass?: boolean }).__hdDepthPrepass = true;
+    const twinOf = () => part.children.find((c) => c.name === 'voxel-depth-prepass') as Mesh | undefined;
+    expect(twinOf()).toBeUndefined();
+    unit.root.setOpacity(0.5);
+    const twin = twinOf()!;
+    expect(twin.visible).toBe(true);
+    const depth = twin.material as MeshStandardNodeMaterial;
+    expect(depth.colorWrite).toBe(false);
+    expect(depth.depthWrite).toBe(true);
+    expect(depth.transparent).toBe(false);
+    expect(twin.renderOrder).toBeLessThan(part.renderOrder);
+    expect((part.material as MeshStandardNodeMaterial).transparent).toBe(true);
+    unit.root.setOpacity(1);
+    expect(twinOf()!.visible).toBe(false);
+    unit.root.setOpacity(0.25);
+    expect(twinOf()).toBe(twin);
+    expect(twin.visible).toBe(true);
+    delete (globalThis as { __hdDepthPrepass?: boolean }).__hdDepthPrepass;
+  });
+});
