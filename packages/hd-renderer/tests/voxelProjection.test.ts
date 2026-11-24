@@ -1291,9 +1291,11 @@ describe('projection loading and disposal', () => {
     const asset = await voxelProjectionLibrary('/assets', nodes).loadType('HTNK');
     const paint = asset!.parts.body!.paint;
     expect(paint.format).toBe(hasHouse ? RGBAFormat : RedFormat);
+    // After its upload (onUpdate) a page keeps only its size: its bitmap is closed, the others wait for theirs.
     paint.onUpdate?.(paint);
-    expect(bitmaps.every((bitmap) => bitmap.close.mock.calls.length === 0)).toBe(true);
+    expect(bitmaps.filter((bitmap) => bitmap.close.mock.calls.length === 1)).toHaveLength(1);
     expect(paint.image.width).toBe(320);
+    expect(paint.onUpdate).toBeNull();
     nodes.dispose();
     for (const bitmap of bitmaps) expect(bitmap.close).toHaveBeenCalledOnce();
   });

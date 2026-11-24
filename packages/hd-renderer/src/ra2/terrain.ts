@@ -394,6 +394,8 @@ export function buildRa2Terrain(cache: Ra2Cache): Ra2TerrainBuild {
       cache.terrainMap.ref,
     );
     const small = paintedWaterMask(mask, (cache.terrainMap.ref.scale * mask.width) / cache.terrainMap.ref.width);
+    // The last CPU read of the water mask (Ra2Cache terrainMap.waterMaskRead).
+    cache.terrainMap.waterMaskRead?.();
     const hard = new Float32Array(count * 2);
     for (let v = 0; v < count; v++) {
       if (walls[v] === 1) continue;
@@ -453,7 +455,10 @@ export function buildRa2Terrain(cache: Ra2Cache): Ra2TerrainBuild {
       : null;
   const toneMap = cache.terrainMap
     ? new CloudToneMap({
-        texture: cache.terrainMap.texture,
+        // A compressed terrain copy: the means come from the PNG chain's own deep levels (Ra2Cache toneSource).
+        ...(cache.terrainMap.toneSource
+          ? { texture: cache.terrainMap.toneSource.texture, levelOffset: cache.terrainMap.toneSource.level }
+          : { texture: cache.terrainMap.texture, uvScale: cache.terrainMap.uvScale }),
         width: cache.terrainMap.ref.width,
         height: cache.terrainMap.ref.height,
         blockWidth: LUSH2_MEAN.blockWidth * cache.terrainMap.ref.scale,
@@ -985,16 +990,20 @@ function terrainArtSampler(cache: Ra2Cache) {
   const colourMap = cache.terrainMap?.texture ?? cache.terrainAtlas;
   const size = cache.terrainMap?.ref ?? cache.manifest.terrainAtlas;
   const halfTexel = vec2(0.5 / size.width, 0.5 / size.height);
+  // UVs address the composite's own size; a block-compressed copy padded to the block size (cache.ts) is sampled at
+  // the same texels by scaling them. Without padding the node graph is the one it always was.
+  const scale = cache.terrainMap?.uvScale;
+  const colourAt = (uv: ShaderNode): ShaderNode =>
+    texture(colourMap, scale ? uv.mul(vec2(scale[0], scale[1])) : uv) as ShaderNode;
   // Clamp inside the tile's own raster so linear filtering never bleeds a neighbouring atlas entry.
   const sample = (uvName: string, rectName: string) => {
     const rect: ShaderNode = attribute(rectName, 'vec4');
     const uv: ShaderNode = clamp(attribute(uvName, 'vec2'), rect.xy.add(halfTexel), rect.zw.sub(halfTexel));
     const tap = (offset: ShaderNode): ShaderNode =>
-      texture(colourMap, clamp(uv.add(offset.mul(halfTexel).mul(2)), rect.xy.add(halfTexel), rect.zw.sub(halfTexel)))
-        .rgb;
-    return { uv, rect, colour: texture(colourMap, uv) as ShaderNode, tap };
+      colourAt(clamp(uv.add(offset.mul(halfTexel).mul(2)), rect.xy.add(halfTexel), rect.zw.sub(halfTexel))).rgb;
+    return { uv, rect, colour: colourAt(uv), tap };
   };
-  return { colourMap, halfTexel, sample };
+  return { colourMap, colourAt, halfTexel, sample };
 }
 
 /** All mapped art, including snow patterns, shares the same smooth gain field. */
@@ -1180,7 +1189,7 @@ function createMaterials(
   mirrorAtlas: MirrorAtlas | null;
 } {
   const nodes = cache.nodes ?? DEFAULT_ATMOSPHERE_NODES;
-  const { colourMap, halfTexel, sample } = terrainArtSampler(cache);
+  const { colourAt, halfTexel, sample } = terrainArtSampler(cache);
 
   // Cliff walls take the upper tile's art, else the lower tile's, else neutral rock where neither raster covers the face.
   // Ground rain never paints a water film on vertical art, even when the adjoining cell is paved.
@@ -1419,10 +1428,7 @@ function createMaterials(
           offsetXZ.x.sub(offsetXZ.y).mul((30 * map.ref.scale) / map.ref.width),
           offsetXZ.x.add(offsetXZ.y).mul((15 * map.ref.scale) / map.ref.height),
         );
-        const bed = srgbScale(
-          texture(colourMap, clamp(uv.add(offsetUv), halfTexel, vec2(1).sub(halfTexel))).rgb,
-          grade,
-        );
+        const bed = srgbScale(colourAt(clamp(uv.add(offsetUv), halfTexel, vec2(1).sub(halfTexel))).rgb, grade);
         // Share rain darkening with the adjacent land, including at exactly zero optical depth.
         return wetGround(bed, groundWetness, paved, nodes).albedo;
       };
@@ -1555,7 +1561,7 @@ function createMaterials(
       // One branch for both stepped taps (they share the gradient taps and the stepped UV).
       const inlandTaps: ShaderNode = onlyWhere(
         nearWater,
-        vec4(texture(colourMap, inlandUv).rgb, texture(map.shore, inlandUv).r),
+        vec4(colourAt(inlandUv).rgb, texture(map.shore, inlandUv).r),
         vec4(0),
         [shore, uv],
       );

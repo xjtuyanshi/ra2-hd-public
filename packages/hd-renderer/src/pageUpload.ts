@@ -97,9 +97,12 @@ export async function withDecodedPage<T>(
   blob: Blob,
   upload: PageUpload | undefined,
   use: (bitmap: ImageBitmap) => Promise<T>,
+  /** Decode at this size instead (the 16 GB look tier's half-size pages, live/lookTier.ts). */
+  resize?: { width: number; height: number },
 ): Promise<T> {
-  const decode = async () =>
-    use(await createImageBitmap(blob, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' }));
+  const options: ImageBitmapOptions = { colorSpaceConversion: 'none', premultiplyAlpha: 'none' };
+  if (resize) Object.assign(options, { resizeWidth: resize.width, resizeHeight: resize.height, resizeQuality: 'high' });
+  const decode = async () => use(await createImageBitmap(blob, options));
   const gate = upload?.gate;
   return gate ? gate.run(await pngPixels(blob), decode, upload.background) : decode();
 }

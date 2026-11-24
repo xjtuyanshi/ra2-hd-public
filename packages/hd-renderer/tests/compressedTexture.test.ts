@@ -1,8 +1,22 @@
 import { loadSpriteMaterialAtlas } from '../src/ra2/spriteMaterials';
 import { PageUploader } from '../src/pageUpload';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { loadBlockVariant, parseBlockTexture, supportedBlockFormats } from '../src/compressedTexture';
-import { NoColorSpace, RED_RGTC1_Format, RGBA_BPTC_Format, Texture } from 'three/webgpu';
+import {
+  blockPayloadReleased,
+  loadBlockVariant,
+  parseBlockTexture,
+  refetchBlockPayload,
+  supportedBlockFormats,
+} from '../src/compressedTexture';
+import {
+  LinearFilter,
+  LinearMipmapLinearFilter,
+  NoColorSpace,
+  RED_RGTC1_Format,
+  RGBA_BPTC_Format,
+  SRGBColorSpace,
+  Texture,
+} from 'three/webgpu';
 
 function payload(format: 'bc4' | 'bc7' = 'bc7') {
   const block = format === 'bc4' ? 8 : 16;
@@ -10,6 +24,25 @@ function payload(format: 'bc4' | 'bc7' = 'bc7') {
   const view = new DataView(bytes);
   [0x43544448, 1, 4, 4, 3].forEach((v, i) => view.setUint32(i * 4, v, true));
   for (let i = 0; i < 3; i++) view.setUint32(20 + i * (4 + block), block, true);
+  return bytes;
+}
+
+/** A 4x4-block file of `width` x `height` texels: the full chain, or level 0 only. */
+function blocks(width: number, height: number, levels: 'full' | 'base' = 'full') {
+  const count = levels === 'base' ? 1 : 1 + Math.floor(Math.log2(Math.max(width, height)));
+  const sizes = Array.from({ length: count }, (_, l) => {
+    const w = Math.max(1, width >> l),
+      h = Math.max(1, height >> l);
+    return Math.ceil(w / 4) * Math.ceil(h / 4) * 16;
+  });
+  const bytes = new ArrayBuffer(20 + sizes.reduce((sum, n) => sum + 4 + n, 0));
+  const view = new DataView(bytes);
+  [0x43544448, 1, width, height, count].forEach((v, i) => view.setUint32(i * 4, v, true));
+  let offset = 20;
+  for (const n of sizes) {
+    view.setUint32(offset, n, true);
+    offset += 4 + n;
+  }
   return bytes;
 }
 
@@ -106,5 +139,86 @@ describe('offline GPU block textures', () => {
     expect(await loadBlockVariant('/farm', variants, ['bc7'], NoColorSpace, [8, 4])).toBeNull();
     expect(await loadBlockVariant('/farm', [{ file: '../bad', format: 'bc7' }], ['bc7'], NoColorSpace)).toBeNull();
     t?.dispose();
+  });
+
+  it('takes a level-0-only file only for a loader that samples level 0 alone', async () => {
+    expect(() => parseBlockTexture(blocks(8, 8, 'base'), 'astc4x4')).toThrow(/mip chain/);
+    const base = parseBlockTexture(blocks(8, 8, 'base'), 'astc4x4', SRGBColorSpace, { baseOnly: true });
+    expect(base.mipmaps).toHaveLength(1);
+    expect(base.minFilter).toBe(LinearFilter);
+    expect(parseBlockTexture(blocks(8, 8), 'astc4x4', SRGBColorSpace, { baseOnly: true }).minFilter).toBe(
+      LinearMipmapLinearFilter,
+    );
+    const fetch = vi.fn().mockResolvedValue({ ok: true, arrayBuffer: async () => blocks(8, 8, 'base') });
+    vi.stubGlobal('fetch', fetch);
+    const variants = [{ file: 'e.hdtc', format: 'astc4x4' as const, levels: 1 as const }];
+    // A mipmapped page never fetches it; the effect page loader does.
+    expect(await loadBlockVariant('/fx', variants, ['astc4x4'], SRGBColorSpace, [8, 8])).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+    const t = await loadBlockVariant('/fx', variants, ['astc4x4'], SRGBColorSpace, [8, 8], undefined, {
+      baseOnly: true,
+    });
+    expect(t?.mipmaps).toHaveLength(1);
+    t?.dispose();
+  });
+
+  it('takes a variant padded to the block size only for a loader that scales its UVs', async () => {
+    const fetch = vi.fn().mockResolvedValue({ ok: true, arrayBuffer: async () => blocks(8, 12) });
+    vi.stubGlobal('fetch', fetch);
+    const variants = [{ file: 't.hdtc', format: 'astc4x4' as const, width: 8, height: 12 }];
+    expect(await loadBlockVariant('/map', variants, ['astc4x4'], SRGBColorSpace, [8, 10])).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+    const t = await loadBlockVariant('/map', variants, ['astc4x4'], SRGBColorSpace, [8, 10], undefined, {
+      padded: true,
+    });
+    expect([t?.image.width, t?.image.height]).toEqual([8, 12]);
+    t?.dispose();
+    // The stored size must be the declared one and hold the whole picture.
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const small = [{ file: 't.hdtc', format: 'astc4x4' as const, width: 8, height: 8 }];
+    expect(
+      await loadBlockVariant('/map', small, ['astc4x4'], SRGBColorSpace, [8, 10], undefined, { padded: true }),
+    ).toBeNull();
+  });
+});
+
+describe('block payload after upload (mem5 round 2)', () => {
+  it('keeps only the mip sizes after the upload and fetches the payload again on demand', async () => {
+    const fetchMock = vi.fn(async () => new Response(payload('bc7')));
+    vi.stubGlobal('fetch', fetchMock);
+    const t = (await loadBlockVariant('/farm', [{ file: 'a.hdtc', format: 'bc7' }], ['bc7'], NoColorSpace, [4, 4]))!;
+    expect(t.mipmaps.map((m) => m.data.byteLength)).toEqual([16, 16, 16]);
+    expect(blockPayloadReleased(t)).toBe(false);
+    // The renderer calls onUpdate once both backends have copied the payload.
+    t.onUpdate?.(t);
+    expect(blockPayloadReleased(t)).toBe(true);
+    expect(t.mipmaps.map((m) => [m.data.byteLength, m.width, m.height])).toEqual([
+      [0, 4, 4],
+      [0, 2, 2],
+      [0, 1, 1],
+    ]);
+    const version = t.version;
+    expect(await refetchBlockPayload(t)).toBe(true);
+    expect(fetchMock).toHaveBeenLastCalledWith('/farm/a.hdtc', { signal: undefined });
+    expect(t.mipmaps.map((m) => m.data.byteLength)).toEqual([16, 16, 16]);
+    expect(t.version).toBeGreaterThan(version);
+    // ...and releases it again after that upload.
+    t.onUpdate?.(t);
+    expect(blockPayloadReleased(t)).toBe(true);
+    expect(await refetchBlockPayload(new Texture())).toBe(false);
+  });
+  it('a payload that changed size is not taken', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(payload('bc7'))),
+    );
+    const t = (await loadBlockVariant('/farm', [{ file: 'a.hdtc', format: 'bc7' }], ['bc7'], NoColorSpace, [4, 4]))!;
+    t.onUpdate?.(t);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(blocks(8, 8))),
+    );
+    expect(await refetchBlockPayload(t)).toBe(false);
+    expect(blockPayloadReleased(t)).toBe(true);
   });
 });

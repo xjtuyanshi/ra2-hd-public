@@ -291,8 +291,18 @@ async function loadAtlas(
   texture.minFilter = LinearMipmapLinearFilter;
   texture.generateMipmaps = true;
   texture.needsUpdate = true;
-  // Keep PNG decode bytes for the existing context-reupload path; the owning library releases them.
-  texture.addEventListener('dispose', () => bitmap.close());
+  // The decoded bitmap is needed only until the upload (as for HD library pages, cache.ts loadHdTexture): both
+  // backends have copied it when the renderer calls onUpdate. Kept until disposal, the vehicle pages held 494 MiB of
+  // open bitmaps in a 600-unit XMP27T8 match (mem5 round 2 profile); nothing uploads them a second time.
+  const { width, height } = bitmap;
+  const release = () => {
+    bitmap.close();
+    texture.image = { width, height } as unknown as ImageBitmap;
+    texture.onUpdate = null;
+    texture.removeEventListener('dispose', release);
+  };
+  texture.addEventListener('dispose', release);
+  texture.onUpdate = release;
   return texture;
 }
 
@@ -346,6 +356,13 @@ function shadowTexture(data: Uint8Array, width: number, height: number): DataArr
   texture.minFilter = LinearMipmapLinearFilter;
   texture.generateMipmaps = true;
   texture.needsUpdate = true;
+  // The layer bytes are needed only for the upload (like an indexed page's, live/library.ts); the shared neutral
+  // 1x1 shadow (emptyShadow) is reused by every asset and keeps them.
+  if (width * height > 1)
+    texture.onUpdate = () => {
+      texture.image.data = null as unknown as Uint8Array;
+      texture.onUpdate = null;
+    };
   return texture;
 }
 

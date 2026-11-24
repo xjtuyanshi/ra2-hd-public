@@ -1,4 +1,4 @@
-import { loadBlockVariant, type CompressedSource } from '../compressedTexture';
+import { loadBlockVariant, type BlockFormat, type CompressedSource } from '../compressedTexture';
 import {
   ClampToEdgeWrapping,
   DataTexture,
@@ -22,6 +22,7 @@ import { MapLightGrade, setPaletteGrade, setPaletteNodes } from './mapLighting';
 import { AtmosphereNodes } from '../atmosphere';
 import { withDecodedPage, type PageUpload } from '../pageUpload';
 import { cliffFieldSteps, shoreFieldSteps, type ShoreLandValue } from './shoreField';
+import { TERRAIN_TONE_SOURCE_LEVEL, terrainToneLevelSteps, terrainToneSourceTexture } from './terrainToneSource';
 import { clearShoreSandiness, clearShoreTone } from './clearWater';
 import { defaultSliceClock, runStepsSliced, type SliceClock, type Steps } from '../timeSlice';
 
@@ -58,8 +59,24 @@ export interface Ra2Cache {
   waterMask: DataTexture;
   /** Whole-map terrain composite (possibly AI-upscaled) and its water mask, when the cache provides one. */
   terrainMap?: {
-    texture: DataTexture;
+    /** The composite as decoded (a DataTexture) or its block-compressed variant (MapMaterials.terrainMapCompressed). */
+    texture: Texture;
+    /**
+     * Scale from composite UVs to the stored texture's when the compressed variant is padded to the block size (its
+     * picture sits at the top left); absent when the texture has the composite's own size.
+     */
+    uvScale?: readonly [number, number];
+    /**
+     * With a block-compressed texture: mip level `level` of the PNG's own chain (terrainToneSource.ts), the source the
+     * cloud-tone means sample instead of the compressed copy's deep levels. Absent for the PNG texture.
+     */
+    toneSource?: { texture: Texture; level: number };
     waterMask: DataTexture;
+    /**
+     * The terrain build (ra2/terrain.ts) calls this when it has read waterMask's CPU bytes (hard shores, painted
+     * water mask); the bytes are dropped once that and the mask's upload have happened (releaseCpuBytes).
+     */
+    waterMaskRead?: () => void;
     /** The terrain image contains a painted lake bed; only the enhanced water style uses bed optics. */
     waterBed: boolean;
     /** Composite-space apparent water colour (sRGB) and roughness (A); null when absent or unreadable. */
@@ -215,11 +232,23 @@ export interface Ra2CacheOptions {
    * (timeSlice.ts); default: the page's own clock and next task. A map can be loaded while a match is on screen.
    */
   sliceClock?: SliceClock;
+  /**
+   * Block formats of the device that will draw the map (supportedBlockFormats), or a promise of them: with them the
+   * whole-map terrain loads its block-compressed variant when the sidecar names one (the PNG is still decoded for the
+   * load's CPU passes, never uploaded). Absent: the PNG is the texture, as always.
+   */
+  blockFormats?: readonly BlockFormat[] | Promise<readonly BlockFormat[]>;
 }
 
 /** Where an HD sprite atlas is recorded (manifest.spriteAtlasHd / library spriteAtlasesHd entries). */
 export interface HdAtlasRef {
-  compressed?: { color?: CompressedSource[]; remap?: CompressedSource[] };
+  /**
+   * greyMask: a single-channel mask of the colour PNG's non-grey texels (255 where any channel differs), as a block
+   * variant only. ra2/sprites.ts tells grey-encoded house paint from other painted texels by exact greyness, which a
+   * block-compressed colour page does not keep; with the compressed colour page the shader reads this mask instead,
+   * so painted texels decide as on the PNG. A compressed colour variant whose mask is listed but fails is not used.
+   */
+  compressed?: { color?: CompressedSource[]; remap?: CompressedSource[]; greyMask?: CompressedSource[] };
   file: string;
   remap: string;
   /**
@@ -256,6 +285,8 @@ export interface HdAtlas {
   scale?: number;
   /** House-paint saturation, 0..1; absent means 1 (no additional shader nodes). */
   paintSaturation?: number;
+  /** HdAtlasRef.compressed.greyMask, loaded only with the compressed colour variant. */
+  greyMask?: Texture;
 }
 
 /**
@@ -282,65 +313,93 @@ export async function loadHdTexture(
   upload?: PageUpload,
   /** 'red': the page is a grey mask read through its red channel only (the house-paint mask). */
   channels: 'rgba' | 'red' = 'rgba',
+  /** Decode at half size (the 16 GB look tier's "no mip 0" for 4x/5x pages; sprite UVs are normalised). */
+  half = false,
 ): Promise<Texture> {
   const response = await fetch(url);
   if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
+  const blob = await response.blob();
+  let resize: { width: number; height: number } | undefined;
+  if (half) {
+    const head = new DataView(await blob.slice(16, 24).arrayBuffer());
+    resize = { width: Math.max(1, head.getUint32(0) >> 1), height: Math.max(1, head.getUint32(4) >> 1) };
+  }
   // Decoded inside the upload's gate: the page exists decoded only from here until its upload is through.
-  return withDecodedPage(await response.blob(), upload, async (bitmap) => {
-    const { width, height } = bitmap;
-    const texture = new Texture(bitmap as unknown as HTMLImageElement);
-    texture.colorSpace = colorSpace;
-    texture.flipY = false;
-    texture.premultiplyAlpha = false;
-    texture.magFilter = LinearFilter;
-    texture.minFilter = LinearMipmapLinearFilter;
-    texture.generateMipmaps = true;
-    if (channels === 'red') {
-      // One channel of a grey page: a quarter of the GPU memory (the upload writes the red channel, as for indexed
-      // pages; see loadIndexedPage).
-      texture.format = RedFormat;
-      texture.type = UnsignedByteType;
-    }
-    const release = () => {
-      bitmap.close();
-      texture.image = { width, height } as unknown as HTMLImageElement;
-      texture.onUpdate = null;
-      texture.removeEventListener('dispose', release);
-    };
-    texture.addEventListener('dispose', release);
-    // The renderer calls onUpdate after the upload and mipmap generation of a texture it draws or initialises.
-    texture.onUpdate = release;
-    texture.needsUpdate = true;
-    if (upload) {
-      try {
-        await upload(texture);
-      } catch (error) {
-        texture.dispose();
-        throw error;
+  return withDecodedPage(
+    blob,
+    upload,
+    async (bitmap) => {
+      const { width, height } = bitmap;
+      const texture = new Texture(bitmap as unknown as HTMLImageElement);
+      texture.colorSpace = colorSpace;
+      texture.flipY = false;
+      texture.premultiplyAlpha = false;
+      texture.magFilter = LinearFilter;
+      texture.minFilter = LinearMipmapLinearFilter;
+      texture.generateMipmaps = true;
+      if (channels === 'red') {
+        // One channel of a grey page: a quarter of the GPU memory (the upload writes the red channel, as for indexed
+        // pages; see loadIndexedPage).
+        texture.format = RedFormat;
+        texture.type = UnsignedByteType;
       }
-      // A host whose upload does not report back (onUpdate) still must not keep the decoded page.
-      texture.onUpdate?.(texture);
-    }
-    return texture;
-  });
+      const release = () => {
+        bitmap.close();
+        texture.image = { width, height } as unknown as HTMLImageElement;
+        texture.onUpdate = null;
+        texture.removeEventListener('dispose', release);
+      };
+      texture.addEventListener('dispose', release);
+      // The renderer calls onUpdate after the upload and mipmap generation of a texture it draws or initialises.
+      texture.onUpdate = release;
+      texture.needsUpdate = true;
+      if (upload) {
+        try {
+          await upload(texture);
+        } catch (error) {
+          texture.dispose();
+          throw error;
+        }
+        // A host whose upload does not report back (onUpdate) still must not keep the decoded page.
+        texture.onUpdate?.(texture);
+      }
+      return texture;
+    },
+    resize,
+  );
 }
 
 /**
  * Load an HD sprite atlas pair: colour art (sRGB, filtered) and the house-paint mask (linear data). See loadHdTexture
  * for decoding and `upload`.
  */
-export async function loadHdAtlas(base: string, ref: HdAtlasRef, upload?: PageUpload): Promise<HdAtlas> {
-  const loadAtlasPage = async (
-    file: string,
-    variants: CompressedSource[] | undefined,
-    space: Texture['colorSpace'],
-    channels: 'rgba' | 'red',
-  ) => {
+/**
+ * Drop level 0 of a block texture (the 16 GB look tier's "no mip 0" for 4x/5x pages) when level 1 is still a whole
+ * number of blocks, as WebGPU requires of a block texture's base level; otherwise the texture stays as it is.
+ */
+function dropBaseLevel(texture: Texture): void {
+  const t = texture as Texture & { mipmaps?: { width: number; height: number }[] };
+  const next = t.mipmaps?.[1];
+  if (!next || next.width % 4 || next.height % 4) return;
+  t.mipmaps = t.mipmaps!.slice(1) as typeof t.mipmaps;
+  (t.image as { width: number; height: number }) = { width: next.width, height: next.height };
+}
+
+export async function loadHdAtlas(
+  base: string,
+  ref: HdAtlasRef,
+  upload?: PageUpload,
+  /** The 16 GB look tier (live/lookTier.ts): pages of scale 4 and above load without their level 0. */
+  skipLevel0 = false,
+): Promise<HdAtlas> {
+  const half = skipLevel0 && (ref.scale ?? 2) >= 4;
+  const variant = async (variants: CompressedSource[] | undefined, space: Texture['colorSpace']) => {
     const compressed =
       variants?.length && upload?.formats?.length
         ? await loadBlockVariant(base, variants, upload.formats, space, [ref.width, ref.height])
         : null;
-    if (!compressed) return loadHdTexture(`${base}/${file}`, space, upload, channels);
+    if (!compressed) return null;
+    if (half) dropBaseLevel(compressed);
     try {
       await upload?.(compressed);
       return compressed;
@@ -349,18 +408,55 @@ export async function loadHdAtlas(base: string, ref: HdAtlasRef, upload?: PageUp
       throw error;
     }
   };
+  let greyMask: Texture | undefined;
+  const loadAtlasPage = async (
+    file: string,
+    variants: CompressedSource[] | undefined,
+    space: Texture['colorSpace'],
+    channels: 'rgba' | 'red',
+    maskVariants?: CompressedSource[],
+  ) => {
+    // Without a usable variant the PNG request starts at once, as it always did (no await before it).
+    if (!variants?.length || !upload?.formats?.length)
+      return loadHdTexture(`${base}/${file}`, space, upload, channels, half);
+    // The grey mask is fetched beside the colour, not after it (mem5 round 2: one round trip less per painted page).
+    const maskLoad = maskVariants?.length ? variant(maskVariants, NoColorSpace).catch(() => null) : null;
+    let compressed = await variant(variants, space).catch((error) => {
+      void maskLoad?.then((mask) => mask?.dispose());
+      throw error;
+    });
+    if (maskLoad) {
+      const mask = await maskLoad;
+      if (compressed && mask) greyMask = mask;
+      else {
+        mask?.dispose();
+        // Without its mask the compressed page would decide paint differently from the PNG: take the PNG.
+        compressed?.dispose();
+        compressed = null;
+      }
+    }
+    return compressed ?? loadHdTexture(`${base}/${file}`, space, upload, channels, half);
+  };
   const pages = await Promise.allSettled([
-    loadAtlasPage(ref.file, ref.compressed?.color, SRGBColorSpace, 'rgba'),
+    loadAtlasPage(ref.file, ref.compressed?.color, SRGBColorSpace, 'rgba', ref.compressed?.greyMask),
     loadAtlasPage(ref.remap, ref.compressed?.remap, NoColorSpace, 'red'),
   ]);
   const failed = pages.find((page) => page.status === 'rejected');
   if (failed) {
     // Half a pair is no atlas: free the page that did load (its GPU texture or its bitmap).
     for (const page of pages) if (page.status === 'fulfilled') page.value.dispose();
+    greyMask?.dispose();
     throw failed.reason;
   }
   const [color, remap] = pages.map((page) => (page as PromiseFulfilledResult<Texture>).value) as [Texture, Texture];
-  return { color, remap, paintSaturation: ref.paintSaturation ?? 1, scale: ref.scale };
+  const compressed = (color as { isCompressedTexture?: boolean }).isCompressedTexture === true;
+  return {
+    color,
+    remap,
+    paintSaturation: ref.paintSaturation ?? 1,
+    scale: ref.scale,
+    ...(compressed && greyMask ? { greyMask } : {}),
+  };
 }
 
 /**
@@ -462,6 +558,10 @@ export async function loadRa2Cache(base: string, options: Ra2CacheOptions = {}):
     // Upscaled composites already carry bled colours under their transparent border; only the raw scale-1 image
     // needs the dilation pass.
     // The colour-matched image has the same size and layout as ref.file.
+    // The compressed copy (when there is one) is fetched beside the PNG, not after the CPU passes (mem5 round 2).
+    const blockLoad = loadTerrainBlockVariant(base, materials, material.file, ref, options.blockFormats).catch(
+      () => null,
+    );
     const { texture } = await loadDilated(url(material.file), sliced, ref.scale > 1 ? 0 : 10, false);
     texture.colorSpace = SRGBColorSpace;
     texture.magFilter = LinearFilter;
@@ -541,8 +641,22 @@ export async function loadRa2Cache(base: string, options: Ra2CacheOptions = {}):
         ? (await sliced(cliffFieldSteps(mask.bytes, shoreIgnore, mask.width, mask.height, ref.scale, downsample)))
             .texture
         : null;
+    // The CPU passes above (shore class) have read the decoded composite; from here the GPU may take a compressed copy.
+    const block = await blockLoad;
+    let toneSource: { texture: Texture; level: number } | undefined;
+    if (block) {
+      block.texture.anisotropy = texture.anisotropy;
+      // The cloud-tone means read deep mip levels; they come from the PNG's own chain (terrainToneSource.ts), not
+      // from the compressed copy's, while the decoded pixels are still here.
+      const image = texture.image as { data: Uint8Array; width: number; height: number };
+      const level = await sliced(terrainToneLevelSteps(image.data, image.width, image.height));
+      toneSource = { texture: terrainToneSourceTexture(level), level: TERRAIN_TONE_SOURCE_LEVEL };
+      texture.dispose();
+    }
     terrainMap = {
-      texture,
+      texture: block?.texture ?? texture,
+      ...(block?.uvScale ? { uvScale: block.uvScale } : {}),
+      ...(toneSource ? { toneSource } : {}),
       waterMask: mask?.texture ?? emptyMask(),
       waterBed: material.waterBed,
       waterDetail,
@@ -554,6 +668,12 @@ export async function loadRa2Cache(base: string, options: Ra2CacheOptions = {}):
       paintedWaterline: !!mask && material.paintedWaterline,
       ref,
     };
+    // CPU copies that only feed an upload (mem5 round 2 profile, 600-unit XMP27T8 match: the water mask 118 MiB and
+    // the shore field 30 MiB were still held): the shore and cliff fields go after their upload, the water mask after
+    // its upload and the terrain build's read of it.
+    if (shore !== terrainMap.waterMask) releaseCpuBytes(shore as DataTexture);
+    if (cliff) releaseCpuBytes(cliff as DataTexture);
+    if (mask) terrainMap.waterMaskRead = releaseCpuBytes(mask.texture, true);
   }
 
   // Optional sidecars (pnpm hd:lights): the map's light sources and lit-window masks.
@@ -605,6 +725,38 @@ export async function loadRa2Cache(base: string, options: Ra2CacheOptions = {}):
 }
 
 const PALETTE_ROWS = 128;
+
+/**
+ * The block-compressed copy of the terrain image `file` (MapMaterials.terrainMapCompressed[file]) for a device with
+ * `formats`, or null: no copy of that very file, no formats, or a copy that fails (the PNG then stays the texture).
+ * A copy padded to the block size comes with the scale from composite UVs to its own.
+ */
+export async function loadTerrainBlockVariant(
+  base: string,
+  materials: MapMaterials | null,
+  file: string,
+  ref: { width: number; height: number },
+  formats: Ra2CacheOptions['blockFormats'],
+): Promise<{ texture: Texture; uvScale?: readonly [number, number] } | null> {
+  const variants = materials?.terrainMapCompressed?.[file];
+  if (!variants?.length || !formats) return null;
+  const supported = await formats;
+  if (!supported.length) return null;
+  const texture = await loadBlockVariant(
+    base.replace(/\/$/, ''),
+    variants,
+    supported,
+    SRGBColorSpace,
+    [ref.width, ref.height],
+    undefined,
+    { padded: true },
+  );
+  if (!texture) return null;
+  const { width, height } = texture.image as { width: number; height: number };
+  return width === ref.width && height === ref.height
+    ? { texture }
+    : { texture, uvScale: [ref.width / width, ref.height / height] };
+}
 
 /** Default width of one painted water-surface tile, in screen units of 30 engine px (MapMaterials.waterSurfaceScale). */
 export const DEFAULT_WATER_SURFACE_SCALE = 13;
@@ -1054,6 +1206,31 @@ function* redChannelSteps(rgba: Uint8ClampedArray, width: number, height: number
   for (let y = 0; y < height; y++, yield)
     for (let x = y * width, end = x + width; x < end; x++) bytes[x] = rgba[x * 4]!;
   return bytes;
+}
+
+/**
+ * Drop a DataTexture's CPU bytes once the renderer has uploaded it (onUpdate; both backends have copied them then);
+ * its image keeps the dimensions, which materials read. With `afterRead`, the bytes also wait for the returned call
+ * (a CPU reader that has not run yet). Nothing uploads these textures a second time.
+ */
+export function releaseCpuBytes(texture: DataTexture, afterRead = false): () => void {
+  let uploaded = false;
+  let read = !afterRead;
+  const drop = () => {
+    if (!uploaded || !read) return;
+    (texture.image as { data: unknown }).data = null;
+  };
+  const previous = texture.onUpdate;
+  texture.onUpdate = (t: Texture) => {
+    previous?.call(texture, t);
+    uploaded = true;
+    texture.onUpdate = null;
+    drop();
+  };
+  return () => {
+    read = true;
+    drop();
+  };
 }
 
 function emptyMask(): DataTexture {

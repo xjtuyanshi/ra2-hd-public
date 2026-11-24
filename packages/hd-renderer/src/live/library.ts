@@ -70,6 +70,8 @@ export class LiveLibrary {
   private readonly typePageLists = new WeakMap<LibraryType, readonly number[]>();
   private materialsDisposed = false;
   private depthTemplateDisposed = false;
+  /** The 16 GB look tier's "no mip 0" for 4x/5x pages (live/lookTier.ts); off by default. */
+  skipLevel0 = false;
   /** Uploads a freshly decoded page straight to the GPU (the view's PageUploader); see loadIndexedPage. */
   uploadPage: PageUpload | null = null;
 
@@ -384,7 +386,7 @@ export class LiveLibrary {
     const refs = (this.library as TypeLibrary & { spriteAtlasesHd?: (HdAtlasRef | null)[] }).spriteAtlasesHd;
     const ref = refs?.[index];
     if (!ref) return null;
-    return this.entry(this.hdPages, index, ahead, (upload) => loadHdAtlas(this.base, ref, upload));
+    return this.entry(this.hdPages, index, ahead, (upload) => loadHdAtlas(this.base, ref, upload, this.skipLevel0));
   }
 
   /**
@@ -407,6 +409,32 @@ export class LiveLibrary {
       looks.set(`${look.paintSaturation}|${look.materials}|${look.windows}|${look.supersample}`, look);
     });
     return [...looks.values()];
+  }
+
+  /**
+   * GPU bytes of every loaded HD pair (colour, house paint, grey mask with their mip chains), by page; pages still on
+   * their way are not counted. For page eviction (live/pageEviction.ts).
+   */
+  hdPagesHeld(): Map<number, number> {
+    const held = new Map<number, number>();
+    for (const [index, entry] of this.hdPages) if (typeof entry === 'object') held.set(index, hdAtlasBytes(entry));
+    return held;
+  }
+
+  /**
+   * Drop a loaded HD pair from the GPU and forget it: the next hdPage(index) loads it again like a first use. The
+   * caller has removed every layer that drew from it. False when the page was not loaded.
+   */
+  evictHdPage(index: number): boolean {
+    const entry = this.hdPages.get(index);
+    if (typeof entry !== 'object') return false;
+    this.hdPages.delete(index);
+    // The view lays its objects out again (its sprites go to the indexed page until the pair is back).
+    this.revision++;
+    entry.color.dispose();
+    entry.remap.dispose();
+    entry.greyMask?.dispose();
+    return true;
   }
 
   /** Whether the page has an HD atlas that has not failed to load. */
@@ -582,4 +610,24 @@ function indexedSettings(texture: Texture): void {
 function desaturate(r: number, g: number, b: number, factor: number): [number, number, number] {
   const max = Math.max(r, g, b);
   return [r, g, b].map((c) => Math.round(max - (max - c) * factor)) as [number, number, number];
+}
+
+/** Bytes per texel of the GPU formats HD pairs use (block formats from compressedTexture.ts, else RGBA8 / R8). */
+function texelBytes(texture: Texture): number {
+  const t = texture as Texture & { isCompressedTexture?: boolean };
+  const name = String(texture.format);
+  if (t.isCompressedTexture) return texture.format === RED_RGTC1_FORMAT ? 0.5 : 1;
+  return texture.format === RedFormat || name === 'red' ? 1 : 4;
+}
+const RED_RGTC1_FORMAT = 36283;
+
+/** A pair's GPU bytes: each texture's texels times its format's size, with a full mip chain (x 4/3). */
+export function hdAtlasBytes(atlas: HdAtlas): number {
+  let bytes = 0;
+  for (const texture of [atlas.color, atlas.remap, atlas.greyMask]) {
+    if (!texture) continue;
+    const { width = 0, height = 0 } = (texture.image ?? {}) as { width?: number; height?: number };
+    bytes += width * height * texelBytes(texture) * (4 / 3);
+  }
+  return Math.round(bytes);
 }

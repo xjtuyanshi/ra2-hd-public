@@ -50,6 +50,42 @@ describe('private HD cache validation', () => {
     expect(missing.headers.has('ETag')).toBe(false);
   });
 
+  it('sends the gzip copy of a block variant with Content-Encoding to clients that accept gzip (mem5 round 4)', async () => {
+    directory = await mkdtemp(join(tmpdir(), 'ra2-hd-gzip-test-'));
+    await writeFile(join(directory, 'page.astc4x4.hdtc'), 'x'.repeat(1000));
+    await writeFile(join(directory, 'page.astc4x4.hdtc.gz'), 'gz-bytes');
+    await writeFile(join(directory, 'plain.hdtc'), 'y'.repeat(10));
+    await writeFile(join(directory, 'page.png'), 'png');
+    await writeFile(join(directory, 'page.png.gz'), 'never');
+    vi.stubEnv('RA2_HD_CACHE_DIR', directory);
+    const { serveHdCache } = await import('../../vite.config');
+    const request = (url: string, headers: Record<string, string>) => {
+      const map = new Map<string, unknown>();
+      const response = {
+        statusCode: 200,
+        setHeader(name: string, value: unknown) {
+          map.set(name, value);
+        },
+        end() {},
+      };
+      serveHdCache({ url, method: 'HEAD', headers } as IncomingMessage, response as unknown as ServerResponse);
+      return {
+        length: map.get('Content-Length'),
+        encoding: map.get('Content-Encoding') ?? null,
+        vary: map.get('Vary') ?? null,
+      };
+    };
+    expect(request('/page.astc4x4.hdtc', { 'accept-encoding': 'gzip, deflate, br' })).toEqual({
+      length: 8,
+      encoding: 'gzip',
+      vary: 'Accept-Encoding',
+    });
+    expect(request('/page.astc4x4.hdtc', {})).toEqual({ length: 1000, encoding: null, vary: null });
+    expect(request('/page.astc4x4.hdtc', { 'accept-encoding': 'gzip', range: 'bytes=0-9' }).encoding).toBeNull();
+    expect(request('/plain.hdtc', { 'accept-encoding': 'gzip' })).toEqual({ length: 10, encoding: null, vary: null });
+    expect(request('/page.png', { 'accept-encoding': 'gzip' })).toEqual({ length: 3, encoding: null, vary: null });
+  });
+
   it('uses a complete pointer layer only for cursor assets and retains the base cache for incomplete layers', async () => {
     directory = await mkdtemp(join(tmpdir(), 'ra2-cursor-layer-test-'));
     const base = join(directory, 'base');

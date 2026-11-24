@@ -91,6 +91,12 @@ export class TerrainDepth {
   readonly horizontal = uniform(new Vector2());
   readonly depthReference = uniform(150);
   private readonly extent = uniform(new Vector2(1, 1));
+  /**
+   * Capture resolution as a share of the drawing buffer (1 = full; 0.5 = the 16 GB look tier's half-resolution capture,
+   * live/lookTier.ts). The fire fragments read the reduction at their own pixel times this share.
+   */
+  private captureScale = 1;
+  private readonly readScale = uniform(1);
   /** Recomputed after nested reflector renders, for the actual object/target/camera. */
   readonly captureEnabled = uniform(0)
     .setName('objectDepthCaptureEnabled')
@@ -298,7 +304,7 @@ export class TerrainDepth {
         const hasCover = float(0).toVar();
         const hasFront = float(0).toVar();
         for (const texture of this.reductionTarget.textures) {
-          const bounds = textureLoad(texture, screenCoordinate).toVar();
+          const bounds = textureLoad(texture, ivec2(screenCoordinate.mul(this.readScale))).toVar();
           If(bounds.a.greaterThan(0), () => {
             const spread = min(bounds.g.sub(bounds.r), OBJECT_DEPTH_CAP);
             If(bounds.b.sub(fireCode).lessThan(this.frontDistance), () => {
@@ -319,9 +325,22 @@ export class TerrainDepth {
       return result;
     })();
   }
+  /** Set the capture share (see captureScale); the next frame resizes the targets. */
+  setCaptureScale(scale: number): void {
+    if (!(scale > 0 && scale <= 1) || scale === this.captureScale) return;
+    this.captureScale = scale;
+    this.readScale.value = scale;
+    this.ready = false;
+  }
+
   resize(renderer: WebGPURenderer): void {
     if (this.disposed) return;
     renderer.getDrawingBufferSize(this.size);
+    if (this.captureScale !== 1)
+      this.size.set(
+        Math.max(1, Math.ceil(this.size.x * this.captureScale)),
+        Math.max(1, Math.ceil(this.size.y * this.captureScale)),
+      );
     if (this.size.x !== this.target.width || this.size.y !== this.target.height) this.ready = false;
     this.extent.value.copy(this.size);
     this.target.setSize(this.size.x, this.size.y);

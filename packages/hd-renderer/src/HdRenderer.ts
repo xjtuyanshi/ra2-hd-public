@@ -1,4 +1,6 @@
+import { installBandedWriteTexture } from './writeTextureBands';
 import { CloudCoverageMap } from './cloudCoverageMap';
+import { supportedBlockFormats, type BlockFormat } from './compressedTexture';
 import type { CloudToneParams } from './cloudTone';
 import type { GroundToneParams } from './groundTone';
 import {
@@ -771,6 +773,8 @@ interface ParkedPipeline {
  * visual randomness, interpolation and effects live entirely on this side of the contract.
  */
 export class HdRenderer {
+  /** Restores the device queue's own writeTexture (installBandedWriteTexture), once. */
+  private restoreWriteTexture: (() => void) | null = null;
   readonly renderer: WebGPURenderer;
   readonly scene = new Scene();
   /** Native top-layer effect art is composited after the ground visibility mask. */
@@ -1061,11 +1065,27 @@ export class HdRenderer {
    * unavailable.
    */
   static async adapterLimits(): Promise<Record<string, number>> {
+    return (await HdRenderer.adapterProfile()).limits;
+  }
+
+  /**
+   * One adapter request for what a WebGPU device made from it will have: the raised limits and the block-compressed
+   * formats (the backend requests every feature the adapter offers, so the device has the adapter's formats). A host
+   * may start loading compressed art before the renderer exists; it checks the live backend once it does.
+   */
+  static async adapterProfile(): Promise<{ limits: Record<string, number>; blockFormats: BlockFormat[] }> {
     const gpu = (
-      navigator as Navigator & { gpu?: { requestAdapter(): Promise<{ limits: Record<string, number> } | null> } }
+      navigator as Navigator & {
+        gpu?: {
+          requestAdapter(): Promise<{ limits: Record<string, number>; features?: { has(s: string): boolean } } | null>;
+        };
+      }
     ).gpu;
     const adapter = await gpu?.requestAdapter().catch(() => null);
-    return HdRenderer.requiredLimitsFor(adapter?.limits);
+    return {
+      limits: HdRenderer.requiredLimitsFor(adapter?.limits),
+      blockFormats: adapter?.features ? supportedBlockFormats({ device: { features: adapter.features } }) : [],
+    };
   }
 
   /** The device limits worth raising to what an adapter offers (see adapterLimits); absent ones keep the default. */
@@ -1105,6 +1125,12 @@ export class HdRenderer {
 
   async init(world?: HdWorld): Promise<void> {
     await this.renderer.init();
+    // Large texture writes go in bands of block rows (writeTextureBands.ts): same texels, bounded transfer memory.
+    const queue = (this.renderer.backend as { device?: { queue?: Parameters<typeof installBandedWriteTexture>[0] } })
+      .device?.queue;
+    // Diagnostics only: `globalThis.__hdWholeTextureWrites = true` before the view starts keeps whole-level writes (A/B).
+    const whole = (globalThis as { __hdWholeTextureWrites?: boolean }).__hdWholeTextureWrites === true;
+    if (queue && !whole && !this.restoreWriteTexture) this.restoreWriteTexture = installBandedWriteTexture(queue);
     // Static map previews use the same analytic cards as live matches; atmosphere must retain geometry depth there too.
     if (world?.sprites) this.painterDepthEnabled = true;
     const worldNodes = world ? (world.nodes ?? world.cache?.nodes ?? DEFAULT_ATMOSPHERE_NODES) : this.nodes;
@@ -2563,13 +2589,19 @@ export class HdRenderer {
   }
 
   /** Whether per-pixel sprite materials can contribute, known before frame() updates the look uniforms. */
+  /** The 16 GB look tier's "no building material lighting" (live/lookTier.ts): material pages are never asked for. */
+  materialsOff = false;
+
   materialsWanted(): boolean {
+    if (this.materialsOff) return false;
     const s = this.settings;
     return s.relight > 0 || s.occlusion > 0 || s.specular > 0 || s.glass > 0;
   }
 
   /** Release this renderer's shader resources and GPU targets; call once the view stops presenting. */
   dispose(): void {
+    this.restoreWriteTexture?.();
+    this.restoreWriteTexture = null;
     if (this.disposed) return;
     this.disposed = true;
     this.pipeline?.dispose();

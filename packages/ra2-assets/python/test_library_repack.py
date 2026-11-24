@@ -101,6 +101,42 @@ class LibraryRepackTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'multiple'):
             aligned_pack(rects,4,60)
 
+    def test_compaction_keeps_one_page_per_sparse_page_exactly(self):
+        # A sparse page (two small frames on a 64x64 page) becomes ONE tight page with both types on it, pixel-exact
+        # and in mip phase; a well-filled page is left as it is.
+        with tempfile.TemporaryDirectory() as directory:
+            tmp=Path(directory); source=tmp/'src'; source.mkdir()
+            pixels=(np.arange(64*64,dtype=np.uint32)%251+1).astype(np.uint8).reshape(64,64)
+            Image.fromarray(pixels).save(source/'indexed.png')
+            rgba=np.stack([pixels]*4,axis=2)
+            Image.fromarray(np.repeat(np.repeat(rgba,2,0),2,1)).save(source/'hd.png')
+            Image.fromarray(np.repeat(np.repeat(pixels,2,0),2,1)).save(source/'paint.png')
+            Image.fromarray(pixels[:8,:8]).save(source/'full.png')
+            Image.fromarray(np.repeat(np.repeat(rgba[:8,:8],2,0),2,1)).save(source/'fullhd.png')
+            Image.fromarray(np.repeat(np.repeat(pixels[:8,:8],2,0),2,1)).save(source/'fullpaint.png')
+            library={'spriteAtlases':[{'file':'indexed.png','width':64,'height':64},{'file':'full.png','width':8,'height':8}],
+                     'spriteAtlasesHd':[{'file':'hd.png','remap':'paint.png','scale':2,'width':128,'height':128,'compressed':{'color':[{'file':'hd.astc4x4.hdtc','format':'astc4x4'}]}},{'file':'fullhd.png','remap':'fullpaint.png','scale':2,'width':16,'height':16}],
+                     'sprites':{'building:A':{'frames':[{'page':0,'rect':[3,5,6,4],'offset':[-9,12]}]},
+                                'building:B':{'frames':[{'page':0,'rect':[40,41,5,7],'offset':[1,2]}]},
+                                'building:C':{'frames':[{'page':1,'rect':[0,0,8,8],'offset':[0,0]}]}},
+                     'types':{'A':{'sprite':'building:A','atlasPages':[0]},'B':{'sprite':'building:B','atlasPages':[0]},'C':{'sprite':'building:C','atlasPages':[1]}}}
+            (source/'library.json').write_text(json.dumps(library))
+            dest=tmp/'out'; copy_tree_links(source,dest)
+            receipt=repack(source,dest,64,compact_below=0.8)
+            got=json.loads((dest/'library.json').read_text())
+            a,b,c=(got['types'][t]['atlasPages'] for t in 'ABC')
+            assert a==b and len(a)==1 and a[0]>=2 and c==[1]
+            page=got['spriteAtlases'][a[0]]
+            assert 'compressed' not in got['spriteAtlasesHd'][a[0]]  # the old page's variant does not fit the new page
+            assert page['width']*page['height']<64*64 and page['width']%MIP_ALIGN==0 and page['height']%MIP_ALIGN==0
+            out=np.asarray(Image.open(dest/page['file'])); hd=np.asarray(Image.open(dest/got['spriteAtlasesHd'][a[0]]['file']))
+            for sid,(sx,sy,w,h) in (('building:A',(3,5,6,4)),('building:B',(40,41,5,7))):
+                f=got['sprites'][sid]['frames'][0]; x,y=f['rect'][:2]
+                assert f['rect'][2:]==[w,h] and x%MIP_ALIGN==sx%MIP_ALIGN and y%MIP_ALIGN==sy%MIP_ALIGN
+                assert np.array_equal(out[y:y+h,x:x+w],pixels[sy:sy+h,sx:sx+w])
+                assert np.array_equal(hd[2*y:2*(y+h),2*x:2*(x+w)],np.repeat(np.repeat(rgba[sy:sy+h,sx:sx+w],2,0),2,1))
+            assert got['sprites']['building:C']==library['sprites']['building:C']
+
     def test_sides_from_rules_owners(self):
         rules='[Countries]\n1=Americans\n2=Russians\n[Americans]\nSide=GDI\n[Russians]\nSide=Nod ; comment\n[E1]\nOwner=Americans\n[E2]\nOwner=Russians\n[NAPOWR]\nOwner=Russians,Americans\n[CAHUT]\nOwner=\n'
         assert rules_sides(rules)=={'E1':'GDI','E2':'Nod','NAPOWR':'GDI+Nod','CAHUT':''}

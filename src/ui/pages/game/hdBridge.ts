@@ -1,5 +1,7 @@
 import { setSessionShortcutCode } from './gameInput';
 import { parseAliveParams } from '../../../../packages/hd-renderer/src/livingWorld';
+import { parsePageEviction } from '../../../../packages/hd-renderer/src/live/pageEviction';
+import { parseLookTier } from '../../../../packages/hd-renderer/src/live/lookTier';
 import { parseMapMood, type MapMoodMode } from '../../../../packages/hd-renderer/src/ra2/mapMood';
 import { parseWaterStyle, WATER_STYLES, type WaterStyle } from '../../../../packages/hd-renderer/src/ra2/waterStyles';
 import type { VmShell } from '../../../adapter/vmShell';
@@ -1798,6 +1800,10 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
         const view = await LiveView.create(canvas, {
           mapBase: `/hd-cache/${encodeURIComponent(mapName)}`,
           libraryBase: '/hd-cache/_library',
+          // hd-evict=16gb (or <idle s>:<budget MiB>): drop HD library pages undrawn for a while (live/pageEviction.ts).
+          pageEviction: parsePageEviction(params.get('hd-evict')),
+          // hd-tier=16gb (or nomat,mip1,halfcap): the opt-in 16 GB look tier (live/lookTier.ts); never a default.
+          lookTier: parseLookTier(params.get('hd-tier')),
           // Without hd-time, the map's own [Lighting] decides day, dusk or night (a preset's hour applies to day maps).
           ...(timeOfDay !== undefined ? { timeOfDay } : {}),
           ...(dayHour !== undefined ? { dayHour } : {}),

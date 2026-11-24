@@ -1,3 +1,4 @@
+import { sharedImageBitmap } from './sharedBitmap';
 import { parsePlaceArt, type PlaceArt } from './commandOverlayView';
 import { parseMarkArt, type MarkArt } from './markView';
 import { parsePowerArtSide, type PowerArt } from './powerBar';
@@ -189,25 +190,23 @@ export function createUiAssets(base = '/hd-cache/_ui'): UiAssets & { dispose(): 
       return null;
     }
   };
+  const releases: (() => void)[] = [];
   const bitmap = (path: string): Promise<ImageBitmap | null> => {
     if (bitmaps.has(path)) return Promise.resolve(bitmaps.get(path)!);
     const existing = pending.get(path);
     if (existing) return existing;
     const request = (async () => {
-      let value: ImageBitmap | null = null;
-      try {
-        const response = await fetch(path, { signal: abort.signal });
-        if (response.ok) value = await createImageBitmap(await response.blob());
-      } catch {
-        // Optional art does not prevent the interface from drawing.
-      }
+      // One decode per file for every interface-asset owner and the native page cursor (sharedBitmap.ts): the HD
+      // sidebar and the command overlay each make their own asset set, and both used to decode the same files.
+      const shared = await sharedImageBitmap(path);
       if (disposed) {
-        value?.close();
+        shared.release();
         return null;
       }
-      bitmaps.set(path, value);
+      releases.push(shared.release);
+      bitmaps.set(path, shared.bitmap);
       pending.delete(path);
-      return value;
+      return shared.bitmap;
     })();
     pending.set(path, request);
     return request;
@@ -555,7 +554,7 @@ export function createUiAssets(base = '/hd-cache/_ui'): UiAssets & { dispose(): 
       abort.abort();
       for (const art of power.values()) for (const frame of art?.frames ?? []) (frame as ImageBitmap).close?.();
       power.clear();
-      for (const value of bitmaps.values()) value?.close();
+      for (const release of releases.splice(0)) release();
       for (const assets of chrome.values()) {
         for (const composite of Object.values(assets?.composites ?? {})) {
           if ('close' in composite.bitmap) composite.bitmap.close();

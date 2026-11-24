@@ -1,4 +1,5 @@
 import type { VmFrame } from '../../../vm86/win32';
+import { sharedImageBitmap } from '../../../../packages/hd-renderer/src/ui/sharedBitmap';
 import { currentCanvasRect, refreshCanvasRect } from './gameInput';
 
 interface AtlasRect {
@@ -28,9 +29,13 @@ export async function createNativeCursor(
     !/^[a-z0-9_-]+\.png$/i.test(manifest.file ?? 'cursor.png')
   )
     return null;
-  const imageResponse = await fetch(`${base}/${manifest.file ?? 'cursor.png'}`);
-  if (!imageResponse.ok) return null;
-  const bitmap = await createImageBitmap(await imageResponse.blob());
+  // Shared with the HD interface's cursor (one decode of the sheet, packages/hd-renderer/src/ui/sharedBitmap.ts).
+  const shared = await sharedImageBitmap(`${base}/${manifest.file ?? 'cursor.png'}`);
+  if (!shared.bitmap) {
+    shared.release();
+    return null;
+  }
+  const bitmap = shared.bitmap;
   if (
     !manifest.frames.every(
       (r) =>
@@ -46,7 +51,7 @@ export async function createNativeCursor(
         r.y + r.height <= bitmap.height,
     )
   ) {
-    bitmap.close();
+    shared.release();
     return null;
   }
   const canvas = document.createElement('canvas');
@@ -64,7 +69,7 @@ export async function createNativeCursor(
   screen.parentElement!.appendChild(canvas);
   const ctx = canvas.getContext('2d');
   if (!ctx) {
-    bitmap.close();
+    shared.release();
     canvas.remove();
     return null;
   }
@@ -200,7 +205,7 @@ export async function createNativeCursor(
       if (oldCursor) screen.style.setProperty('cursor', oldCursor, oldPriority);
       else screen.style.removeProperty('cursor');
       frame = null;
-      bitmap.close();
+      shared.release();
       canvas.remove();
     },
   };
