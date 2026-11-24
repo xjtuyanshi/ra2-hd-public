@@ -372,6 +372,27 @@ export function serveHdCache(req: IncomingMessage, res: ServerResponse): void {
     res.end('not found');
     return;
   }
+  // A block-compressed variant (.hdtc) with a gzip copy beside it (<name>.hdtc.gz, written at farm-build time):
+  // sent as that copy with Content-Encoding: gzip to a client that accepts it. Block files keep transparent texels at
+  // full rate, so a farm of them is ~1.8x the bytes of the PNG pages; gzip takes them to ~28 %. PNG and every other
+  // file are served as before.
+  let encoding: 'gzip' | null = null;
+  if (
+    extname(current).toLowerCase() === '.hdtc' &&
+    /\bgzip\b/.test(String(req.headers['accept-encoding'] ?? '')) &&
+    req.headers.range === undefined
+  ) {
+    try {
+      const gz = statSync(`${current}.gz`);
+      if (gz.isFile()) {
+        current = `${current}.gz`;
+        file = gz;
+        encoding = 'gzip';
+      }
+    } catch {
+      // No gzip copy: the block file itself.
+    }
+  }
   // Reuse private browser bytes across launcher sessions, but validate every request so regenerated artwork is
   // visible immediately. ctime and inode also change when an exporter preserves size/mtime or replaces a file.
   const etag = `W/"${file.ino.toString(16)}-${file.size.toString(16)}-${file.mtimeMs.toString(16)}-${file.ctimeMs.toString(16)}"`;
@@ -379,6 +400,10 @@ export function serveHdCache(req: IncomingMessage, res: ServerResponse): void {
   res.setHeader('ETag', etag);
   res.setHeader('Last-Modified', file.mtime.toUTCString());
   res.setHeader('Content-Type', HD_CACHE_TYPES[extname(current).toLowerCase()] ?? 'application/octet-stream');
+  if (encoding) {
+    res.setHeader('Content-Encoding', encoding);
+    res.setHeader('Vary', 'Accept-Encoding');
+  }
   const tags = req.headers['if-none-match'];
   const modifiedSince = req.headers['if-modified-since'];
   const unchanged =
