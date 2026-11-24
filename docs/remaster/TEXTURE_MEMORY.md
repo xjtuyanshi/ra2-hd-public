@@ -233,3 +233,22 @@ and its HD pair loads again like a first use; an evicted and reloaded page draws
   sets all three. Each is a look change; the owner decides from side-by-side boards.
 - Effect pages stay PNG: a coverage-safe ASTC bake still moves the effect shader's self-lit term (fire, glow,
   white-hot) on 1–4 % of non-empty texels and lights 0.1–0.4 M empty texels per page.
+
+## Mac mini tier and play package
+
+- `hd-tier=mini` adds two switches to `16gb`: `mip1all` (level 0 skipped on library pages of scale 2 and above) and
+  `vehhalf` (vehicle, ship and aircraft projection pages and their shadow layers at half size,
+  `ra2/voxelProjection.ts` `setHalfProjectionPages`). It is still opt-in; only the Mac mini launcher and the play
+  package below pass it, together with `hd-evict=60-1024 hd-scale=0.75`.
+- `scripts/remaster/macmini/pack.py` builds a folder that runs on another Apple-silicon Mac without a development
+  environment: tracked code plus its `node_modules` trees and built native/relay outputs, an official Node.js macOS
+  arm64 tarball given with `--node-tarball` (never downloaded), the Wine app bundle, the player's own game folder
+  (`--no-game` leaves it out) and the HD cache subset for `--theatres` and the chosen maps. Files are resolved through
+  the farm's store links and written once (hard links for repeats). `--dry-run --list <tsv>` writes every file with
+  its size and prints per-part totals. The target needs APFS or Mac OS Extended (symlinks), Rosetta 2 (the Wine
+  build is x86_64) and Google Chrome.
+- The package's `start.command` resolves every path from its own folder, sets `RA2_NATIVE_PREBUILT=1` (the native
+  launcher then uses the shipped `packages/relay/dist` instead of running pnpm) and checks Chrome, Rosetta, Node, Wine
+  and the game folder before starting. `selfcheck.command` writes a log of the machine, memory, displays, disk,
+  Chrome, Node, Rosetta and a Wine start in a temporary prefix; it never creates the launcher's own prefix, which the
+  launcher only claims when empty.

@@ -1006,7 +1006,12 @@ export async function runLauncher(arguments_, environment = process.env) {
     const helper = join(packageDirectory, 'build/ra2launch.exe');
     if (!(await exists(dll))) await complete(start('bash', [join(packageDirectory, 'build.sh')]));
     if (!(await exists(helper))) await complete(start('bash', [join(packageDirectory, 'launcher/build.sh')]));
-    await complete(start('pnpm', ['--filter', 'relay-package', 'run', 'build:lib']));
+    // A copied play package (scripts/remaster/macmini) ships the built relay library and no pnpm; it sets
+    // RA2_NATIVE_PREBUILT=1 so the launcher uses that build instead of rebuilding it.
+    if (process.env.RA2_NATIVE_PREBUILT === '1') {
+      if (!(await exists(join(repository, 'packages/relay/dist'))))
+        throw new Error('游戏包里缺少已构建的 relay 组件（packages/relay/dist），请重新打包。');
+    } else await complete(start('pnpm', ['--filter', 'relay-package', 'run', 'build:lib']));
     const ports = await findPorts();
     const origin = `http://127.0.0.1:${ports.page}`;
     const agentUrl = `ws://127.0.0.1:${ports.agent}`;
