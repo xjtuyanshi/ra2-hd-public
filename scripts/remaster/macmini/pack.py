@@ -61,6 +61,7 @@ class Plan:
         self.dests = set()
 
     def file(self, part, dest, source):
+        dest = Path(os.path.normpath(dest))
         if dest in self.dests:
             return
         self.dests.add(dest)
@@ -297,7 +298,8 @@ def plan_library_mini(plan, dest, source):
     # Everything else the runtime JSON references (palettes, lit-window masks, depth template …), unchanged; the
     # material sidecar (normals.json) and its pages are not shipped: the mini tier never draws them.
     for name in sorted(runtime_strings(source, ['library.json', 'windows.json', 'sprites-hd.json']) - taken):
-        if (source / name).is_file():
+        # '../common/…' names point into the common library, which is shipped whole on its own.
+        if '..' not in Path(name).parts and (source / name).is_file():
             plan.file('hd', dest / name, source / name)
     for name in ['windows.json', 'sprites-hd.json']:
         if (source / name).is_file():
