@@ -4,6 +4,7 @@ import type { VmShell } from '../../src/adapter/vmShell';
 import type { GameRenderState, GameRenderPreparation } from '../../src/games/renderState';
 import {
   classifyStarvedCapture,
+  parseHdMaxPixels,
   parseHdPace,
   parseHdScale,
   sidebarUpcomingTypes,
@@ -3750,6 +3751,18 @@ describe('HD bridge frame pacing', () => {
     expect(parseHdScale('0.75')).toBe(0.75);
     expect(parseHdScale('0.2')).toBe(0.5);
     expect(parseHdScale('3')).toBe(1);
+  });
+
+  it('reads ?hd-maxpx: no cap beyond the built-in budget by default, named or counted caps when given', () => {
+    expect(parseHdMaxPixels(null)).toBe(12_000_000);
+    expect(parseHdMaxPixels('nonsense')).toBe(12_000_000);
+    expect(parseHdMaxPixels('1440p')).toBe(2560 * 1440);
+    expect(parseHdMaxPixels('1080P')).toBe(1920 * 1080);
+    expect(parseHdMaxPixels('4k')).toBe(3840 * 2160);
+    expect(parseHdMaxPixels('3000000')).toBe(3_000_000);
+    // Below a million is not a display size; above the built-in budget the budget stays.
+    expect(parseHdMaxPixels('5000')).toBe(12_000_000);
+    expect(parseHdMaxPixels('99000000')).toBe(12_000_000);
   });
 
   it('holds the shown view to 60 frames a second on a 120 Hz display and draws every frame of a 60 Hz one', async () => {

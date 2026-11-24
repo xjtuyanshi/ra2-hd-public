@@ -283,6 +283,19 @@ export function parseHdScale(value: string | null): number {
   return Number.isFinite(scale) ? Math.min(1, Math.max(0.5, scale)) : 1;
 }
 /**
+ * `?hd-maxpx=`: an opt-in cap on the HD scene's drawn pixels after `hd-scale` (`1080p` = 1920x1080, `1440p` =
+ * 2560x1440, `4k` = 3840x2160, or a pixel count of at least one million). Absent or unreadable: only the built-in
+ * MAX_BUFFER_PIXELS budget applies. On a display at or below the cap nothing changes; above it the compositor
+ * scales the smaller buffer up, so it is a memory/quality trade for 16 GB machines, never chosen by the page itself.
+ */
+export function parseHdMaxPixels(value: string | null): number {
+  const named: Record<string, number> = { '1080p': 1920 * 1080, '1440p': 2560 * 1440, '4k': 3840 * 2160 };
+  const key = (value ?? '').trim().toLowerCase();
+  if (key in named) return named[key]!;
+  const pixels = key === '' ? NaN : Number(key);
+  return Number.isFinite(pixels) && pixels >= 1_000_000 ? Math.min(pixels, MAX_BUFFER_PIXELS) : MAX_BUFFER_PIXELS;
+}
+/**
  * How long the notice that a match shows the original picture stays up once the match is running. It is information
  * for the start of a match, not a banner for all of it: it returns at the next match on a map without an HD view, not
  * on every failed retry. The map is known, and its load fails, while the game still shows its loading screen, so the
@@ -767,6 +780,7 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
   let shownFrames = 0;
   const paceMode = parseHdPace(params.get('hd-pace'));
   const bufferScale = parseHdScale(params.get('hd-scale'));
+  const bufferMaxPixels = parseHdMaxPixels(params.get('hd-maxpx'));
   const native = host.vm.runtimeInfo?.backend === 'native';
   const menuWarm = params.get('hd-start-menu') !== '0';
   // Parse the renderer graph during native boot/menu time, without making a device or loading game art.
@@ -2378,7 +2392,11 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
     // has one pixel per device pixel and the compositor shows it as it is. A CSS box that is a fraction of a device
     // pixel larger than its buffer would be resampled, which softens the whole picture.
     const box = devicePixelBox(host.screen, size, window.devicePixelRatio || 1, rect);
-    const budget = Math.min(1, Math.sqrt(MAX_BUFFER_PIXELS / (box.width * box.height))) * bufferScale;
+    const pixels = box.width * box.height;
+    const budget = Math.min(
+      Math.min(1, Math.sqrt(MAX_BUFFER_PIXELS / pixels)) * bufferScale,
+      Math.sqrt(bufferMaxPixels / pixels),
+    );
     let buffer: HdShownLayout = [
       Math.max(1, Math.round(box.width * budget)),
       Math.max(1, Math.round(box.height * budget)),
