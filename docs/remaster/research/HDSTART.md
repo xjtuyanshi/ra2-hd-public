@@ -101,3 +101,10 @@ bonus map files disappear and a restricted mission packet/custom two-player map 
 The setup screenshot and saved INI confirm a different map (ScenIndex reset to zero), so these
 no-start runs are invalid. Attribution to input scaling alone was premature. The private runner
 now clones its OWN successful stopped control installation/prefix, never repairs shared files.
+
+With that frozen fixture, a2c completes: first reveal 2.406 s, actual second match 1.257 s;
+backslash original/HD works, no page errors. Blender is in every critical process snapshot.
+At matched native frames, owned-Chrome deltas are +0.653 / +1.089 / -0.086 GiB for target
+frames 1200/1800/2400; all process measurements succeed. The early increase is real.
+Only the last sample is within 0.3 GiB; a steady-state ceiling is NOT established by this run.
+The original skirmish menu has no Restart Mission; independent app restart remains to verify.
