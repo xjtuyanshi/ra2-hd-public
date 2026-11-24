@@ -114,3 +114,9 @@ is 3.429 s (bridge 3.385), a strict-3-second MISS. No Blender in critical snapsh
 additional cold-profile case, not an apples-to-apples substitute for the warm-profile controls.
 The private launcher has a validated RA2_HDSTART=0/1 global switch; syntax and switch-off path
 checks pass without running the protected owner game.
+
+The snow after-run completes at 3.713 s, but is cache-confounded: another game occupies the
+first port pair, moving the page from the control's 15451 to 15453. Remembered warm types drop
+from 53 to zero because browser storage is origin-scoped. Do not claim an equal-cache snow
+comparison. The launcher searches 15450..15459; the runner's old PORT_FIRST environment value
+is not a supported override. Repeat warm cases only when the original origin is available.
