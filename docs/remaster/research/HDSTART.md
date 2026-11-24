@@ -84,3 +84,14 @@ detached with no active task, then restore pilot/hdstart. XMP27T8 control c1: 10
 snow control: 4.200 s. Both runs complete with no page errors. The XMP27T8 control owned-Chrome
 footprints at actual frames 1232/1839/2434 are 17.104/17.739/20.313 GiB. These are browser +
 renderer + GPU footprints, not Wine/system totals, and still grow as seven brutal AIs construct.
+
+Contention correction from the raw process snapshots: a1 starts with a Blender light-direction
+bake, and the snow control with a Blender library bake. They are NOT established quiet-machine
+samples. C1 has no Blender in its start/end snapshots; a separate navy game appears late, after
+its reveal, potentially affecting the final memory sample. Earlier private no-Blender labels
+were incorrect. Future rig output records process snapshots before Start and at reveal as well.
+
+Run a2 does not start the native battle: the private rig's attempted coordinate fix used a
+stale worker surface for the 800x600 shell. Its reveal-timeout path also returned zero;
+that observer bug is corrected to fail, and a2 is explicitly NOT acceptance evidence.
+Shell and in-battle modal coordinates are now separate in the fixed-size private rig.
