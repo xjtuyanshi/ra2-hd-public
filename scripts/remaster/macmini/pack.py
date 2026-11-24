@@ -174,6 +174,13 @@ def plan_node(plan, tarball):
                 plan.entries.append(('node', dest, 'tar', f'{tarball}::{member.name}', member.size))
 
 
+def compressed_terrain(map_dir):
+    try:
+        return bool(json.loads((map_dir / 'materials.json').read_text()).get('terrainMapCompressed'))
+    except (OSError, ValueError):
+        return False
+
+
 def farm_maps(farm, theatres):
     found = []
     for entry in sorted(farm.iterdir()):
@@ -439,9 +446,12 @@ def main():
     theatres = [t for t in args.theatres.split(',') if t]
     available = farm_maps(args.farm, theatres)
     map_home = {name: args.farm for name in available}
-    for extra in args.map_farm:  # a later farm's copy of a map wins (it was built for the package)
+    for extra in args.map_farm:
+        # A farm also links the maps it did not rebuild: its copy wins only when it has compressed terrain and the
+        # current one does not.
         for name in farm_maps(extra, theatres):
-            map_home[name] = extra
+            if name not in map_home or (compressed_terrain(extra / name) and not compressed_terrain(map_home[name] / name)):
+                map_home[name] = extra
         available = sorted(set(available) | set(map_home))
     if args.maps:
         maps = [m for m in args.maps.split(',') if m]
@@ -449,6 +459,8 @@ def main():
         maps = [line.strip() for line in args.map_file.read_text().splitlines() if line.strip() and not line.startswith('#')]
     else:
         maps = available
+    plain = [m for m in maps if m in map_home and not compressed_terrain(map_home[m] / m)]
+    print('maps without compressed terrain (larger GPU texture): ' + (', '.join(plain) or 'none'))
     unknown = [m for m in maps if m not in available]
     if unknown:
         die(f'maps not in the farm for {theatres}: {", ".join(unknown)}')
