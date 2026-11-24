@@ -71,3 +71,10 @@ The gated full `pnpm run check` passes: all typechecks, 427 suites, 4,957 passin
 two reported skips, then the production Vite build. Worker count is bounded to three through
 `VITEST_MAX_WORKERS`; this installed Vitest defaults to forks. The build reports its existing
 large-chunk advisory. Neither skips nor asset-free tests establish private game acceptance.
+
+First private live sample a1: fade complete 2.699 s after first native battle-frame receipt,
+observed at 2.747 s (inherited baseline 9.77-9.89 s). Backslash toggles original/HD and no page
+error is logged. The complete a1 run FAILS its later lifecycle check: the rig incorrectly used
+setup-screen dimensions for an in-battle Abort button. The rig mapping is corrected, but second
+match/restart are not accepted yet. Three time-after-reveal owned-Chrome footprints grow from
+16.70 to 19.53 GiB during seven-AI construction; they are not a comparable memory delta.
