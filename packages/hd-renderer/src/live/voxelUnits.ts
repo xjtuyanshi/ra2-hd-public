@@ -9,6 +9,7 @@ import {
   buildVoxelGeometry,
   createVoxelMaterial,
   instantiateVoxel,
+  isDepthPrepassTwin,
   projectVoxelMaterials,
   updateVoxelNativeDepth,
   VoxelUnit as VoxelRoot,
@@ -328,7 +329,7 @@ export class VoxelUnits {
         for (const unit of waiting) {
           unit.root.traverse((mesh) => {
             // Shadow twins share geometry but own their shadow material and must never be repainted.
-            if (mesh instanceof Mesh && mesh.userData.painterDepth) {
+            if (mesh instanceof Mesh && mesh.userData.painterDepth && !isDepthPrepassTwin(mesh)) {
               const material = materials.get(mesh.geometry);
               if (material) mesh.material = material;
             }

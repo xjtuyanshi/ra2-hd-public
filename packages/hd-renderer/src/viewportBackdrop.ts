@@ -1,4 +1,4 @@
-import { FramebufferTexture, Vector2, ViewportTextureNode, type NodeFrame, type Texture } from 'three/webgpu';
+import { FramebufferTexture, RGBAFormat, Vector2, ViewportTextureNode, type NodeFrame, type Texture } from 'three/webgpu';
 import { nodeObject, screenUV } from 'three/tsl';
 import type { ShaderNode } from './tsl';
 
@@ -63,6 +63,11 @@ class BackdropNode extends ViewportTextureNode {
   }
 
   override updateBefore(frame: NodeFrame): undefined {
+    // A pass that draws into a target without RGBA colour (an rg16float capture target drew a translucent voxel body
+    // once: navy_air2 live L33) has no backdrop to copy; WebGPU rejects the copy (formats differ). The node then reads
+    // the previous copy of that size.
+    const target = (frame as Frame).renderer.getRenderTarget() as { texture?: { format?: number } } | null;
+    if (target?.texture?.format !== undefined && target.texture.format !== RGBAFormat) return undefined;
     const texture = copyFor(targetSize(frame as Frame));
     const generate = texture.generateMipmaps;
     texture.generateMipmaps = this.generateMipmaps;

@@ -2092,7 +2092,7 @@ describe('translucent voxel bodies draw a single layer', () => {
     const depth = twin.material as MeshStandardNodeMaterial;
     expect(depth.colorWrite).toBe(false);
     expect(depth.depthWrite).toBe(true);
-    expect(depth.transparent).toBe(false);
+    expect(depth.transparent).toBe(true);
     expect(twin.renderOrder).toBeLessThan(part.renderOrder);
     expect((part.material as MeshStandardNodeMaterial).transparent).toBe(true);
     unit.root.setOpacity(1);
@@ -2100,6 +2100,34 @@ describe('translucent voxel bodies draw a single layer', () => {
     unit.root.setOpacity(0.25);
     expect(twinOf()).toBe(twin);
     expect(twin.visible).toBe(true);
+    delete (globalThis as { __hdDepthPrepass?: boolean }).__hdDepthPrepass;
+  });
+
+  it('takes its depth-only material back after a host repaint picked it by the shared userData', () => {
+    const nodes = new AtmosphereNodes();
+    const unit = instantiateVoxel(
+      [{ role: 'body', turretOffset: 0, geometry: new BufferGeometry() }],
+      new MeshStandardNodeMaterial(),
+      nodes,
+    );
+    const part = unit.root.partMeshes[0]!;
+    (globalThis as { __hdDepthPrepass?: boolean }).__hdDepthPrepass = true;
+    unit.root.setOpacity(0.5);
+    const twin = part.children.find((c) => c.name === 'voxel-depth-prepass') as Mesh;
+    const depthOnly = twin.material;
+    // What voxelUnits.ts does when a projected page arrives: every mesh with painterDepth data gets the colour material.
+    const painted = new MeshStandardNodeMaterial();
+    unit.root.traverse((mesh) => {
+      if (mesh instanceof Mesh && mesh.userData.painterDepth) mesh.material = painted;
+    });
+    expect(twin.material).toBe(painted);
+    part.renderOrder = 4.002;
+    unit.root.updateMatrixWorld(true);
+    const after = twin.material as MeshStandardNodeMaterial;
+    expect(after.colorWrite).toBe(false);
+    expect(after).not.toBe(painted);
+    expect(twin.renderOrder).toBeCloseTo(4.001, 6);
+    void depthOnly;
     delete (globalThis as { __hdDepthPrepass?: boolean }).__hdDepthPrepass;
   });
 });

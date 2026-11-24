@@ -61,6 +61,7 @@ import {
 import {
   buildVoxelGeometry,
   instantiateVoxel,
+  isDepthPrepassTwin,
   projectVoxelMaterials,
   updateVoxelNativeDepth,
   VoxelUnit as VoxelRoot,
@@ -1600,7 +1601,8 @@ describe('projection loading and disposal', () => {
       units.setNativeDepth(unit, unit.root.position, 13);
       const meshes: Mesh[] = [];
       unit.root.traverse((object) => {
-        if (object instanceof Mesh) meshes.push(object);
+        // A translucent body's depth-only twins keep their own material (voxels.ts syncDepthPrepasses).
+        if (object instanceof Mesh && !isDepthPrepassTwin(object)) meshes.push(object);
       });
       const originals = meshes.map((mesh) => mesh.material);
       await vi.waitFor(() => expect((meshes[0]!.material as { name: string }).name).toContain('-projected'));

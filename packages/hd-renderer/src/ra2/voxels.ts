@@ -1,4 +1,5 @@
-import { float, vec4 } from 'three/tsl';
+import { float, max, mix, screenUV, sRGBTransferEOTF, sRGBTransferOETF, vec4 } from 'three/tsl';
+import { viewportBackdrop } from '../viewportBackdrop';
 import type { ShaderNode } from '../tsl';
 import { withinDisplay } from './vehiclePageDisplay';
 import { trackMirrorCullable } from '../mirrorCull';
@@ -671,6 +672,21 @@ export const VOXEL_CLEARANCE = CARD_CLEARANCE + 0.005;
 /** Units are numbered as they are made: neighbours on screen get different silhouette codes. */
 let nextSilhouetteSerial = 1;
 
+/**
+ * One frame copy for every translucent voxel body (three copies once per render per backdrop node): each body mixes
+ * against the scene drawn before the first of them, which holds the water and ground under a submerged sub.
+ */
+let sharedTranslucentBackdrop: ShaderNode | null = null;
+function translucentBackdrop(): ShaderNode {
+  return (sharedTranslucentBackdrop ??= viewportBackdrop(screenUV));
+}
+
+/** Depth-only twins of translucent bodies (VoxelUnit.syncDepthPrepasses): host repaints must leave them alone. */
+const depthPrepassTwins = new WeakSet<Object3D>();
+export function isDepthPrepassTwin(object: Object3D): boolean {
+  return depthPrepassTwins.has(object);
+}
+
 /** Normalised depth a translucent body's depth-only twin sits behind its colour pass (orthographic: about a cm). */
 const DEPTH_PREPASS_BIAS = 2e-6;
 
@@ -809,11 +825,13 @@ export class VoxelUnit extends Group {
    * layer of the engine's picture at its opacity. Drawn as a transparent mesh without depth writes, every overlapping
    * front face of the redraw (tower over hull, fins, deck boxes) blended on top of the one before, so a 50 % body showed
    * at about 75-90 % with full-strength highlights: a submerged Boomer read as a nearly opaque pale hull where the
-   * original shows the water through it (navy_air2 live L16). A depth-only twin of each part, drawn first with the same
-   * vertex graph, keeps only the nearest surface; the transparent colour pass then blends that single layer.
+   * original shows the water through it (navy_air2 live L16). A depth-only twin of each part, drawn right before it in
+   * the transparent queue with the same vertex graph, keeps only the nearest surface; the colour pass then blends that
+   * single layer (in display space, see translucentMaterial).
    */
   private syncDepthPrepasses(): void {
-    const on = this.bodyOpacity < 1 && (globalThis as { __hdDepthPrepass?: boolean }).__hdDepthPrepass === true;  // opt-in: see REPORT (AO speckles)
+    // Review switch: globalThis.__hdDepthPrepass = false draws the old stacked layers.
+    const on = this.bodyOpacity < 1 && (globalThis as { __hdDepthPrepass?: boolean }).__hdDepthPrepass !== false;
     for (const mesh of this.partMeshes) {
       let twin = this.depthPrepasses.get(mesh);
       if (!on) {
@@ -825,6 +843,7 @@ export class VoxelUnit extends Group {
       if (!twin) {
         twin = new Mesh(mesh.geometry, this.depthOnlyMaterial(source));
         twin.name = 'voxel-depth-prepass';
+        depthPrepassTwins.add(twin);
         // The shared graph reads per-object data (UserDataNode: ground anchor, tint, silhouette) from the drawn mesh.
         twin.userData = mesh.userData;
         twin.castShadow = twin.receiveShadow = false;
@@ -837,9 +856,18 @@ export class VoxelUnit extends Group {
         // Exactly the part's world matrix (not identity x parent, which rounds differently): the colour pass then meets
         // the same depth to the last bit (LessEqual) instead of failing in speckles.
         twin.matrixAutoUpdate = false;
+        // The twin shares the part's userData (the graph reads per-object data from it), so host repaints that pick
+        // meshes by userData (voxelUnits.ts, a projected page arriving late) also hand it the part's colour material:
+        // it then drew the whole body opaque under the translucent one (pale hull, dark speckles where the two met,
+        // live L19-L29). Before every frame the twin takes the depth-only variant of what the part draws now, and sorts
+        // right before it (the part's order changes with its native pass).
         twin.updateMatrixWorld = () => {
           twin!.matrixWorld.copy(part.matrixWorld);
           twin!.matrixWorldNeedsUpdate = false;
+          const drawn = part.material as MeshStandardNodeMaterial;
+          const wanted = this.depthOnlyMaterial(physicalMaterials.get(drawn) ?? drawn);
+          if (twin!.material !== wanted) twin!.material = wanted;
+          twin!.renderOrder = part.renderOrder - 0.001;
         };
         mesh.add(twin);
         this.depthPrepasses.set(mesh, twin);
@@ -859,11 +887,13 @@ export class VoxelUnit extends Group {
       material.name = `${source.name}:depth-prepass`;
       material.colorWrite = false;
       material.depthWrite = true;
-      material.transparent = false;
+      // In the transparent queue, right before its own colour pass (renderOrder - 0.001): drawn with the opaque
+      // objects, its depth also hid everything drawn between the two queues behind the hull (the water surface).
+      material.transparent = (globalThis as { __hdPrepassOpaque?: boolean }).__hdPrepassOpaque !== true;
       // The colour pass computes the same (native-card) depth in another pipeline, which can round a hair nearer or
       // farther: speckled holes. The twin's depth sits a hair behind, so the colour pass always meets it (LessEqual).
       const sourceDepth = source.depthNode as ShaderNode | null;
-      if (sourceDepth && (globalThis as { __hdPrepassBias?: boolean }).__hdPrepassBias !== false) material.depthNode = sourceDepth.add(DEPTH_PREPASS_BIAS);
+      if (sourceDepth && (globalThis as { __hdPrepassBias?: boolean }).__hdPrepassBias !== false) material.depthNode = sourceDepth.add((globalThis as { __hdPrepassBiasValue?: number }).__hdPrepassBiasValue ?? DEPTH_PREPASS_BIAS);
       this.depthOnlyMaterials.set(source, material);
     }
     return material;
@@ -904,9 +934,26 @@ export class VoxelUnit extends Group {
       // white before tone mapping, so at 50 % they stayed bright (Boomer submerged: max 219 vs the original's 159,
       // p95 +32 %, live L17). The variant keeps its colour inside display white (hue kept) before it is blended.
       const sourceOutput = source.outputNode as ShaderNode | null;
-      if (sourceOutput && (globalThis as { __hdTranslucentCap?: boolean }).__hdTranslucentCap !== false) {
+      if (sourceOutput) {
+        const review = globalThis as { __hdTranslucentCap?: boolean; __hdTranslucentDisplayMix?: boolean };
         const exposure = voxelLightingFor(this.voxelNodes).sceneExposure;
-        material.outputNode = vec4(withinDisplay(sourceOutput.rgb, exposure, float(1)), sourceOutput.a);
+        const lit: ShaderNode =
+          review.__hdTranslucentCap !== false ? withinDisplay(sourceOutput.rgb, exposure, float(1)) : sourceOutput.rgb;
+        const a: ShaderNode = sourceOutput.a;
+        let colour: ShaderNode = lit;
+        // The engine mixes the translucent body with what is below in 16-bit DISPLAY colours (50 % of each). A linear
+        // mix of a light hull over dark water is brighter: about +14 % on a submerged Boomer (live L30-L31). As the
+        // effect cards do (live/effectSprites.ts), mix in display space against the frame drawn so far and pick the
+        // colour C so that normal blending (a * C + (1 - a) * below) lands exactly on that mix. The exposure is a
+        // per-channel scale, which the power-law transfer carries through the mix, so unexposed values mix directly.
+        if (!hashed && review.__hdTranslucentDisplayMix !== false) {
+          const below: ShaderNode = translucentBackdrop().rgb.max(0);
+          const belowDisplay: ShaderNode = sRGBTransferOETF(below);
+          const bodyDisplay: ShaderNode = sRGBTransferOETF(lit.max(0));
+          const mixed: ShaderNode = sRGBTransferEOTF(mix(belowDisplay, bodyDisplay, a));
+          colour = mixed.sub(below.mul(float(1).sub(a))).div(max(a, 1e-4));
+        }
+        material.outputNode = vec4(colour, a);
       }
       this.translucentMaterials.set(source, material);
       physicalMaterials.set(material, source);
