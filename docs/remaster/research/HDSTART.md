@@ -78,3 +78,9 @@ error is logged. The complete a1 run FAILS its later lifecycle check: the rig in
 setup-screen dimensions for an in-battle Abort button. The rig mapping is corrected, but second
 match/restart are not accepted yet. Three time-after-reveal owned-Chrome footprints grow from
 16.70 to 19.53 GiB during seven-AI construction; they are not a comparable memory delta.
+
+Fresh plain controls use runtime source identical to dfce2c8b in the same worktree, temporarily
+detached with no active task, then restore pilot/hdstart. XMP27T8 control c1: 10.250 s; XMP32S8
+snow control: 4.200 s. Both runs complete with no page errors. The XMP27T8 control owned-Chrome
+footprints at actual frames 1232/1839/2434 are 17.104/17.739/20.313 GiB. These are browser +
+renderer + GPU footprints, not Wine/system totals, and still grow as seven brutal AIs construct.
