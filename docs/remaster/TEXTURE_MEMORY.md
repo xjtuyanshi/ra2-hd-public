@@ -217,3 +217,19 @@ of a library page that has not been drawn for the idle time once the library's H
 preset: 120 s, 2048 MiB). Overlay, smudge and preloaded pages stay. The view evicts before laying out a frame's
 objects and advances the library revision, so the page's sprites are drawn from its indexed page in that same frame
 and its HD pair loads again like a first use; an evicted and reloaded page draws the same pixels.
+
+## Round 3: writes in bands, shared interface bitmaps, the opt-in 16 GB look tier
+
+- `writeTextureBands.ts`: `queue.writeTexture` calls above 8 MiB are split into bands of whole block rows (same bytes,
+  same texels; verified pixel-identical on 13 scenes). It lowers the WebGPU transfer memory shared by the page and the
+  GPU process by about 125 MiB in the sandbox measurement; `globalThis.__hdWholeTextureWrites = true` before the view
+  starts keeps whole-level writes for A/B checks.
+- `ui/sharedBitmap.ts`: one decode per interface image URL for the native page cursor and both HD interface asset sets
+  (reference-counted; the last owner closes the bitmap). The cursor sheet was decoded twice (80 MiB each).
+- `live/lookTier.ts`, `hd-tier=` (sandbox `&tier=`): an opt-in 16 GB look tier, **off by default and not set by any
+  launcher**. `nomat` draws library sprites without their material pages, `mip1` loads library pages of scale 4 and
+  above without level 0 (PNG pages decoded at half size, block pages drop their first level when the next one is still
+  a whole number of blocks), `halfcap` runs the object-depth capture for fire fragments at half resolution; `16gb`
+  sets all three. Each is a look change; the owner decides from side-by-side boards.
+- Effect pages stay PNG: a coverage-safe ASTC bake still moves the effect shader's self-lit term (fire, glow,
+  white-hot) on 1–4 % of non-empty texels and lights 0.1–0.4 M empty texels per page.
