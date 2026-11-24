@@ -1,3 +1,4 @@
+import { parseLookTier } from '../src/live/lookTier';
 import { mountLush2Tuning } from '../src/ra2/lush2Tuning';
 import { parseAliveParams } from '../src/livingWorld';
 /**
@@ -132,6 +133,8 @@ const fps = Number(params.get('fps') ?? 15);
 const time = Number(params.get('time') ?? 0);
 const house = Number(params.get('house') ?? (params.get('fx')?.split(',').includes('shpunits') ? 11 : 15));
 const live = await LiveView.create(canvas, {
+  // &tier=16gb|nomat,mip1,halfcap: the opt-in 16 GB look tier (src/live/lookTier.ts).
+  lookTier: parseLookTier(params.get('tier')),
   ...voxelLookParams(params),
   ...parseWeatherParams(params),
   mapBase: `/${encodeURIComponent(mapName)}`,

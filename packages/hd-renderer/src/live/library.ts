@@ -70,6 +70,8 @@ export class LiveLibrary {
   private readonly typePageLists = new WeakMap<LibraryType, readonly number[]>();
   private materialsDisposed = false;
   private depthTemplateDisposed = false;
+  /** The 16 GB look tier's "no mip 0" for 4x/5x pages (live/lookTier.ts); off by default. */
+  skipLevel0 = false;
   /** Uploads a freshly decoded page straight to the GPU (the view's PageUploader); see loadIndexedPage. */
   uploadPage: PageUpload | null = null;
 
@@ -384,7 +386,7 @@ export class LiveLibrary {
     const refs = (this.library as TypeLibrary & { spriteAtlasesHd?: (HdAtlasRef | null)[] }).spriteAtlasesHd;
     const ref = refs?.[index];
     if (!ref) return null;
-    return this.entry(this.hdPages, index, ahead, (upload) => loadHdAtlas(this.base, ref, upload));
+    return this.entry(this.hdPages, index, ahead, (upload) => loadHdAtlas(this.base, ref, upload, this.skipLevel0));
   }
 
   /**

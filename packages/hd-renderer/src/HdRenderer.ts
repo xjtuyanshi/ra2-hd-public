@@ -2587,7 +2587,11 @@ export class HdRenderer {
   }
 
   /** Whether per-pixel sprite materials can contribute, known before frame() updates the look uniforms. */
+  /** The 16 GB look tier's "no building material lighting" (live/lookTier.ts): material pages are never asked for. */
+  materialsOff = false;
+
   materialsWanted(): boolean {
+    if (this.materialsOff) return false;
     const s = this.settings;
     return s.relight > 0 || s.occlusion > 0 || s.specular > 0 || s.glass > 0;
   }

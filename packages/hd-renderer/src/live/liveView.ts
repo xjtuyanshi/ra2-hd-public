@@ -1,3 +1,4 @@
+import type { LookTier } from './lookTier';
 import { pagesToEvict, type PageEvictionSettings } from './pageEviction';
 import { supportedBlockFormats } from '../compressedTexture';
 import type { AliveChange, AliveOptions } from '../livingWorld';
@@ -328,6 +329,8 @@ export interface LiveViewOptions extends VoxelUnitsOptions {
    * 16 GB preset is PAGE_EVICTION_16GB). Absent: pages stay loaded for the whole match, as before.
    */
   pageEviction?: PageEvictionSettings | null;
+  /** The opt-in 16 GB look tier (live/lookTier.ts); absent = the full look. */
+  lookTier?: LookTier | null;
   /** URL of the type library root (holding <theater>/library.json and common/effects/), for players' art. */
   libraryBase?: string;
   forceWebGL?: boolean;
@@ -1223,6 +1226,11 @@ export class LiveView {
       library.uploadPage = upload;
       this.fetchAhead = () => library.preloadVoxels();
     }
+    // The opt-in 16 GB look tier (live/lookTier.ts): each switch on its own.
+    const tier = options.lookTier;
+    if (tier?.skipLevel0 && library) library.skipLevel0 = true;
+    if (tier?.noMaterials) hd.materialsOff = true;
+    if (tier?.halfCapture) hd.terrainDepth.setCaptureScale(0.5);
     this.shroud = new ShroudLayer(world.width, world.height);
     // The shroud darkens in the renderer's post pass, after the mist and before bloom (see ShroudLayer).
     hd.setVisibility(this.shroud.mask);

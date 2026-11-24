@@ -313,60 +313,93 @@ export async function loadHdTexture(
   upload?: PageUpload,
   /** 'red': the page is a grey mask read through its red channel only (the house-paint mask). */
   channels: 'rgba' | 'red' = 'rgba',
+  /** Decode at half size (the 16 GB look tier's "no mip 0" for 4x/5x pages; sprite UVs are normalised). */
+  half = false,
 ): Promise<Texture> {
   const response = await fetch(url);
   if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
+  const blob = await response.blob();
+  let resize: { width: number; height: number } | undefined;
+  if (half) {
+    const head = new DataView(await blob.slice(16, 24).arrayBuffer());
+    resize = { width: Math.max(1, head.getUint32(0) >> 1), height: Math.max(1, head.getUint32(4) >> 1) };
+  }
   // Decoded inside the upload's gate: the page exists decoded only from here until its upload is through.
-  return withDecodedPage(await response.blob(), upload, async (bitmap) => {
-    const { width, height } = bitmap;
-    const texture = new Texture(bitmap as unknown as HTMLImageElement);
-    texture.colorSpace = colorSpace;
-    texture.flipY = false;
-    texture.premultiplyAlpha = false;
-    texture.magFilter = LinearFilter;
-    texture.minFilter = LinearMipmapLinearFilter;
-    texture.generateMipmaps = true;
-    if (channels === 'red') {
-      // One channel of a grey page: a quarter of the GPU memory (the upload writes the red channel, as for indexed
-      // pages; see loadIndexedPage).
-      texture.format = RedFormat;
-      texture.type = UnsignedByteType;
-    }
-    const release = () => {
-      bitmap.close();
-      texture.image = { width, height } as unknown as HTMLImageElement;
-      texture.onUpdate = null;
-      texture.removeEventListener('dispose', release);
-    };
-    texture.addEventListener('dispose', release);
-    // The renderer calls onUpdate after the upload and mipmap generation of a texture it draws or initialises.
-    texture.onUpdate = release;
-    texture.needsUpdate = true;
-    if (upload) {
-      try {
-        await upload(texture);
-      } catch (error) {
-        texture.dispose();
-        throw error;
+  return withDecodedPage(
+    blob,
+    upload,
+    async (bitmap) => {
+      const { width, height } = bitmap;
+      const texture = new Texture(bitmap as unknown as HTMLImageElement);
+      texture.colorSpace = colorSpace;
+      texture.flipY = false;
+      texture.premultiplyAlpha = false;
+      texture.magFilter = LinearFilter;
+      texture.minFilter = LinearMipmapLinearFilter;
+      texture.generateMipmaps = true;
+      if (channels === 'red') {
+        // One channel of a grey page: a quarter of the GPU memory (the upload writes the red channel, as for indexed
+        // pages; see loadIndexedPage).
+        texture.format = RedFormat;
+        texture.type = UnsignedByteType;
       }
-      // A host whose upload does not report back (onUpdate) still must not keep the decoded page.
-      texture.onUpdate?.(texture);
-    }
-    return texture;
-  });
+      const release = () => {
+        bitmap.close();
+        texture.image = { width, height } as unknown as HTMLImageElement;
+        texture.onUpdate = null;
+        texture.removeEventListener('dispose', release);
+      };
+      texture.addEventListener('dispose', release);
+      // The renderer calls onUpdate after the upload and mipmap generation of a texture it draws or initialises.
+      texture.onUpdate = release;
+      texture.needsUpdate = true;
+      if (upload) {
+        try {
+          await upload(texture);
+        } catch (error) {
+          texture.dispose();
+          throw error;
+        }
+        // A host whose upload does not report back (onUpdate) still must not keep the decoded page.
+        texture.onUpdate?.(texture);
+      }
+      return texture;
+    },
+    resize,
+  );
 }
 
 /**
  * Load an HD sprite atlas pair: colour art (sRGB, filtered) and the house-paint mask (linear data). See loadHdTexture
  * for decoding and `upload`.
  */
-export async function loadHdAtlas(base: string, ref: HdAtlasRef, upload?: PageUpload): Promise<HdAtlas> {
+/**
+ * Drop level 0 of a block texture (the 16 GB look tier's "no mip 0" for 4x/5x pages) when level 1 is still a whole
+ * number of blocks, as WebGPU requires of a block texture's base level; otherwise the texture stays as it is.
+ */
+function dropBaseLevel(texture: Texture): void {
+  const t = texture as Texture & { mipmaps?: { width: number; height: number }[] };
+  const next = t.mipmaps?.[1];
+  if (!next || next.width % 4 || next.height % 4) return;
+  t.mipmaps = t.mipmaps!.slice(1) as typeof t.mipmaps;
+  (t.image as { width: number; height: number }) = { width: next.width, height: next.height };
+}
+
+export async function loadHdAtlas(
+  base: string,
+  ref: HdAtlasRef,
+  upload?: PageUpload,
+  /** The 16 GB look tier (live/lookTier.ts): pages of scale 4 and above load without their level 0. */
+  skipLevel0 = false,
+): Promise<HdAtlas> {
+  const half = skipLevel0 && (ref.scale ?? 2) >= 4;
   const variant = async (variants: CompressedSource[] | undefined, space: Texture['colorSpace']) => {
     const compressed =
       variants?.length && upload?.formats?.length
         ? await loadBlockVariant(base, variants, upload.formats, space, [ref.width, ref.height])
         : null;
     if (!compressed) return null;
+    if (half) dropBaseLevel(compressed);
     try {
       await upload?.(compressed);
       return compressed;
@@ -384,7 +417,8 @@ export async function loadHdAtlas(base: string, ref: HdAtlasRef, upload?: PageUp
     maskVariants?: CompressedSource[],
   ) => {
     // Without a usable variant the PNG request starts at once, as it always did (no await before it).
-    if (!variants?.length || !upload?.formats?.length) return loadHdTexture(`${base}/${file}`, space, upload, channels);
+    if (!variants?.length || !upload?.formats?.length)
+      return loadHdTexture(`${base}/${file}`, space, upload, channels, half);
     // The grey mask is fetched beside the colour, not after it (mem5 round 2: one round trip less per painted page).
     const maskLoad = maskVariants?.length ? variant(maskVariants, NoColorSpace).catch(() => null) : null;
     let compressed = await variant(variants, space).catch((error) => {
@@ -401,7 +435,7 @@ export async function loadHdAtlas(base: string, ref: HdAtlasRef, upload?: PageUp
         compressed = null;
       }
     }
-    return compressed ?? loadHdTexture(`${base}/${file}`, space, upload, channels);
+    return compressed ?? loadHdTexture(`${base}/${file}`, space, upload, channels, half);
   };
   const pages = await Promise.allSettled([
     loadAtlasPage(ref.file, ref.compressed?.color, SRGBColorSpace, 'rgba', ref.compressed?.greyMask),
