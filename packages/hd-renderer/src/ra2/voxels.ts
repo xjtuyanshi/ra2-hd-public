@@ -690,6 +690,28 @@ export function isDepthPrepassTwin(object: Object3D): boolean {
 /** Normalised depth a translucent body's depth-only twin sits behind its colour pass (orthographic: about a cm). */
 const DEPTH_PREPASS_BIAS = 2e-6;
 
+/**
+ * Per-unit opacity variants (translucent body, depth-only twin) are per-unit materials (the opacity is the material's),
+ * but their derived output and depth graphs depend only on the source graph. Built anew per unit, every node of such
+ * a graph had a new id, so three's shader cache key differed and each unit's first translucent frame built its shaders
+ * again on the page's thread: about 10 ms per part and pass, 4 to 6 builds per unit (perfopt2 staged 600-unit battle,
+ * 2026-11-24). Shared per source graph, all units of a type share one build, as their opaque bodies already do.
+ * `setVoxelVariantGraphSharing(false)` restores one graph per unit (review switch; equal pictures either way).
+ */
+let shareVariantGraphs = true;
+const sharedVariantGraphs = new WeakMap<object, Map<string, ShaderNode>>();
+export function setVoxelVariantGraphSharing(enabled: boolean): void {
+  shareVariantGraphs = enabled;
+}
+function variantGraph(source: object, key: string, build: () => ShaderNode): ShaderNode {
+  if (!shareVariantGraphs) return build();
+  let graphs = sharedVariantGraphs.get(source);
+  if (!graphs) sharedVariantGraphs.set(source, (graphs = new Map()));
+  let graph = graphs.get(key);
+  if (!graph) graphs.set(key, (graph = build()));
+  return graph;
+}
+
 export class VoxelUnit extends Group {
   /** Only body/turret/barrel originals; never infer membership by traversing shadow/reflection/foam children. */
   readonly partMeshes: Mesh[] = [];
@@ -721,8 +743,25 @@ export class VoxelUnit extends Group {
   constructor() {
     super();
     this.painterDepth.bias = VOXEL_CLEARANCE;
-    // Left out of water mirror renders whose water its reflection cannot reach (mirrorCull.ts).
-    trackMirrorCullable(this);
+    // Left out of water mirror renders whose water its reflection cannot reach (mirrorCull.ts), by its own bounds.
+    trackMirrorCullable(this, () => this.mirrorRadius());
+  }
+
+  /**
+   * World radius about the root holding every part at any facing and articulation: the capture radius (part bounds plus
+   * turret offset, root units) at the root's largest world scale, with a quarter cell and a quarter of the radius to
+   * spare for a barrel's recoil or pitch about a joint off its own centre.
+   */
+  private mirrorRadius(): number {
+    const e = this.matrixWorld.elements;
+    const scale = Math.sqrt(
+      Math.max(
+        e[0]! ** 2 + e[1]! ** 2 + e[2]! ** 2,
+        e[4]! ** 2 + e[5]! ** 2 + e[6]! ** 2,
+        e[8]! ** 2 + e[9]! ** 2 + e[10]! ** 2,
+      ),
+    );
+    return this.partMeshes.length ? this.captureRadius * scale * 1.25 + 0.25 : Infinity;
   }
 
   /** Real meshes share card state and painter bias; shadow twins retain ordinary ground depth. */
@@ -893,7 +932,10 @@ export class VoxelUnit extends Group {
       // The colour pass computes the same (native-card) depth in another pipeline, which can round a hair nearer or
       // farther: speckled holes. The twin's depth sits a hair behind, so the colour pass always meets it (LessEqual).
       const sourceDepth = source.depthNode as ShaderNode | null;
-      if (sourceDepth && (globalThis as { __hdPrepassBias?: boolean }).__hdPrepassBias !== false) material.depthNode = sourceDepth.add((globalThis as { __hdPrepassBiasValue?: number }).__hdPrepassBiasValue ?? DEPTH_PREPASS_BIAS);
+      if (sourceDepth && (globalThis as { __hdPrepassBias?: boolean }).__hdPrepassBias !== false) {
+        const bias = (globalThis as { __hdPrepassBiasValue?: number }).__hdPrepassBiasValue ?? DEPTH_PREPASS_BIAS;
+        material.depthNode = variantGraph(sourceDepth, `depth:${bias}`, () => sourceDepth.add(bias));
+      }
       this.depthOnlyMaterials.set(source, material);
     }
     return material;
@@ -934,27 +976,31 @@ export class VoxelUnit extends Group {
       // white before tone mapping, so at 50 % they stayed bright (Boomer submerged: max 219 vs the original's 159,
       // p95 +32 %, live L17). The variant keeps its colour inside display white (hue kept) before it is blended.
       const sourceOutput = source.outputNode as ShaderNode | null;
-      if (sourceOutput) {
-        const review = globalThis as { __hdTranslucentCap?: boolean; __hdTranslucentDisplayMix?: boolean };
-        const exposure = voxelLightingFor(this.voxelNodes).sceneExposure;
-        const lit: ShaderNode =
-          review.__hdTranslucentCap !== false ? withinDisplay(sourceOutput.rgb, exposure, float(1)) : sourceOutput.rgb;
-        const a: ShaderNode = sourceOutput.a;
-        let colour: ShaderNode = lit;
-        // The engine mixes the translucent body with what is below in 16-bit DISPLAY colours (50 % of each). A linear
-        // mix of a light hull over dark water is brighter: about +14 % on a submerged Boomer (live L30-L31). As the
-        // effect cards do (live/effectSprites.ts), mix in display space against the frame drawn so far and pick the
-        // colour C so that normal blending (a * C + (1 - a) * below) lands exactly on that mix. The exposure is a
-        // per-channel scale, which the power-law transfer carries through the mix, so unexposed values mix directly.
-        if (review.__hdTranslucentDisplayMix !== false) {
-          const below: ShaderNode = translucentBackdrop().rgb.max(0);
-          const belowDisplay: ShaderNode = sRGBTransferOETF(below);
-          const bodyDisplay: ShaderNode = sRGBTransferOETF(lit.max(0));
-          const mixed: ShaderNode = sRGBTransferEOTF(mix(belowDisplay, bodyDisplay, a));
-          colour = mixed.sub(below.mul(float(1).sub(a))).div(max(a, 1e-4));
-        }
-        material.outputNode = vec4(colour, a);
-      }
+      const review = globalThis as { __hdTranslucentCap?: boolean; __hdTranslucentDisplayMix?: boolean };
+      const exposure = voxelLightingFor(this.voxelNodes).sceneExposure;
+      const graphKey = `translucent:${(exposure as { id?: number }).id}:${review.__hdTranslucentCap !== false}:${review.__hdTranslucentDisplayMix !== false}`;
+      if (sourceOutput)
+        material.outputNode = variantGraph(sourceOutput, graphKey, () => {
+          const lit: ShaderNode =
+            review.__hdTranslucentCap !== false
+              ? withinDisplay(sourceOutput.rgb, exposure, float(1))
+              : sourceOutput.rgb;
+          const a: ShaderNode = sourceOutput.a;
+          let colour: ShaderNode = lit;
+          // The engine mixes the translucent body with what is below in 16-bit DISPLAY colours (50 % of each). A linear
+          // mix of a light hull over dark water is brighter: about +14 % on a submerged Boomer (live L30-L31). As the
+          // effect cards do (live/effectSprites.ts), mix in display space against the frame drawn so far and pick the
+          // colour C so that normal blending (a * C + (1 - a) * below) lands exactly on that mix. The exposure is a
+          // per-channel scale, which the power-law transfer carries through the mix, so unexposed values mix directly.
+          if (review.__hdTranslucentDisplayMix !== false) {
+            const below: ShaderNode = translucentBackdrop().rgb.max(0);
+            const belowDisplay: ShaderNode = sRGBTransferOETF(below);
+            const bodyDisplay: ShaderNode = sRGBTransferOETF(lit.max(0));
+            const mixed: ShaderNode = sRGBTransferEOTF(mix(belowDisplay, bodyDisplay, a));
+            colour = mixed.sub(below.mul(float(1).sub(a))).div(max(a, 1e-4));
+          }
+          return vec4(colour, a);
+        });
       this.translucentMaterials.set(source, material);
       physicalMaterials.set(material, source);
       registerVoxelReflectionVariant(material, source);

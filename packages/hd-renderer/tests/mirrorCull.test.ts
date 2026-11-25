@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { Box3, Group, OrthographicCamera, Scene, Vector3 } from 'three/webgpu';
-import { MIRROR_CULL_MARGIN, MirrorWaterCells, mirrorInView, trackMirrorCullable, withMirrorCull } from '../src/mirrorCull';
+import { Box3, BoxGeometry, Group, MeshStandardNodeMaterial, OrthographicCamera, Scene, Vector3 } from 'three/webgpu';
+import { instantiateVoxel } from '../src/ra2/voxels';
+import {
+  MIRROR_CULL_MARGIN,
+  MirrorWaterCells,
+  mirrorInView,
+  setMirrorCullBounds,
+  trackMirrorCullable,
+  withMirrorCull,
+} from '../src/mirrorCull';
 
 /** A top-down camera over a 40 x 40 cell field: NDC x = (x - 20) / 20, NDC y = (20 - z) / 20. */
 function camera(): OrthographicCamera {
@@ -62,5 +70,62 @@ describe('mirror culling', () => {
     expect(seen).toEqual([true, true, false]);
     expect(middle.visible).toBe(true);
     scene.clear();
+  });
+});
+
+describe('mirror culling by object bounds', () => {
+  const water = new Box3(new Vector3(2, 0, 2), new Vector3(8, 0, 8));
+  const placed = (x: number, radius?: () => number) => {
+    const scene = new Scene();
+    const g = new Group();
+    trackMirrorCullable(g, radius);
+    g.position.set(x, 1, 5);
+    scene.add(g);
+    scene.updateMatrixWorld();
+    return g;
+  };
+
+  it('uses an object’s own radius, keeping every object whose bounds still reach the water', () => {
+    setMirrorCullBounds(true);
+    // 4 cells beyond the water's margin: inside the fixed 6-cell box, outside a 1-cell bound.
+    const x = 8 + MIRROR_CULL_MARGIN * 20 + 4;
+    const small = placed(x, () => 1);
+    expect(withMirrorCull(camera(), 0, water, () => small.visible)).toBe(false);
+    const reaching = placed(8 + MIRROR_CULL_MARGIN * 20 + 0.5, () => 1);
+    expect(withMirrorCull(camera(), 0, water, () => reaching.visible)).toBe(true);
+    const unknown = placed(x);
+    expect(withMirrorCull(camera(), 0, water, () => unknown.visible)).toBe(true);
+    const broken = placed(x, () => NaN);
+    expect(withMirrorCull(camera(), 0, water, () => broken.visible)).toBe(true);
+  });
+
+  it('bounds a voxel unit by its parts at its world scale', () => {
+    setMirrorCullBounds(true);
+    const scene = new Scene();
+    const at = (x: number, scale: number) => {
+      const { root } = instantiateVoxel(
+        [{ role: 'body', geometry: new BoxGeometry(), turretOffset: 0 }],
+        new MeshStandardNodeMaterial(),
+      );
+      root.position.set(x, 1, 5);
+      root.scale.setScalar(scale);
+      scene.add(root);
+      return root;
+    };
+    // A unit cube: capture radius sqrt(3)/2; 3 cells beyond the margin is out of a 1x bound, inside a 4x one.
+    const far = at(8 + MIRROR_CULL_MARGIN * 20 + 3, 1);
+    const big = at(8 + MIRROR_CULL_MARGIN * 20 + 3, 4);
+    scene.updateMatrixWorld();
+    expect(withMirrorCull(camera(), 0, water, () => [far.visible, big.visible])).toEqual([false, true]);
+  });
+
+  it('falls back to the fixed box with the kill switch', () => {
+    setMirrorCullBounds(false);
+    try {
+      const small = placed(8 + MIRROR_CULL_MARGIN * 20 + 4, () => 1);
+      expect(withMirrorCull(camera(), 0, water, () => small.visible)).toBe(true);
+    } finally {
+      setMirrorCullBounds(true);
+    }
   });
 });

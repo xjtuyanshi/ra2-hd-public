@@ -141,6 +141,23 @@ or reflection policy. Initial drag feedback still waits for native confirmation;
 pnpm exec vitest run packages/hd-renderer/tests/incrementalOrder.test.ts packages/hd-renderer/tests/liveBuffers.test.ts packages/hd-renderer/tests/liveOcclusion.test.ts packages/hd-renderer/tests/painterOrder.test.ts tests/basic/freshDragBand.test.ts tests/basic/hdFreshDragLifecycle.test.ts tests/basic/hdCommandOverlayView.test.ts
 ```
 
+Two further switches default on: `hd-opt-builds=0` frees every TSL shader build and render pipeline with its last
+render object and builds one opacity-variant graph per voxel unit again (`HdRenderer.setBuildReuse`,
+`packages/hd-renderer/src/buildRetention.ts`, `ra2/voxels.ts` shared variant graphs); `hd-opt-mirror=0` gives every
+mirror-culled object the fixed `MIRROR_CULL_RADIUS` box again instead of its own bound (`mirrorCull.ts`
+`setMirrorCullBounds`). Both are runtime-reversible from the DEV bridge (`live.hd.setBuildReuse`,
+`live.hd.setMirrorCullBounds`) and neither changes shaders, passes, effects, reflections or quality tiers.
+
+```sh
+pnpm exec vitest run packages/hd-renderer/tests/buildRetention.test.ts packages/hd-renderer/tests/voxelTranslucentVariant.test.ts packages/hd-renderer/tests/mirrorCull.test.ts packages/hd-renderer/tests/asyncPipelines.test.ts packages/hd-renderer/tests/unitOpacity.test.ts
+```
+
+Retention tests run three r186's own `NodeManager` and `Pipelines` reference counting: a released build stays cached
+for the next object with its key, the oldest beyond capacity and everything at the kill switch are released exactly
+as three releases them, and nothing still drawn is freed. Variant tests require units of one source to share derived
+output/depth graphs and program cache keys while keeping their own opacity. Mirror tests require an object's bound to
+keep every object whose reflection can still reach the water and fall back to the fixed box for unknown bounds.
+
 Ordering tests compare against a fresh stable reference through pooled record replacement, equal-key ties, rank and
 occupancy changes, mutable painter fields, and runtime rollback. Input tests require native confirmation, preserve
 inclusive pixel geometry and native colour/clipping, cover release/blur and stale journals, and verify listener

@@ -21,11 +21,35 @@ export const MIRROR_CULL_MARGIN = 0.3;
 export const MIRROR_CULL_RADIUS = 6;
 
 const tracked = new Set<Object3D>();
+/** World radius about the origin that holds everything `object` draws, for objects that know theirs. */
+const radii = new WeakMap<Object3D, () => number>();
 
-/** Registers `object` as long as it is in a scene graph (three's 'added' / 'removed' events). */
-export function trackMirrorCullable(object: Object3D): void {
+/**
+ * Per-object bounds (`trackMirrorCullable`'s `radius`) instead of MIRROR_CULL_RADIUS. In the staged 600-unit battle
+ * the fixed 6-cell box (a 12-cell square around a unit about one cell wide) kept 421 of 713 vehicle part draws in the
+ * mirror render beside a lake (perfopt2, 2026-11-24): every unit within six cells of the water's screen box, plus the
+ * margin. A bound that holds the object at any facing drops only texels no water fragment reads, as the box did.
+ * `setMirrorCullBounds(false)` is the kill switch (every object gets the fixed box again).
+ */
+let objectBounds = true;
+export function setMirrorCullBounds(enabled: boolean): void {
+  objectBounds = enabled;
+}
+
+/**
+ * Registers `object` as long as it is in a scene graph (three's 'added' / 'removed' events). `radius`, when given,
+ * returns a world radius about the object's origin that contains all it draws (a non-finite or larger value than
+ * MIRROR_CULL_RADIUS falls back to that).
+ */
+export function trackMirrorCullable(object: Object3D, radius?: () => number): void {
   object.addEventListener('added', () => tracked.add(object));
   object.addEventListener('removed', () => tracked.delete(object));
+  if (radius) radii.set(object, radius);
+}
+
+function cullRadius(object: Object3D): number {
+  const radius = objectBounds ? radii.get(object)?.() : undefined;
+  return radius !== undefined && radius >= 0 && radius < MIRROR_CULL_RADIUS ? radius : MIRROR_CULL_RADIUS;
 }
 
 const frustum = new Frustum();
@@ -162,8 +186,9 @@ export function withMirrorCull<T>(
     if (!object.visible) continue;
     origin.setFromMatrixPosition(object.matrixWorld);
     origin.y = 2 * planeY - origin.y;
-    objectBox.min.set(origin.x - MIRROR_CULL_RADIUS, origin.y - MIRROR_CULL_RADIUS, origin.z - MIRROR_CULL_RADIUS);
-    objectBox.max.set(origin.x + MIRROR_CULL_RADIUS, origin.y + MIRROR_CULL_RADIUS, origin.z + MIRROR_CULL_RADIUS);
+    const r = cullRadius(object);
+    objectBox.min.set(origin.x - r, origin.y - r, origin.z - r);
+    objectBox.max.set(origin.x + r, origin.y + r, origin.z + r);
     screenBox(objectBox, mirrored);
     if (
       mirrored[2]! < x0 ||

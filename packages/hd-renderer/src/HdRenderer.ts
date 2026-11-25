@@ -72,6 +72,8 @@ import { LightField, type DynamicLight } from './lightField';
 import { Lighting, clearLightAt, noonFlatLuminance } from './lighting';
 import { applyMaterialFallbacks, failedPipelineMaterials, type PipelineHost } from './materialFallback';
 import { installAsyncPipelines, type AsyncPipelines } from './asyncPipelines';
+import { installBuildRetention, type BuildRetention } from './buildRetention';
+import { setMirrorCullBounds } from './mirrorCull';
 import { showOnly, warmGroups, WarmSlicer, type WarmSliceLimits } from './warmSlices';
 import { resolveSceneLighting, type SceneLighting } from './sceneLighting';
 import type { AliveChange, AliveOptions } from './livingWorld';
@@ -95,7 +97,7 @@ import { updateUnlitDisplay } from './unlit';
 import { buildWater, type WaterUniforms } from './water';
 import { buildRain, buildSnow, type RainSystem } from './weather';
 import { steepWeatherCells, WeatherGroundMask } from './weatherGroundMask';
-import { VOXEL_FILL } from './ra2/voxels';
+import { setVoxelVariantGraphSharing, VOXEL_FILL } from './ra2/voxels';
 import { plainGradeAt, terrainGradeAt } from './ra2/mapLighting';
 import { INFANTRY_SHADOW_SOFT_OPACITY } from './ra2/sprites';
 import { groundFromHeights, setShadowGround, shadowShear, voxelShadowFor } from './ra2/voxelShadow';
@@ -812,6 +814,8 @@ export class HdRenderer {
   private mainPasses: { renderTarget: RenderTarget }[] = [];
   /** Set while pipelines are compiled off the frame (see enableAsyncPipelines). */
   private asyncPipelines: AsyncPipelines | null = null;
+  /** Set while shader builds are kept for reuse (see setBuildReuse). */
+  private buildRetention: BuildRetention | null = null;
   /**
    * Pixels the outline pass ('edges', see Antialias) searches along an outline in each direction. Change it before
    * applySettings(); the post graph is rebuilt.
@@ -2080,6 +2084,35 @@ export class HdRenderer {
     return this.asyncPipelines !== null;
   }
 
+  /**
+   * Reuse shader builds across a match (buildRetention.ts, ra2/voxels.ts variant graphs): a material graph drawn again
+   * after its last object went away, or by another unit's opacity variant, finds its build instead of building it on
+   * the frame's thread. Off is the kill switch: every build is freed with its last object, one graph per unit.
+   * Returns whether retention is installed (false: the renderer lacks the internals; variant sharing still applies).
+   */
+  setBuildReuse(enabled: boolean): boolean {
+    setVoxelVariantGraphSharing(enabled);
+    if (enabled) this.buildRetention ??= installBuildRetention(this.renderer);
+    if (this.buildRetention) this.buildRetention.enabled = enabled;
+    return this.buildRetention !== null;
+  }
+
+  /**
+   * Leave out of water mirror renders the objects whose own bounds' reflection misses the water (mirrorCull.ts
+   * setMirrorCullBounds); off is the kill switch, every object then gets the fixed box. Equal pictures either way.
+   */
+  setMirrorCullBounds(enabled: boolean): void {
+    setMirrorCullBounds(enabled);
+  }
+
+  /** Shader builds and pipelines held for reuse (setBuildReuse), for diagnostics. */
+  get retainedBuilds(): { states: number; pipelines: number } {
+    return {
+      states: this.buildRetention?.retainedStates ?? 0,
+      pipelines: this.buildRetention?.retainedPipelines ?? 0,
+    };
+  }
+
   /** Pipelines being compiled off the frame: what they draw is not on screen yet. Always 0 without async pipelines. */
   get pendingPipelines(): number {
     return this.asyncPipelines?.pending ?? 0;
@@ -2594,6 +2627,8 @@ export class HdRenderer {
     this.cloudCoverageMap?.dispose();
     if (this.nodes !== DEFAULT_ATMOSPHERE_NODES) this.nodes.dispose();
     if (this.layerNodes !== this.nodes && this.layerNodes !== DEFAULT_ATMOSPHERE_NODES) this.layerNodes.dispose();
+    this.buildRetention?.restore();
+    this.buildRetention = null;
     this.renderer.dispose();
   }
 

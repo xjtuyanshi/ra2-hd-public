@@ -1860,6 +1860,11 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
         // A watched view never waits for a pipeline compiler: what is new appears a few frames later instead of the
         // whole picture standing still (?hd-pipelines=sync keeps three's own behaviour).
         if (params.get('hd-pipelines') !== 'sync') view.hd.enableAsyncPipelines();
+        // ?hd-opt-builds=0 is the kill switch: every shader build is freed with its last object, one opacity-variant
+        // graph per unit (HdRenderer.setBuildReuse). Runtime: window.__hdBridge.live.hd.setBuildReuse(on) in DEV.
+        view.hd.setBuildReuse(params.get('hd-opt-builds') !== '0');
+        // ?hd-opt-mirror=0: every object keeps the fixed mirror-cull box (HdRenderer.setMirrorCullBounds).
+        view.hd.setMirrorCullBounds(params.get('hd-opt-mirror') !== '0');
         return view;
       })
       .then((view) => {
