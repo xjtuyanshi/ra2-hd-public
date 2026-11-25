@@ -17,6 +17,8 @@ import { frameGroup, lights, objectGroup, renderGroup } from 'three/tsl';
 import { AtmosphereNodes } from '../src/atmosphere';
 import { TerrainDepth } from '../src/terrainDepth';
 import {
+  bindingLayoutEpoch,
+  installBindingLayoutCacheKey,
   invalidateMaterialCache,
   markFrameUniformsDirty,
   setUniformGroupsEnabled,
@@ -183,6 +185,26 @@ describe('shared frame and render uniform groups', () => {
       expect(depth.captureEnabled.updateType).toBe(NodeUpdateType.OBJECT);
       expect((depth.enabled as { groupNode?: unknown }).groupNode).toBe(objectGroup);
       expect(depth.enabled.updateType).toBe(NodeUpdateType.OBJECT);
+
+      const uninitRenderer = new WebGPURenderer({ canvas: { width: 1, height: 1 } as HTMLCanvasElement });
+      expect(installBindingLayoutCacheKey(uninitRenderer)).toBeNull();
+
+      const mockHost = {
+        _nodes: {
+          getForRenderCacheKey(ro: { initialCacheKey: number }) {
+            return ro.initialCacheKey;
+          },
+        },
+      };
+      const restore = installBindingLayoutCacheKey(mockHost);
+      expect(restore).toBeTypeOf('function');
+      const k0 = mockHost._nodes.getForRenderCacheKey({ initialCacheKey: 123456 });
+      const e0 = bindingLayoutEpoch();
+      setUniformGroupsEnabled(true);
+      expect(bindingLayoutEpoch()).toBeGreaterThan(e0);
+      const k1 = mockHost._nodes.getForRenderCacheKey({ initialCacheKey: 123456 });
+      expect(k1).not.toBe(k0);
+      restore?.();
     } finally {
       dummy.geometry.dispose();
       depth.dispose();

@@ -11,6 +11,7 @@ interface TrackedUniform {
 }
 
 let enabled = true;
+let layoutEpoch = 0;
 const tracked: TrackedUniform[] = [];
 
 /**
@@ -75,6 +76,7 @@ export function setUniformGroupsEnabled(next: boolean): boolean {
   const normalized = next !== false;
   if (normalized === enabled) return false;
   enabled = normalized;
+  layoutEpoch++;
   let write = 0;
   for (let i = 0; i < tracked.length; i++) {
     const entry = tracked[i]!;
@@ -167,6 +169,7 @@ export function setVoxelSlotCachingEnabled(next: boolean): boolean {
   const normalized = next !== false;
   if (normalized === voxelSlotsEnabled) return false;
   voxelSlotsEnabled = normalized;
+  layoutEpoch++;
   const target = voxelSlotsEnabled ? voxelPartGroup : objectGroup;
   let write = 0;
   for (let i = 0; i < trackedPartSlots.length; i++) {
@@ -203,4 +206,27 @@ export function groupVoxelPartInputs<T extends object>(record: T): T {
     if (isGroupableSlotNode(value)) inVoxelPartGroup(value);
   }
   return record;
+}
+
+/** Monotonic counter incremented whenever `uniformGroups` or `voxelSlotCaching` is toggled. */
+export function bindingLayoutEpoch(): number {
+  return layoutEpoch;
+}
+
+/**
+ * Salt Three's `Nodes.getForRenderCacheKey` with `layoutEpoch` once runtime A/B switches (`setUniformGroups`,
+ * `setVoxelSlotCaching`) change, so live multi-mesh scenes rebuild `NodeBuilderState` under the new `@group` layout
+ * instead of hitting `nodeBuilderCache` entries still referenced by sibling meshes.
+ */
+export function installBindingLayoutCacheKey(renderer: unknown): (() => void) | null {
+  const nodes = (renderer as { _nodes?: { getForRenderCacheKey?: (ro: unknown) => unknown } | null } | null)?._nodes;
+  if (!nodes || typeof nodes.getForRenderCacheKey !== 'function') return null;
+  const original = nodes.getForRenderCacheKey;
+  nodes.getForRenderCacheKey = function (this: unknown, renderObject: unknown): unknown {
+    const key = original.call(this, renderObject);
+    return layoutEpoch === 0 || typeof key !== 'number' ? key : (key ^ Math.imul(layoutEpoch, 0x9e3779b1)) | 0;
+  };
+  return () => {
+    nodes.getForRenderCacheKey = original;
+  };
 }

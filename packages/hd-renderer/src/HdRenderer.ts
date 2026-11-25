@@ -75,6 +75,7 @@ import { installAsyncPipelines, type AsyncPipelines } from './asyncPipelines';
 import { installBuildRetention, type BuildRetention } from './buildRetention';
 import { setMirrorCullBounds } from './mirrorCull';
 import {
+  installBindingLayoutCacheKey,
   invalidateMaterialCache,
   markFrameUniformsDirty,
   setUniformGroupsEnabled,
@@ -824,6 +825,8 @@ export class HdRenderer {
   private asyncPipelines: AsyncPipelines | null = null;
   /** Set while shader builds are kept for reuse (see setBuildReuse). */
   private buildRetention: BuildRetention | null = null;
+  /** Installed lazily when uniform/slot group switches are toggled at runtime. */
+  private restoreLayoutKey: (() => void) | null = null;
   /**
    * Pixels the outline pass ('edges', see Antialias) searches along an outline in each direction. Change it before
    * applySettings(); the post graph is rebuilt.
@@ -2114,15 +2117,25 @@ export class HdRenderer {
     setMirrorCullBounds(enabled);
   }
 
+  private refreshBindingLayout(applyToggle: () => boolean): void {
+    this.restoreLayoutKey ??= installBindingLayoutCacheKey(this.renderer);
+    const retaining = this.buildRetention?.enabled ?? false;
+    if (retaining && this.buildRetention) this.buildRetention.enabled = false;
+    const changed = applyToggle();
+    if (retaining && this.buildRetention) this.buildRetention.enabled = true;
+    if (changed) {
+      invalidateMaterialCache([this.scene, this.topScene, this.displayAddScene]);
+    }
+  }
+
   /**
    * Place scene/frame-constant uniforms in Three's shared `frameGroup` UBO and pass-scoped uniforms in `renderGroup`
    * (uniformGroups.ts), so 1,000+ mesh draws share one UBO update per frame/pass instead of checking ~96 scene uniforms
    * on every drawn object. Off (`?hd-opt-uniformgroups=0`) restores per-object `objectGroup` bindings.
    */
   setUniformGroups(enabled: boolean): void {
-    if (setUniformGroupsEnabled(enabled)) {
-      invalidateMaterialCache([this.scene, this.topScene, this.displayAddScene]);
-    }
+    if ((enabled !== false) === uniformGroupsEnabled()) return;
+    this.refreshBindingLayout(() => setUniformGroupsEnabled(enabled));
   }
 
   get uniformGroups(): boolean {
@@ -2135,9 +2148,8 @@ export class HdRenderer {
    * draws. Off (`?hd-opt-voxslots=0`) restores per-draw `objectGroup` slot bindings.
    */
   setVoxelSlotCaching(enabled: boolean): void {
-    if (setVoxelSlotCachingEnabled(enabled)) {
-      invalidateMaterialCache([this.scene, this.topScene, this.displayAddScene]);
-    }
+    if ((enabled !== false) === voxelSlotCachingEnabled()) return;
+    this.refreshBindingLayout(() => setVoxelSlotCachingEnabled(enabled));
   }
 
   get voxelSlotCaching(): boolean {
@@ -2670,6 +2682,8 @@ export class HdRenderer {
     if (this.layerNodes !== this.nodes && this.layerNodes !== DEFAULT_ATMOSPHERE_NODES) this.layerNodes.dispose();
     this.buildRetention?.restore();
     this.buildRetention = null;
+    this.restoreLayoutKey?.();
+    this.restoreLayoutKey = null;
     this.renderer.dispose();
   }
 
