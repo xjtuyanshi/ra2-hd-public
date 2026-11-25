@@ -8,7 +8,7 @@ for c in "$HOME/Documents/$NAME" "$HOME/文稿/$NAME" "$HOME/RA2HD/$NAME" "$HOME
   [ -d "$c/hd/_library" ] && { PKG="$c"; break; }
 done
 if [ -z "$PKG" ]; then
-  echo "没有在常见位置找到游戏包「$NAME」。"
+  echo "没有在常见位置找到游戏包「${NAME}」。"
   echo '请把游戏包文件夹拖进这个窗口，然后按回车：'
   IFS= read -r PKG
   PKG="${PKG%/}"; PKG="${PKG//\\ / }"; PKG="${PKG#\'}"; PKG="${PKG%\'}"
