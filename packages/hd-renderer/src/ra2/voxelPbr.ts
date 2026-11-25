@@ -61,6 +61,7 @@ import {
 import { inheritSlotBinder, slotMaterial, textureSlot } from '../materialSlots';
 import { setSilhouette } from '../silhouette';
 import { applyObjectTint, meshObjectTint } from '../objectTint';
+import { groupFrameUniforms } from '../uniformGroups';
 import {
   VOXEL_REFLECTION_AMBIENT,
   registerVoxelReflectionColour,
@@ -130,6 +131,10 @@ export class VoxelPbrState {
   readonly byPalette = new WeakMap<Uint8Array, MeshStandardNodeMaterial>();
   /** Shader graphs by map grade: every palette's material is a clone of one prototype (see materialSlots.ts). */
   readonly graphs = new Map<MapLightGrade | null, { prototype: MeshStandardNodeMaterial; lookup: ShaderNode }>();
+
+  constructor() {
+    groupFrameUniforms(this);
+  }
 }
 const states = new WeakMap<AtmosphereNodes, VoxelPbrState>();
 export function voxelPbrFor(nodes: AtmosphereNodes = DEFAULT_ATMOSPHERE_NODES): VoxelPbrState {

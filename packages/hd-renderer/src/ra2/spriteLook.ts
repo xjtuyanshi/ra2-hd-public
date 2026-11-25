@@ -30,6 +30,7 @@ import {
 import { DEFAULT_ATMOSPHERE_NODES, type AtmosphereNodes } from '../atmosphere';
 import type { ShaderNode } from '../tsl';
 import { clearLightAt, Lighting } from '../lighting';
+import { groupFrameUniforms, markFrameUniformsDirty } from '../uniformGroups';
 
 /**
  * Modern light on original building and tree art (opt-in; every strength 0 by default, which leaves the sprites exactly
@@ -181,6 +182,10 @@ export class SpriteLookState {
    * first gives it a decal, shadow or reflection; and warm-ups put back the `visible` they read.
    */
   drawEmptyPasses = false;
+
+  constructor() {
+    groupFrameUniforms(this);
+  }
 }
 
 interface UnlitSpriteSettings {
@@ -236,6 +241,7 @@ export function updateUnlitSpriteLook(state: SpriteLookState, settings: UnlitSpr
     );
   state.unlitSunLight.value.copy(noon.sunLight);
   state.unlitSkyLight.value.copy(noon.skyLight);
+  markFrameUniformsDirty();
 }
 
 const states = new WeakMap<AtmosphereNodes, SpriteLookState>();

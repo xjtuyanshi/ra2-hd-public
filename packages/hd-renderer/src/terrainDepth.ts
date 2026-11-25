@@ -37,6 +37,7 @@ import {
   vec4,
 } from 'three/tsl';
 import type { ShaderNode } from './tsl';
+import { inFrameGroup, inRenderPassUniform, markFrameUniformsDirty } from './uniformGroups';
 import {
   ALWAYS_COVER_CODE,
   EMPTY_DEPTH,
@@ -87,20 +88,21 @@ export class TerrainDepth {
     type: HalfFloatType,
   });
   readonly camera = new OrthographicCamera();
-  readonly reference = uniform(new Vector3());
-  readonly horizontal = uniform(new Vector2());
-  readonly depthReference = uniform(150);
-  private readonly extent = uniform(new Vector2(1, 1));
+  readonly reference = inFrameGroup(uniform(new Vector3()));
+  readonly horizontal = inFrameGroup(uniform(new Vector2()));
+  readonly depthReference = inFrameGroup(uniform(150));
+  private readonly extent = inFrameGroup(uniform(new Vector2(1, 1)));
   /** Recomputed after nested reflector renders, for the actual object/target/camera. */
-  readonly captureEnabled = uniform(0)
-    .setName('objectDepthCaptureEnabled')
-    .onObjectUpdate(({ renderer, camera }) => (renderer && this.isCapturePass(renderer, camera) ? 1 : 0));
+  readonly captureEnabled = inRenderPassUniform(
+    uniform(0).setName('objectDepthCaptureEnabled'),
+    ({ renderer, camera }) => (renderer && this.isCapturePass(renderer, camera) ? 1 : 0),
+  );
   readonly objectCode = uniform(ALWAYS_COVER_CODE)
     .setName('objectDepthAnchorCode')
     .onObjectUpdate(({ object }) => object?.userData.objectDepthAnchorCode ?? ALWAYS_COVER_CODE);
-  readonly enabled = uniform(0)
-    .setName('terrainDepthPullEnabled')
-    .onObjectUpdate(({ renderer, camera }) => (renderer && this.isMainPass(renderer, camera) ? 1 : 0));
+  readonly enabled = inRenderPassUniform(uniform(0).setName('terrainDepthPullEnabled'), ({ renderer, camera }) =>
+    renderer && this.isMainPass(renderer, camera) ? 1 : 0,
+  );
   readonly captureMRT = new CaptureMRT({
     output: Fn(([], builder: NodeBuilder) => {
       const code: ShaderNode = builder.material.userData.objectDepthCodeNode ?? this.objectCode;
@@ -199,9 +201,10 @@ export class TerrainDepth {
     this.depthReference.value = -this.cameraPoint.copy(centre).applyMatrix4(camera.matrixWorldInverse).z;
     this.captureNear.value = camera.near;
     this.captureRange.value = camera.far - camera.near;
+    markFrameUniformsDirty();
   }
-  private readonly captureNear = uniform(0.1);
-  private readonly captureRange = uniform(399.9);
+  private readonly captureNear = inFrameGroup(uniform(0.1));
+  private readonly captureRange = inFrameGroup(uniform(399.9));
   anchorCode(point: { x: number; z: number }): number {
     return (
       (point.x - this.reference.value.x) * this.horizontal.value.x +
@@ -326,6 +329,7 @@ export class TerrainDepth {
     this.extent.value.copy(this.size);
     this.target.setSize(this.size.x, this.size.y);
     this.reductionTarget.setSize(this.size.x, this.size.y);
+    markFrameUniformsDirty();
   }
   render(renderer: WebGPURenderer, scene: Scene, view: OrthographicCamera): void {
     this.ready = false;
@@ -335,6 +339,7 @@ export class TerrainDepth {
     this.resize(renderer);
     this.captureNear.value = view.near;
     this.captureRange.value = view.far - view.near;
+    markFrameUniformsDirty();
     this.camera.copy(view, false);
     this.camera.layers.set(TERRAIN_DEPTH_LAYER);
     const previousTarget = renderer.getRenderTarget();

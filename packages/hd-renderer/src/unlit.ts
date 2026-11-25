@@ -3,6 +3,7 @@ import { float, length, mix, screenUV, smoothstep, toneMapping, uniform, vec4 } 
 import type { AtmosphereNodes } from './atmosphere';
 import { cinematicGrade, faithfulToneMap, hasCinematicGrade, type CinematicGradeParams } from './post';
 import type { ShaderNode } from './tsl';
+import { groupFrameUniforms, markFrameUniformsDirty } from './uniformGroups';
 
 /** Authored self-lit art follows the selected clear-day display, independently of scene/map illumination. */
 export interface UnlitDisplaySettings extends CinematicGradeParams {
@@ -22,6 +23,10 @@ export class UnlitDisplayUniforms {
   readonly gradeSaturation = uniform(1);
   readonly gradeShadowTint = uniform(new Vector3(1, 1, 1));
   readonly gradeHighlightTint = uniform(new Vector3(1, 1, 1));
+
+  constructor() {
+    groupFrameUniforms(this);
+  }
 }
 
 const contexts = new WeakMap<AtmosphereNodes, UnlitDisplayUniforms>();
@@ -45,6 +50,7 @@ export function updateUnlitDisplay(nodes: AtmosphereNodes, settings: UnlitDispla
   display.gradeSaturation.value = settings.gradeSaturation;
   display.gradeShadowTint.value.fromArray(settings.gradeShadowTint);
   display.gradeHighlightTint.value.fromArray(settings.gradeHighlightTint);
+  markFrameUniformsDirty();
 }
 
 /**

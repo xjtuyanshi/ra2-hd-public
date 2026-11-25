@@ -16,6 +16,7 @@ import {
   clamp,
 } from 'three/tsl';
 import type { ShaderNode } from './tsl';
+import { groupFrameUniforms, markFrameUniformsDirty } from './uniformGroups';
 
 /** Mean-only surface grading, with multiplicative source detail. Artistic values belong to the caller. */
 export interface CloudToneParams {
@@ -154,9 +155,13 @@ export class CloudToneUniforms {
   readonly treeContact = uniform(0);
   readonly treeContactHeight = uniform(1);
   readonly highlightGate = uniform(new Vector4());
+  constructor() {
+    groupFrameUniforms(this);
+  }
   set(p: CloudToneParams | null): void {
     if (!p) {
       this.strength.value = 0;
+      markFrameUniformsDirty();
       return;
     }
     for (const key of Object.keys(this) as (keyof CloudToneParams)[]) {
@@ -164,6 +169,7 @@ export class CloudToneUniforms {
       if (typeof u.value === 'number') u.value = p[key] as number;
       else u.value.fromArray(p[key] as number[]);
     }
+    markFrameUniformsDirty();
   }
   copyValuesFrom(p: CloudToneUniforms): void {
     for (const key of Object.keys(this) as (keyof CloudToneParams)[]) {
@@ -172,6 +178,7 @@ export class CloudToneUniforms {
       if (typeof u.value === 'number') u.value = v as number;
       else u.value.fromArray((v as Vector2 | Vector3 | Vector4).toArray());
     }
+    markFrameUniformsDirty();
   }
 }
 const W = [0.2126, 0.7152, 0.0722] as const;

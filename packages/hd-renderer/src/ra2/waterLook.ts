@@ -36,6 +36,7 @@ import { RIPPLE_SLOPE_RANGE, WATER_TEXTURE_SIZE, waterTextureNode } from '../pro
 import { CLIFF_FIELD_MAX } from './shoreField';
 import { clearNormal, clearSlope, clearReflectionOffset, clearWaterLook } from './clearWater';
 import { LEVEL_HEIGHT } from '../world';
+import { groupFrameUniforms, markFrameUniformsDirty } from '../uniformGroups';
 
 /**
  * Open water for original maps, built to read as real water rather than a glossy sheet. Three shader families share
@@ -141,15 +142,16 @@ export type WaterTuning = { [K in keyof typeof LEGACY_TUNING]: ShaderNode } & {
   midOverride: ShaderNode;
 };
 export function createWaterTuning(style: WaterStyle = 'classic'): WaterTuning {
-  return {
+  return groupFrameUniforms({
     ...Object.fromEntries(Object.entries(WATER_TUNING[style]).map(([k, v]) => [k, uniform(v)])),
     deepOverride: uniform(new Color(0x282c3e)),
     midOverride: uniform(new Color(0x282c3e)),
-  } as WaterTuning;
+  } as WaterTuning);
 }
 export function writeWaterTuning(tuning: WaterTuning, style: WaterStyle): void {
   for (const key of Object.keys(WATER_TUNING[style]) as (keyof typeof LEGACY_TUNING)[])
     tuning[key].value = WATER_TUNING[style][key];
+  markFrameUniformsDirty();
 }
 // Synchronous construction scope only: every graph captures its terrain's own uniform nodes.
 // Restored even on failure; no global mutable uniforms are read during rendering.

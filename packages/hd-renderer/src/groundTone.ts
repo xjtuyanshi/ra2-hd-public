@@ -1,6 +1,7 @@
 import { Vector3 } from 'three/webgpu';
 import { cos, dot, float, floor, Fn, fract, If, int, mix, sin, smoothstep, uint, uniform, vec2, vec3 } from 'three/tsl';
 import type { ShaderNode } from './tsl';
+import { groupFrameUniforms, markFrameUniformsDirty } from './uniformGroups';
 
 /** Linear-light, world-anchored ground dressing. Distances are in world xz units; angles are degrees. */
 export interface GroundToneParams {
@@ -147,9 +148,14 @@ export class GroundToneUniforms {
   readonly nightKeep = uniform(0);
   readonly moonTint = uniform(new Vector3(1, 1, 1));
 
+  constructor() {
+    groupFrameUniforms(this);
+  }
+
   set(p: GroundToneParams | null): void {
     if (!p) {
       this.strength.value = 0;
+      markFrameUniformsDirty();
       return;
     }
     for (const key of Object.keys(p) as (keyof GroundToneParams)[]) {
@@ -159,6 +165,7 @@ export class GroundToneUniforms {
       if (typeof u.value === 'number') u.value = p[key] as number;
       else u.value.fromArray(p[key] as [number, number, number]);
     }
+    markFrameUniformsDirty();
   }
   copyValuesFrom(other: GroundToneUniforms): void {
     for (const key of Object.keys(this) as (keyof GroundToneParams)[]) {
@@ -167,6 +174,7 @@ export class GroundToneUniforms {
       if (typeof u.value === 'number') u.value = v as number;
       else u.value.copy(v as Vector3);
     }
+    markFrameUniformsDirty();
   }
 }
 

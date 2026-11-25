@@ -116,6 +116,7 @@ function layout(mesh: Mesh, uniformLimit = MAX_UNIFORM_BYTES, capture?: TerrainD
   const attributes = builder.getAttributesArray().map((a) => a.node?.attribute ?? mesh.geometry.getAttribute(a.name));
   expect(attributes.every(Boolean)).toBe(true);
   const buffers = backend.attributeUtils.createShaderVertexBuffers({ getAttributes: () => attributes });
+  const bindGroups = builder.getBindings().length;
   const uniformBytes = builder
     .getBindings()
     .flatMap((group) =>
@@ -132,6 +133,7 @@ function layout(mesh: Mesh, uniformLimit = MAX_UNIFORM_BYTES, capture?: TerrainD
         .map((binding) => binding.texture),
     );
   return {
+    bindGroups,
     buffers,
     attributes,
     uniformBytes,
@@ -145,6 +147,7 @@ function layout(mesh: Mesh, uniformLimit = MAX_UNIFORM_BYTES, capture?: TerrainD
 function assertLimits(mesh: Mesh, uniformLimit = MAX_UNIFORM_BYTES, capture?: TerrainDepth) {
   const result = layout(mesh, uniformLimit, capture);
   assertNeutralCloudFunction(result.fragmentShader, mesh.name || 'material');
+  expect(result.bindGroups, mesh.name).toBeLessThanOrEqual(4);
   expect(result.buffers.length, mesh.name).toBeGreaterThan(0);
   expect(result.buffers.length, mesh.name).toBeLessThanOrEqual(MAX_VERTEX_BUFFERS);
   expect(result.attributes.length, mesh.name).toBeLessThanOrEqual(16);
@@ -308,7 +311,7 @@ describe('r186 vertex and uniform binding budget', () => {
     try {
       const off = assertLimits(layer.mesh);
       const vertexMain = off.vertexShader.slice(off.vertexShader.indexOf('fn main('));
-      const windBranch = vertexMain.indexOf('if ( ( object.aliveWindAmplitude > 0.0 ) )');
+      const windBranch = vertexMain.search(/if \( \( (?:object|frame)\.aliveWindAmplitude > 0\.0 \) \)/);
       expect(windBranch).toBeGreaterThan(-1);
       // Eligibility/hash/phase/gust stay behind the uniform gate, so clouds-only skips all sway work.
       expect(vertexMain.indexOf('sin(')).toBeGreaterThan(windBranch);
@@ -364,7 +367,7 @@ describe('r186 vertex and uniform binding budget', () => {
     try {
       const shader = assertLimits(mesh).fragmentShader;
       const main = shader.slice(shader.indexOf('fn main('));
-      const gate = main.indexOf('if ( ( object.aliveWindAmplitude > 0.0 ) )');
+      const gate = main.search(/if \( \( (?:object|frame)\.aliveWindAmplitude > 0\.0 \) \)/);
       expect(gate).toBeGreaterThan(-1);
       expect(main.indexOf('object.aliveTestGrassMask')).toBeGreaterThan(gate);
       expect(main.indexOf('sin(')).toBeGreaterThan(gate);
@@ -555,7 +558,7 @@ describe('r186 vertex and uniform binding budget', () => {
         for (const mesh of [layer.mesh, ...layer.groundPasses]) {
           const { fragmentShader } = assertLimits(mesh);
           const alpha = fragmentShader.indexOf('spriteInfantryShadowAlpha =');
-          const enhanced = fragmentShader.indexOf('if ( ( object.testEnhancedLook > 0.5 ) )');
+          const enhanced = fragmentShader.search(/if \( \( (?:object|frame)\.testEnhancedLook > 0\.5 \) \)/);
           expect(alpha, mesh.name).toBeGreaterThan(-1);
           expect(fragmentShader).toMatch(
             /spriteInfantryShadowAlpha = \( smoothstep\( 0\.02, 0\.22, [^\n]+\) \* 1\.0 \)/,
@@ -588,7 +591,11 @@ describe('r186 vertex and uniform binding budget', () => {
         const { fragmentShader } = assertLimits(layer.groundPasses[1]!);
         // The depth rank must consume the blended penumbra, with its taps inside the softness/water branch.
         const blend = fragmentShader.indexOf('spriteShadowRankCoverage = mix(');
-        const guard = fragmentShader.lastIndexOf('object.testShadowSoftness > 0.0001', blend);
+        const prefix = fragmentShader.slice(0, blend);
+        const guard = Math.max(
+          prefix.lastIndexOf('frame.testShadowSoftness > 0.0001'),
+          prefix.lastIndexOf('object.testShadowSoftness > 0.0001'),
+        );
         const rank = fragmentShader.indexOf('clamp( spriteShadowRankCoverage, 0.0, 1.0 ) * 32.0');
         expect(guard).toBeGreaterThan(-1);
         expect(blend).toBeGreaterThan(guard);

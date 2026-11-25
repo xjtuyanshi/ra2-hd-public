@@ -30,6 +30,7 @@ import {
   type CloudShape,
 } from './livingWorld';
 import type { ShaderNode } from './tsl';
+import { groupFrameUniforms, markFrameUniformsDirty } from './uniformGroups';
 
 const hash = Fn(([p]: ShaderNode[]) => {
   const q = fract(vec3(p.x, p.y, p.x).mul(0.1031)).toVar();
@@ -191,6 +192,10 @@ export class LivingWorldNodes {
   readonly linearShadow = linearCloudFactor(this.shadow).toVar('aliveLinearShadow');
   private readonly weightedLinearShadows = new Map<ShaderNode | number, ShaderNode>();
 
+  constructor() {
+    groupFrameUniforms(this);
+  }
+
   colourFromCoverage(coverage: ShaderNode): ShaderNode {
     return cloudColour(float(1).sub(coverage.mul(this.cloudStrength)), this.cloudDarkening.max(1e-6));
   }
@@ -226,6 +231,7 @@ export class LivingWorldNodes {
       : 0;
     this.debugCloud.value = this.options.debugCloud && this.options.clouds ? 1 : 0;
     this.windAmplitude.value = this.options.wind && !airless ? this.options.sway : 0;
+    markFrameUniformsDirty();
   }
 
   copyValuesFrom(source: LivingWorldNodes): void {
@@ -241,6 +247,7 @@ export class LivingWorldNodes {
     this.waterSky.value = source.waterSky.value;
     this.windAmplitude.value = source.windAmplitude.value;
     this.debugCloud.value = source.debugCloud.value;
+    markFrameUniformsDirty();
   }
 
   /** The same field and palette attenuation for direct light, painted fill and reflected scene light. */

@@ -74,6 +74,12 @@ import { applyMaterialFallbacks, failedPipelineMaterials, type PipelineHost } fr
 import { installAsyncPipelines, type AsyncPipelines } from './asyncPipelines';
 import { installBuildRetention, type BuildRetention } from './buildRetention';
 import { setMirrorCullBounds } from './mirrorCull';
+import {
+  invalidateMaterialCache,
+  markFrameUniformsDirty,
+  setUniformGroupsEnabled,
+  uniformGroupsEnabled,
+} from './uniformGroups';
 import { showOnly, warmGroups, WarmSlicer, type WarmSliceLimits } from './warmSlices';
 import { resolveSceneLighting, type SceneLighting } from './sceneLighting';
 import type { AliveChange, AliveOptions } from './livingWorld';
@@ -1668,6 +1674,7 @@ export class HdRenderer {
     if (this.settings.voxelSheen !== null) voxels.voxelSheen.value = this.settings.voxelSheen;
     if (this.settings.voxelSheenCap !== null) voxels.voxelSheenCap.value = this.settings.voxelSheenCap;
     if (this.settings.voxelOcclusion !== null) voxels.voxelOcclusion.value = this.settings.voxelOcclusion;
+    markFrameUniformsDirty();
     if (!this.pipeline || this.pipelineKey !== this.settingsPipelineKey()) this.buildPipeline();
   }
 
@@ -2105,6 +2112,21 @@ export class HdRenderer {
     setMirrorCullBounds(enabled);
   }
 
+  /**
+   * Place scene/frame-constant uniforms in Three's shared `frameGroup` UBO and pass-scoped uniforms in `renderGroup`
+   * (uniformGroups.ts), so 1,000+ mesh draws share one UBO update per frame/pass instead of checking ~96 scene uniforms
+   * on every drawn object. Off (`?hd-opt-uniformgroups=0`) restores per-object `objectGroup` bindings.
+   */
+  setUniformGroups(enabled: boolean): void {
+    if (setUniformGroupsEnabled(enabled)) {
+      invalidateMaterialCache([this.scene, this.topScene, this.displayAddScene]);
+    }
+  }
+
+  get uniformGroups(): boolean {
+    return uniformGroupsEnabled();
+  }
+
   /** Shader builds and pipelines held for reuse (setBuildReuse), for diagnostics. */
   get retainedBuilds(): { states: number; pipelines: number } {
     return {
@@ -2316,10 +2338,12 @@ export class HdRenderer {
   }
 
   private renderPipeline(): void {
+    markFrameUniformsDirty();
     this.cloudCoverageMap?.update(this.renderer);
     this.terrain.updateGradeMap?.(this.renderer);
     this.terrainDepth.setReference(this.view.camera, this.view.target);
     this.beforeDepthCapture?.();
+    markFrameUniformsDirty();
     // One frame draws the scene three times or more (depth capture, the main pass, a mirror per water plane in view),
     // and three updates every world matrix at the start of each of those renders. Nothing moves between them, and
     // the voxel shadow twins place themselves inside that update (ground lookups and building-shadow probes per

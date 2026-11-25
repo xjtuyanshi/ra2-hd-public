@@ -29,6 +29,7 @@ import {
   type Weather,
 } from '../contract';
 import { HdRenderer } from '../HdRenderer';
+import { setUniformGroupsEnabled } from '../uniformGroups';
 import type { SceneLighting } from '../sceneLighting';
 import {
   interpolateSceneLighting,
@@ -322,6 +323,8 @@ function visibleObjectEffects(snapshot: LiveSnapshot): LiveEffects | null | unde
 export interface LiveViewOptions extends VoxelUnitsOptions {
   /** Opt-in incremental stable sprite order and reusable object-application scratch storage. */
   incrementalSprites?: boolean;
+  /** Shared `frameGroup` / `renderGroup` uniform buffers (default true; false is the `?hd-opt-uniformgroups=0` kill switch). */
+  uniformGroups?: boolean;
   /** URL of the map's HD cache directory (manifest.json inside). */
   mapBase: string;
   /** URL of the type library root (holding <theater>/library.json and common/effects/), for players' art. */
@@ -1521,6 +1524,7 @@ export class LiveView {
   }
 
   static async create(canvas: HTMLCanvasElement, options: LiveViewOptions): Promise<LiveView> {
+    if (options.uniformGroups !== undefined) setUniformGroupsEnabled(options.uniformGroups);
     waterPreset.style = options.water ?? 'classic';
     // Only trees are static: overlays and smudges change during a match and are drawn by the view (cellLayer).
     const [world, requiredLimits] = await Promise.all([

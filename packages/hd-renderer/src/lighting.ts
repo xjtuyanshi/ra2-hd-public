@@ -12,6 +12,7 @@ import { Fn, If, float, sRGBTransferEOTF, sRGBTransferOETF, uniform } from 'thre
 import type { AtmosphereProfile } from './contract';
 import type { ShaderNode } from './tsl';
 import { LivingWorldNodes, shadeCloudColour, linearCloudFactor } from './livingWorldNodes';
+import { groupFrameUniforms } from './uniformGroups';
 
 /** Renderer-local scene multipliers are independent of the authored map-grade weight and all adaptation inputs. */
 export class SceneLightingUniforms {
@@ -20,6 +21,10 @@ export class SceneLightingUniforms {
   readonly sceneObjectMul = uniform(new Color(1, 1, 1)).setName('sceneObjectMul');
   /** Cast shadows disappear under an event's overcast sky; contact occlusion still anchors objects. */
   readonly sceneSunShadow = uniform(1).setName('sceneSunShadow');
+
+  constructor() {
+    groupFrameUniforms(this);
+  }
 }
 
 /** Apply palette-domain light to a lit linear colour, retaining the original expression exactly at identity. */

@@ -66,6 +66,7 @@ import {
   voxelReflectionNormal,
 } from './voxelReflectionColour';
 import { highlightRoughness, poweredOcclusion, spriteLookFor, type SpriteLookState } from './spriteLook';
+import { groupFrameUniforms } from '../uniformGroups';
 
 /**
  * Voxel shading the way the engine does it (YR 1.001). Before drawing a voxel unit, TechnoClass (@0x706F4D) has
@@ -317,6 +318,10 @@ export class VoxelLightingState {
   readonly graphs = new Map<string, Map<MapLightGrade | null, VoxelGraph>>();
   /** Lookup texture of a palette for the table it was made with. */
   readonly lookups = new WeakMap<Uint8Array, { table: LoadedTable | null; texture: DataTexture }>();
+
+  constructor() {
+    groupFrameUniforms(this);
+  }
 }
 
 /**

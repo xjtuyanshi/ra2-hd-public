@@ -21,6 +21,7 @@ import { decodeShadowLayers } from './projectionShadowDecode';
 import type { ShadowDecodeReply, ShadowDecodeRequest } from './projectionShadowWorker';
 import { DEFAULT_ATMOSPHERE_NODES, type AtmosphereNodes } from '../atmosphere';
 import { textureSlot } from '../materialSlots';
+import { groupFrameUniforms } from '../uniformGroups';
 import {
   chargeEmissionLevel,
   houseToneCoefficients,
@@ -238,6 +239,10 @@ export class VoxelProjectionState {
    */
   readonly levelRef = uniform(VOXEL_PROJECTION_LEVEL_REF);
   readonly libraries = new Map<string, VoxelProjectionLibrary>();
+
+  constructor() {
+    groupFrameUniforms(this);
+  }
 }
 
 const states = new WeakMap<AtmosphereNodes, VoxelProjectionState>();

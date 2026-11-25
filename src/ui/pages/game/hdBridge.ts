@@ -1799,6 +1799,7 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
           mapBase: `/hd-cache/${encodeURIComponent(mapName)}`,
           libraryBase: '/hd-cache/_library',
           incrementalSprites: params.get('hd-opt-sprites') === '1',
+          uniformGroups: params.get('hd-opt-uniformgroups') !== '0',
           // Without hd-time, the map's own [Lighting] decides day, dusk or night (a preset's hour applies to day maps).
           ...(timeOfDay !== undefined ? { timeOfDay } : {}),
           ...(dayHour !== undefined ? { dayHour } : {}),
@@ -1865,6 +1866,8 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
         view.hd.setBuildReuse(params.get('hd-opt-builds') !== '0');
         // ?hd-opt-mirror=0: every object keeps the fixed mirror-cull box (HdRenderer.setMirrorCullBounds).
         view.hd.setMirrorCullBounds(params.get('hd-opt-mirror') !== '0');
+        // ?hd-opt-uniformgroups=0: scene/pass uniforms revert to per-object objectGroup bindings (HdRenderer.setUniformGroups).
+        view.hd.setUniformGroups?.(params.get('hd-opt-uniformgroups') !== '0');
         return view;
       })
       .then((view) => {

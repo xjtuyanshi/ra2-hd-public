@@ -30,6 +30,7 @@ import type { LightField } from './lightField';
 import { SceneLightingUniforms } from './lighting';
 import type { ShaderNode } from './tsl';
 import { emptyHeightGrid, frontMaxTexture } from './groundRay';
+import { groupFrameUniforms, markFrameUniformsDirty } from './uniformGroups';
 
 /** Shader inputs owned by one renderer/world. Legacy exports below remain for standalone material callers. */
 export class AtmosphereNodes extends SceneLightingUniforms {
@@ -88,18 +89,21 @@ export class AtmosphereNodes extends SceneLightingUniforms {
       this.groundHeightGrid.value = this.noHeights;
       this.groundFrontMax.value = this.noFront;
       this.groundHeightInfo.value.set(1, 1, 1);
+      markFrameUniformsDirty();
       return;
     }
     const { width, height } = surface.texture.image as { width: number; height: number };
     this.groundHeightGrid.value = surface.texture;
     this.groundFrontMax.value = surface.front;
     this.groundHeightInfo.value.set(width, height, surface.sub);
+    markFrameUniformsDirty();
   }
 
   constructor() {
     super();
     this.black.needsUpdate = true;
     this.noSurface.needsUpdate = true;
+    groupFrameUniforms(this);
   }
 
   /** Mirror a renderer's inputs into layers created before its world was known, without replacing their nodes. */
@@ -134,6 +138,7 @@ export class AtmosphereNodes extends SceneLightingUniforms {
     this.groundHeightGrid.value = source.groundHeightGrid.value;
     this.groundFrontMax.value = source.groundFrontMax.value;
     this.groundHeightInfo.value.copy(source.groundHeightInfo.value);
+    markFrameUniformsDirty();
   }
 
   /** Only the fallback textures belong here; worlds and light fields own the textures they bind. */

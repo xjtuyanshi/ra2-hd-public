@@ -10,6 +10,7 @@ import {
 } from 'three/webgpu';
 import { uv, vec2, vec4 } from 'three/tsl';
 import type { LivingWorldNodes } from './livingWorldNodes';
+import { markFrameUniformsDirty } from './uniformGroups';
 
 /** A world-space coverage cache, independent of camera, surface and number of scene passes. */
 export class CloudCoverageMap {
@@ -44,6 +45,7 @@ export class CloudCoverageMap {
     nodes.coverageTexture.value = this.target.texture;
     nodes.coverageBounds.value.set(0, 0, width, height);
     nodes.coverageCached.value = 1;
+    markFrameUniformsDirty();
   }
 
   /** Called before depth/reflection/main draws. Disabled clouds submit no cache pass. */
@@ -63,6 +65,7 @@ export class CloudCoverageMap {
     try {
       renderer.setMRT(null);
       renderer.setRenderTarget(this.target);
+      markFrameUniformsDirty();
       this.quad.render(renderer);
       this.signature = signature;
     } finally {
@@ -75,7 +78,10 @@ export class CloudCoverageMap {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    if (this.nodes.coverageTexture.value === this.target.texture) this.nodes.coverageCached.value = 0;
+    if (this.nodes.coverageTexture.value === this.target.texture) {
+      this.nodes.coverageCached.value = 0;
+      markFrameUniformsDirty();
+    }
     this.target.dispose();
     this.material.dispose();
   }

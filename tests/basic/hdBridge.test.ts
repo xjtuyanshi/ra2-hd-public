@@ -96,6 +96,7 @@ function fakeView() {
       enableAsyncPipelines: vi.fn(() => true),
       setBuildReuse: vi.fn(() => true),
       setMirrorCullBounds: vi.fn(),
+      setUniformGroups: vi.fn(),
       setQualityTier: vi.fn(function (this: { quality: number }, tier: number) {
         this.quality = tier;
       }),
@@ -1150,17 +1151,19 @@ describe('HD bridge look parameters', () => {
     harness.stop();
   });
 
-  it('reuses shader builds and bounds mirror culling by default, with hd-opt kill switches', async () => {
+  it('reuses shader builds, bounds mirror culling and groups scene uniforms by default, with hd-opt kill switches', async () => {
     for (const [query, on] of [
       ['?hd=1', true],
-      ['?hd=1&hd-opt-builds=0&hd-opt-mirror=0', false],
+      ['?hd=1&hd-opt-builds=0&hd-opt-mirror=0&hd-opt-uniformgroups=0', false],
     ] as const) {
       liveView.create.mockClear();
       const harness = setup(query);
       const view = fakeLookView();
       await goLive(harness, view);
+      expect(liveView.create).toHaveBeenCalledWith(harness.hdCanvas, expect.objectContaining({ uniformGroups: on }));
       expect(view.hd.setBuildReuse).toHaveBeenCalledWith(on);
       expect(view.hd.setMirrorCullBounds).toHaveBeenCalledWith(on);
+      expect(view.hd.setUniformGroups).toHaveBeenCalledWith(on);
       harness.stop();
     }
   });

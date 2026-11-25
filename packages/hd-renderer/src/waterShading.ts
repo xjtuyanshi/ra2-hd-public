@@ -19,6 +19,7 @@ import {
   vec3,
 } from 'three/tsl';
 import type { ShaderNode } from './tsl';
+import { groupFrameUniforms } from './uniformGroups';
 
 /** Scene-driven inputs shared by every water surface (updated each frame from the lighting and weather state). */
 export interface WaterUniforms {
@@ -46,7 +47,7 @@ export interface WaterUniforms {
 }
 
 export function createWaterUniforms(): WaterUniforms {
-  return {
+  return groupFrameUniforms({
     sunDirection: uniform(new Vector3(-0.6, 0.7, -0.2).normalize()),
     sunColor: uniform(new Color(1, 0.95, 0.85)),
     skyZenith: uniform(new Color(0.25, 0.45, 0.75)),
@@ -57,7 +58,7 @@ export function createWaterUniforms(): WaterUniforms {
     wind: uniform(0.3),
     artTone: uniform(0),
     cliffSoft: uniform(1),
-  };
+  });
 }
 
 export interface WaterSurface {

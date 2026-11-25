@@ -58,7 +58,9 @@ export function assertCachedCloudReceiver(
   expect(gates, `${label}: one coverage gate`).toHaveLength(1);
   const gate = gates[0]!;
   const condition = gate[1]!.replace(/[()\s]/g, '');
-  const flags = condition.match(/^(?:object\.)?aliveCoverageEnabled>0\.0&&(?:object\.)?(\w+)>0\.0$/);
+  const flags = condition.match(
+    /^(?:(?:object|frame)\.)?aliveCoverageEnabled>0\.0&&(?:(?:object|frame)\.)?(\w+)>0\.0$/,
+  );
   expect(flags, `${label}: coverage enabled AND cached uniform`).not.toBeNull();
   const cached = flags![1]!;
   expect(cached, `${label}: cached is a separate flag`).not.toBe('aliveCoverageEnabled');
