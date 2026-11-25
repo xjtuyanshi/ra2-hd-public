@@ -9,7 +9,7 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 TARGET="${1:?target folder}"; shift
-NAME='红警2高清-MacMini'; VOLUME='RA2HD-MacMini'
+NAME="${PKG_NAME:-红警2高清-MacMini}"; VOLUME="${PKG_VOLUME:-RA2HD-MacMini}"  # a map add-on: PKG_NAME/PKG_VOLUME
 [ -d "$TARGET" ] && [ -w "$TARGET" ] || { echo "build_dmg: $TARGET is not a writable folder"; exit 2; }
 SPARSE="$TARGET/build.sparseimage"; DMG="$TARGET/$VOLUME.dmg"
 [ -e "$SPARSE" ] || [ -e "$DMG" ] && { echo "build_dmg: $SPARSE or $DMG already exists; remove it first"; exit 2; }

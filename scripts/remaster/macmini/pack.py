@@ -196,9 +196,9 @@ def farm_maps(farm, theatres):
     return found
 
 
-def plan_hd(plan, farm, theatres, maps, mode, map_home=None):
+def plan_hd(plan, farm, theatres, maps, mode, map_home=None, maps_only=False):
     lib = farm / '_library'
-    for name in list(theatres) + ['common']:
+    for name in [] if maps_only else list(theatres) + ['common']:
         if not (lib / name).is_dir():
             plan.missing.append(f'hd: {lib / name} missing')
             continue
@@ -206,7 +206,7 @@ def plan_hd(plan, farm, theatres, maps, mode, map_home=None):
             plan_library_mini(plan, Path('hd/_library') / name, lib / name)
         else:
             plan.tree('hd', Path('hd/_library') / name, lib / name, keep_links=False)
-    for name in ['_ui', 'vehicles-pages']:
+    for name in [] if maps_only else ['_ui', 'vehicles-pages']:
         if (farm / name).is_dir():
             plan.tree('hd', Path('hd') / name, farm / name, keep_links=False)
         else:
@@ -426,8 +426,9 @@ def write(plan, out, workers=3):
             os.link(out / source, out / dest)
         except OSError:
             shutil.copy2(out / source, out / dest)
-    for name in ['启动-红警2高清-MacMini.command', '首次自检.command', 'setup_runtime.sh']:
-        os.chmod(out / name, 0o755)
+    for name in ['启动-红警2高清-MacMini.command', '首次自检.command', 'setup_runtime.sh', '安装地图到游戏包.command']:
+        if (out / name).exists():
+            os.chmod(out / name, 0o755)
 
 
 def main():
@@ -446,6 +447,9 @@ def main():
     parser.add_argument('--list', type=Path, help='dry run: write every file with its size here (TSV)')
     parser.add_argument('--map-farm', type=Path, action='append', default=[],
                         help='further farms searched for --maps after --farm (e.g. one with more compressed maps)')
+    parser.add_argument('--maps-only', action='store_true',
+                        help='a map add-on for an installed package: only the maps (and install script), no code/library')
+    parser.add_argument('--exclude-maps', type=Path, help='map list file whose maps are left out (already installed)')
     parser.add_argument('--hd-mode', choices=['mini', 'copy'], default='mini',
                         help='mini: only what hd-tier=mini loads (default); copy: the farm subset as it is')
     parser.add_argument('--workers', type=int, default=3)
@@ -468,6 +472,9 @@ def main():
         maps = [line.strip() for line in args.map_file.read_text().splitlines() if line.strip() and not line.startswith('#')]
     else:
         maps = available
+    if args.exclude_maps:
+        skip = {line.strip() for line in args.exclude_maps.read_text().splitlines() if line.strip() and not line.startswith('#')}
+        maps = [m for m in maps if m not in skip]
     plain = [m for m in maps if m in map_home and not compressed_terrain(map_home[m] / m)]
     print('maps without compressed terrain (larger GPU texture): ' + (', '.join(plain) or 'none'))
     unknown = [m for m in maps if m not in available]
@@ -475,15 +482,24 @@ def main():
         die(f'maps not in the farm for {theatres}: {", ".join(unknown)}')
 
     plan = Plan()
-    plan_templates(plan)
-    plan_code(plan, args.code.resolve())
-    plan_node(plan, args.node_tarball)
-    plan_app(plan, 'wine', Path('wine') / args.wine_app.name, args.wine_app)
-    if not args.no_game:
+    if args.maps_only:
+        # A map add-on for an installed package: its maps under hd/, a script that copies them in, and its note.
+        for template, name in [('install_maps.command', '安装地图到游戏包.command'), ('地图扩充包说明.txt', '地图扩充包说明.txt')]:
+            plan.file('launcher', Path(name), HERE / template)
+        plan_hd(plan, args.farm, theatres, maps, args.hd_mode, map_home, maps_only=True)
+    else:
+        plan_templates(plan)
+        plan_code(plan, args.code.resolve())
+        plan_node(plan, args.node_tarball)
+        plan_app(plan, 'wine', Path('wine') / args.wine_app.name, args.wine_app)
+    if args.maps_only:
+        pass
+    elif not args.no_game:
         if not args.game or not (args.game / 'gamemd.exe').is_file():
             die('--game must hold gamemd.exe (or pass --no-game)')
         plan.tree('game', Path('game/YURI'), args.game, keep_links=False)
-    plan_hd(plan, args.farm, theatres, maps, args.hd_mode, map_home)
+    if not args.maps_only:
+        plan_hd(plan, args.farm, theatres, maps, args.hd_mode, map_home)
 
     totals = plan.totals()
     grand = sum(total for _, total in totals.values())
