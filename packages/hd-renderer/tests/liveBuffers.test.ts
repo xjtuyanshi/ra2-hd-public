@@ -28,6 +28,46 @@ function sprite(x: number, flat = false, shadow = false): SpriteInstance {
 }
 
 describe('live sprite buffers', () => {
+  it('uploads identical buffers with incremental ordering through pooled mutation, rank changes and rollback', () => {
+    const legacy = new SpriteLayer(cache, [], 64);
+    const incremental = new SpriteLayer(cache, [], 64);
+    incremental.incrementalOrder = true;
+    let seed = 123;
+    const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) % 101;
+    const cards = Array.from({ length: 64 }, (_, i) => sprite(i));
+    try {
+      for (let frame = 0; frame < 80; frame++) {
+        for (let i = 0; i < cards.length; i++) {
+          const card = cards[i]!;
+          card.anchor.x = random() / 4;
+          card.shadow = i % 7 === frame % 7;
+          card.flat = i % 5 === frame % 5;
+          card.painter = i % 3 ? { layer: 2, ySort: random() % 8, uid: i, bias: 0, x: 0, z: 0 } : undefined;
+          card.painterPart = random() % 3;
+          card.opacity = random() / 100;
+        }
+        if (frame % 11 === 0) cards.reverse();
+        const shown = cards.slice(0, frame % 13 === 0 ? 30 : cards.length);
+        legacy.setInstances(shown);
+        incremental.setInstances(shown);
+        const a = legacy as unknown as Buffers;
+        const b = incremental as unknown as Buffers;
+        for (const key of ['anchor', 'rect', 'params', 'flags'] as const) expect(b[key].array).toEqual(a[key].array);
+        expect(incremental.mesh.instances).toBe(legacy.mesh.instances);
+        if (frame % 9 === 0) incremental.incrementalOrder = !incremental.incrementalOrder;
+      }
+      legacy.setInstances([]);
+      incremental.setInstances([]);
+      expect(incremental.mesh.instances).toBe(0);
+    } finally {
+      for (const layer of [legacy, incremental]) {
+        layer.mesh.geometry.dispose();
+        layer.mesh.material.dispose();
+        layer.mesh.dispose();
+      }
+    }
+  });
+
   it('observes palette rows arriving after a cached key lookup', () => {
     const local = { paletteRow: new Map<string, number>() } as Ra2Cache;
     expect(paletteFor(local, 'unit', true, 'house')).toBe('unit');

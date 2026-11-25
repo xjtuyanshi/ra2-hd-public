@@ -12,6 +12,7 @@ import {
 } from '../../../../packages/hd-renderer/src/ui/markView';
 import { createUiAssets } from '../../../../packages/hd-renderer/src/ui/uiAssets';
 import { devicePixelBox } from './devicePixelBox';
+import { FreshDragBand } from './freshDragBand';
 
 /** Frame-pixel point at which the HD view presents an object now, given the point the game drew its marks around. */
 export type PresentedPoint = (owner: number, anchor: { x: number; y: number }) => { x: number; y: number } | null;
@@ -53,6 +54,8 @@ export interface HdCommandOverlay {
    */
   present(next: PresentedPoint | HdCommandPresentation | null): void;
   setEnabled(on: boolean): void;
+  /** Development review/rollback switch; does not change guest input or selection. */
+  setFreshDragBand(on: boolean): void;
   /** Last drawing's mark groups and cost (diagnostics and measurements). */
   stats(): { draws: number; lastMs: number; totalMs: number; groups: DrawnMarkGroup[]; scale: number };
   dispose(): void;
@@ -63,10 +66,14 @@ export interface HdCommandOverlay {
  * and the native picture, at one buffer pixel per device pixel. The journal replaces the native drawing only while
  * the game applies the matching passthrough flags; a frame whose journal overflowed keeps the previous drawing.
  */
-export function startHdCommandOverlay(host: {
-  screen: HTMLCanvasElement;
-  frameSize(): { width: number; height: number } | null;
-}): HdCommandOverlay {
+export function startHdCommandOverlay(
+  host: {
+    screen: HTMLCanvasElement;
+    frameSize(): { width: number; height: number } | null;
+    pointerPosition?(): Readonly<{ x: number; y: number }> | null;
+  },
+  options: { freshDragBand?: boolean } = {},
+): HdCommandOverlay {
   const canvas = document.createElement('canvas');
   canvas.id = 'hd-cmd';
   Object.assign(canvas.style, { position: 'absolute', pointerEvents: 'none', zIndex: '0', display: 'none' });
@@ -85,6 +92,8 @@ export function startHdCommandOverlay(host: {
   };
   let enabled = true;
   let disposed = false;
+  let freshDragBand = options.freshDragBand ?? false;
+  const drag = new FreshDragBand();
   let drawn: GameCommandOverlay | null = null;
   let presentation: HdCommandPresentation = {};
   let marksBroken = false;
@@ -159,6 +168,7 @@ export function startHdCommandOverlay(host: {
       motionKey = '';
       return;
     }
+    if (freshDragBand) overlay = drag.present(overlay);
     const box = devicePixelBox(host.screen, size, window.devicePixelRatio || 1);
     const key = `${box.left},${box.top},${box.width},${box.height}`;
     if (key !== boxKey) {
@@ -209,6 +219,53 @@ export function startHdCommandOverlay(host: {
     totalMs += lastMs;
     draws++;
   };
+  const point = (event: PointerEvent) => {
+    const tracked = host.pointerPosition?.();
+    if (tracked) return tracked;
+    const size = host.frameSize();
+    const box = host.screen.getBoundingClientRect();
+    return size && box.width > 0 && box.height > 0
+      ? {
+          x: ((event.clientX - box.left) * size.width) / box.width,
+          y: ((event.clientY - box.top) * size.height) / box.height,
+        }
+      : null;
+  };
+  const down = (event: PointerEvent) => {
+    if (
+      !freshDragBand ||
+      !enabled ||
+      disposed ||
+      event.pointerType !== 'mouse' ||
+      event.button !== 0 ||
+      event.ctrlKey ||
+      event.altKey ||
+      event.metaKey
+    )
+      return;
+    const at = point(event);
+    if (at) drag.begin(at);
+  };
+  const move = (event: PointerEvent) => {
+    if (!freshDragBand || !enabled || disposed || event.pointerType !== 'mouse') return;
+    if (!(event.buttons & 1)) return release();
+    const at = point(event);
+    // Draw synchronously after the existing game-input handler: feedback never waits for the next native journal
+    // or for a costly HD scene submission. The game remains the only owner of selection and input dispatch.
+    if (at && drag.move(at) && drawn) draw(drawn);
+  };
+  const release = () => {
+    const changed = drag.end();
+    if (changed && freshDragBand && enabled && !disposed && drawn) draw(drawn);
+  };
+  const up = (event: PointerEvent) => {
+    if (event.pointerType === 'mouse' && (event.button === 0 || !(event.buttons & 1))) release();
+  };
+  host.screen.addEventListener('pointerdown', down);
+  host.screen.addEventListener('pointermove', move);
+  document.addEventListener('pointerup', up);
+  document.addEventListener('pointercancel', release);
+  window.addEventListener('blur', release);
   return {
     update(overlay) {
       const art = assets.marks?.() ?? null;
@@ -252,13 +309,25 @@ export function startHdCommandOverlay(host: {
     },
     setEnabled(on) {
       enabled = on;
+      if (!on) drag.reset();
       draw(on ? drawn : null);
+    },
+    setFreshDragBand(on) {
+      freshDragBand = on;
+      drag.reset();
+      draw(drawn);
     },
     stats() {
       return { draws, lastMs, totalMs, groups: groups.map((group) => ({ ...group })), scale };
     },
     dispose() {
       disposed = true;
+      host.screen.removeEventListener('pointerdown', down);
+      host.screen.removeEventListener('pointermove', move);
+      document.removeEventListener('pointerup', up);
+      document.removeEventListener('pointercancel', release);
+      window.removeEventListener('blur', release);
+      drag.reset();
       assets.dispose();
       canvas.remove();
       sprites.sprites.clear();

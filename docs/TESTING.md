@@ -129,6 +129,43 @@ python3 -m unittest discover -s packages/ra2-assets/python -p 'test_vehicle*.py'
 These checks do not establish in-game harvesting, docking, building occlusion, or approved-look parity. Those require
 readable owner resources and real-game full-page comparisons before any acceptance recording.
 
+## Renderer Optimization Regressions
+
+The native development entry accepts independent review switches: `hd-opt-sprites=1` opts into incremental stable
+sprite ordering and retained-object scratch storage; local endpoint presentation after a native drag has been
+confirmed is enabled by default, with `hd-opt-input=0` restoring the legacy journal-only band. `hd-opt-sprites=0`
+also forces legacy ordering. Neither changes game input, simulation state, resolution, quality settings, effects,
+or reflection policy. Initial drag feedback still waits for native confirmation; later endpoints follow local input.
+
+```sh
+pnpm exec vitest run packages/hd-renderer/tests/incrementalOrder.test.ts packages/hd-renderer/tests/liveBuffers.test.ts packages/hd-renderer/tests/liveOcclusion.test.ts packages/hd-renderer/tests/painterOrder.test.ts tests/basic/freshDragBand.test.ts tests/basic/hdFreshDragLifecycle.test.ts tests/basic/hdCommandOverlayView.test.ts
+```
+
+Two further switches default on: `hd-opt-builds=0` frees every TSL shader build and render pipeline with its last
+render object and builds one opacity-variant graph per voxel unit again (`HdRenderer.setBuildReuse`,
+`packages/hd-renderer/src/buildRetention.ts`, `ra2/voxels.ts` shared variant graphs); `hd-opt-mirror=0` gives every
+mirror-culled object the fixed `MIRROR_CULL_RADIUS` box again instead of its own bound (`mirrorCull.ts`
+`setMirrorCullBounds`). Both are runtime-reversible from the DEV bridge (`live.hd.setBuildReuse`,
+`live.hd.setMirrorCullBounds`) and neither changes shaders, passes, effects, reflections or quality tiers.
+
+```sh
+pnpm exec vitest run packages/hd-renderer/tests/buildRetention.test.ts packages/hd-renderer/tests/voxelTranslucentVariant.test.ts packages/hd-renderer/tests/mirrorCull.test.ts packages/hd-renderer/tests/asyncPipelines.test.ts packages/hd-renderer/tests/unitOpacity.test.ts
+```
+
+Retention tests run three r186's own `NodeManager` and `Pipelines` reference counting: a released build stays cached
+for the next object with its key, the oldest beyond capacity and everything at the kill switch are released exactly
+as three releases them, and nothing still drawn is freed. Variant tests require units of one source to share derived
+output/depth graphs and program cache keys while keeping their own opacity. Mirror tests require an object's bound to
+keep every object whose reflection can still reach the water and fall back to the fixed box for unknown bounds.
+
+Ordering tests compare against a fresh stable reference through pooled record replacement, equal-key ties, rank and
+occupancy changes, mutable painter fields, and runtime rollback. Input tests require native confirmation, preserve
+inclusive pixel geometry and native colour/clipping, cover release/blur and stale journals, and verify listener
+destruction. Real input latency and pixel acceptance remain separate private-asset evidence: compare eight fixed
+HD stills with a same-path control, preserve camera/publication/art revisions, and inspect animated comparisons.
+Holding drawing-only uniforms for a static pixel fixture is not a performance measurement. CPU-only frozen-scene
+benchmarks must not be reported as full-match FPS. Do not change game clocks or adaptive quality to meet a bar.
+
 ## Native mirror capture regressions
 
 `pnpm run check` includes `tests/basic/native/mirrorPacer.test.ts` and `tests/basic/native/core.test.ts`: ordered credit release, two-entry and legacy windows, hold timeout cancellation, teardown and continued draining of old revisions during subscription waits. Run the portable agent helpers separately with a host C compiler:

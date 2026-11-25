@@ -56,7 +56,7 @@ const dockSnapshot = (frame: number, x = 13952, y = 26240): LiveSnapshot => ({
 });
 
 /** Real push, render, applyCamera, applyObjects, applyEffects and applyPainterOrder; only resource/GPU edges are fakes. */
-function presentation() {
+function presentation(incrementalSprites = false) {
   const frame = { rect: [0, 0, 16, 24] as [number, number, number, number], offset: [-8, -18] as [number, number] };
   const cache = {
     manifest: {
@@ -142,6 +142,11 @@ function presentation() {
     aheadVoxels: new Set<string>(),
     spriteBatch: new Map(),
     spritePool: new SpritePool(),
+    incrementalSprites,
+    refineryCells: new Set<string>(),
+    retainedObjectsFor: null as LiveSnapshot | null,
+    retainedObjects: [] as LiveObject[],
+    viewBoundsScratch: { left: 0, top: 0, right: 0, bottom: 0 },
     particlePool: new SpritePool(),
     effectInstances: [] as EffectInstance[],
     painterObjects: [],
@@ -172,6 +177,7 @@ function presentation() {
     updateNightSources: vi.fn(),
   };
   const view = Object.assign(Object.create(LiveView.prototype), state) as LiveView;
+  if (incrementalSprites) view.setIncrementalSprites(true);
   const live = view as unknown as typeof state & {
     applyPainterOrder(): void;
     applyEffects(snapshot: LiveSnapshot): void;
@@ -183,6 +189,32 @@ function presentation() {
 }
 
 describe('LiveView ground motion', () => {
+  it('reuses retained membership during interpolation and invalidates same-frame hiding and rollback', () => {
+    const p = presentation(true);
+    const first = snapshot(1, 256);
+    const building: LiveObject = { ...object(512), id: 2, uid: 2, kind: 'building', type: 'TESTBUILD' };
+    first.objects.push(building);
+    p.view.push(first, 0);
+    p.view.render(0);
+    const missed = snapshot(2, 356);
+    p.view.push(missed, 100);
+    p.view.render(120);
+    const members = p.live.retainedObjects;
+    expect(members.map((o) => o.uid)).toEqual([1, 2]);
+    expect(p.live.retainedObjectsFor).toBe(missed);
+    p.view.render(140);
+    expect(p.live.retainedObjects).toBe(members);
+    expect(p.live.retainedObjectsFor).toBe(missed);
+    p.view.push({ ...missed, objects: [...missed.objects, { ...building, nativeHidden: true }] }, 150);
+    p.view.render(150);
+    expect(members).toHaveLength(0);
+    expect(p.live.sprites.getInstances().filter((card) => card.painter?.uid === 2)).toHaveLength(0);
+    p.view.setIncrementalSprites(false);
+    p.view.render(160);
+    expect(p.live.sprites.incrementalOrder).toBe(false);
+    expect(p.live.sprites.getInstances().filter((card) => card.painter?.uid === 2)).toHaveLength(0);
+  });
+
   /** Drive along +x at `step` leptons per logic frame; snapshots arrive at `arrivals` (ms), the display runs at 60 Hz. */
   function drive(arrivals: number[], step: number) {
     const p = presentation();

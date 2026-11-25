@@ -5,6 +5,7 @@ import { cloudToneNode, cloudTreeToneNode } from '../cloudTone';
 import type { TerrainDepth } from '../terrainDepth';
 import { NOT_CAPTURED_CODE } from '../objectDepth';
 import { DirtyAttribute } from '../dirtyAttribute';
+import { IncrementalOrder } from '../incrementalOrder';
 import { indexedRectMasks, indexedSourceOf } from '../indexedMasks';
 import { InstancedQuad, instancedQuadGeometry } from '../instancedQuad';
 import { applyObjectTint } from '../objectTint';
@@ -1897,6 +1898,10 @@ export class SpriteLayer {
   private readonly flags: DirtyAttribute;
   private instances: readonly SpriteInstance[] = [];
   private readonly orderedCards: SpriteInstance[] = [];
+  /** Review/rollback switch; the legacy stable sort remains available on the same layer. */
+  incrementalOrder = false;
+  private readonly cardInputs: SpriteInstance[] = [];
+  private readonly cardOrder = new IncrementalOrder<SpriteInstance>(compareCards);
   private instanceCount = 0;
   private readonly uploaded: SpriteInstance[] = [];
   /** Indexed atlas this layer reads frames from (its CPU copy backs groundShadowAt). */
@@ -2266,9 +2271,16 @@ export class SpriteLayer {
     // Instanced meshes are not sorted by Three. Back-to-front within each page preserves soft-edge blending;
     // physical fragment depth resolves opaque overlaps between pages and voxel meshes independently of draw calls.
     if (reorder || instances.length !== this.instanceCount) {
-      cards.length = 0;
-      for (const instance of instances) if (instanceRank(instance) === 3) cards.push(instance);
-      cards.sort(compareCards);
+      if (this.incrementalOrder) {
+        const inputs = this.cardInputs;
+        inputs.length = 0;
+        for (const instance of instances) if (instanceRank(instance) === 3) inputs.push(instance);
+        this.cardOrder.write(inputs, cards);
+      } else {
+        cards.length = 0;
+        for (const instance of instances) if (instanceRank(instance) === 3) cards.push(instance);
+        cards.sort(compareCards);
+      }
     }
     this.instanceCount = instances.length;
     // Stable partition by rank: the former stable sort's exact order, without a copied/sorted array.
