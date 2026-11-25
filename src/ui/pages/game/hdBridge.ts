@@ -293,8 +293,10 @@ export const RESOLUTION_STEPS = [1, 0.85, 0.72, 0.6, 0.5] as const;
 /**
  * Drawn pixels a shown view starts at when its display asks for more (by display pixels, before any frame is
  * measured): the governor starts at the resolution step that fits and tries larger ones once frames hold their budget.
+ * Measured on a base M4 (2026-11-25, 5120x2880 page, 60 Hz): 3.5 MP drawn 46 frames a second with a 50 ms frame every
+ * second, 2.1 MP held 60 (1 % low 56).
  */
-export const START_PIXELS = 3_700_000;
+export const START_PIXELS = 2_500_000;
 /** First resolution step (index into RESOLUTION_STEPS) whose drawn size fits START_PIXELS for `pixels` drawn pixels. */
 export function startResolutionStep(pixels: number): number {
   for (let step = 0; step < RESOLUTION_STEPS.length; step++)

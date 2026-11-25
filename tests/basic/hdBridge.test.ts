@@ -3775,11 +3775,11 @@ describe('HD bridge frame pacing', () => {
 
   it('starts the frame-time safeguard at the resolution step that fits the display (by drawn pixels)', () => {
     expect(RESOLUTION_STEPS[0]).toBe(1);
-    // A 3456x2234 display at hd-scale 0.75 (4.3 MP) starts one step down; a 1440p one at full size.
-    expect(startResolutionStep(2592 * 1676)).toBe(1);
-    expect(startResolutionStep(2560 * 1440)).toBe(0);
-    // A 5K display at hd-scale 0.75 (6.7 MP): 0.72 of the size is 3.5 MP.
-    expect(startResolutionStep(3366 * 2005)).toBe(2);
+    // A 3456x2234 display at hd-scale 0.75 (4.3 MP) starts at 0.72 of the size (2.2 MP); 1080p at full size.
+    expect(startResolutionStep(2592 * 1676)).toBe(2);
+    expect(startResolutionStep(1920 * 1080)).toBe(0);
+    // A 5K display at hd-scale 0.75 (6.7 MP): 0.6 of the size is 2.4 MP.
+    expect(startResolutionStep(3366 * 2005)).toBe(3);
     // Never past the last step.
     expect(startResolutionStep(100_000_000)).toBe(RESOLUTION_STEPS.length - 1);
     for (const pixels of [2e6, 5e6, 9e6]) {
