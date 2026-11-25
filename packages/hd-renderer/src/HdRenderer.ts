@@ -2124,6 +2124,8 @@ export class HdRenderer {
     const changed = applyToggle();
     if (retaining && this.buildRetention) this.buildRetention.enabled = true;
     if (changed) {
+      const ctxNode = (this.renderer as unknown as { contextNode?: { needsUpdate?: boolean } }).contextNode;
+      if (ctxNode) ctxNode.needsUpdate = true;
       invalidateMaterialCache([this.scene, this.topScene, this.displayAddScene]);
     }
   }

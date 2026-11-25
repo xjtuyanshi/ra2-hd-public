@@ -53,6 +53,7 @@ import { DEFAULT_ATMOSPHERE_NODES, type AtmosphereNodes } from '../atmosphere';
 import type { ShaderNode } from '../tsl';
 import { sceneLitColour } from '../lighting';
 import { bindSlots } from '../materialSlots';
+import { bumpVoxelPartGroup } from '../uniformGroups';
 import { LEVEL_HEIGHT, MIRROR_SKIP_LAYER, PIXELS_PER_CELL_EDGE } from '../world';
 import {
   CONTACT_AO_CAST_TAPS,
@@ -1172,6 +1173,7 @@ class VoxelSurfaceMesh extends Mesh {
     const next = voxelWaterMaterial(this.nodes, 'reflection', source);
     if (this.boundReflectionSource !== undefined && this.boundReflectionSource !== source && this.material === next) {
       next.needsUpdate = true;
+      bumpVoxelPartGroup();
     }
     this.boundReflectionSource = source;
     this.material = next;

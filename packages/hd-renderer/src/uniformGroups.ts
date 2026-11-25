@@ -220,6 +220,11 @@ export function groupVoxelPartInputs<T extends object>(record: T): T {
   return record;
 }
 
+/** Bump `voxelPartGroup.version` when a mesh swaps slot materials in place while sharing the same RenderObject. */
+export function bumpVoxelPartGroup(): void {
+  if (voxelSlotsEnabled) voxelPartGroup.needsUpdate = true;
+}
+
 /** Monotonic counter incremented whenever `uniformGroups` or `voxelSlotCaching` is toggled. */
 export function bindingLayoutEpoch(): number {
   return layoutEpoch;
