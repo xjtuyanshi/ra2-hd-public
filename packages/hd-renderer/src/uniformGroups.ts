@@ -4,8 +4,16 @@ import type { ShaderNode } from './tsl';
 
 type GroupKind = 'frame' | 'render';
 
+type GroupableNode = {
+  setGroup(group: unknown): unknown;
+  updateType?: string | null;
+  onObjectUpdate?: (
+    callback: (frame: { renderer?: any; camera?: any; scene?: any; object?: any }) => unknown,
+  ) => unknown;
+};
+
 interface TrackedUniform {
-  ref: WeakRef<ShaderNode>;
+  ref: WeakRef<GroupableNode>;
   kind: GroupKind;
   renderPassCallback?: boolean;
 }
@@ -23,15 +31,15 @@ const tracked: TrackedUniform[] = [];
 const voxelPartGroup = uniformGroup('part', 0, null);
 voxelPartGroup.needsUpdate = true;
 let voxelSlotsEnabled = true;
-const trackedPartSlots: WeakRef<ShaderNode>[] = [];
+const trackedPartSlots: WeakRef<GroupableNode>[] = [];
 
-function isGroupableSlotNode(value: unknown): value is ShaderNode {
+function isGroupableSlotNode(value: unknown): value is GroupableNode {
   if (!value || typeof value !== 'object') return false;
   const candidate = value as { isUniformNode?: boolean; setGroup?: unknown };
   return candidate.isUniformNode === true && typeof candidate.setGroup === 'function';
 }
 
-function isValueUniformNode(value: unknown): value is ShaderNode {
+function isValueUniformNode(value: unknown): value is GroupableNode {
   if (!value || typeof value !== 'object') return false;
   const candidate = value as { isUniformNode?: boolean; isTextureNode?: boolean; setGroup?: unknown };
   return (
@@ -44,7 +52,7 @@ function targetGroupFor(kind: GroupKind) {
   return kind === 'frame' ? frameGroup : renderGroup;
 }
 
-function applyTrackedUniform(node: ShaderNode, kind: GroupKind, renderPassCallback = false): void {
+function applyTrackedUniform(node: GroupableNode, kind: GroupKind, renderPassCallback = false): void {
   node.setGroup(targetGroupFor(kind));
   if (renderPassCallback) {
     node.updateType = enabled ? NodeUpdateType.RENDER : NodeUpdateType.OBJECT;
@@ -94,16 +102,18 @@ export function setUniformGroupsEnabled(next: boolean): boolean {
 /** Place a value `UniformNode` in `frameGroup` (shared per-frame UBO; never pass a `TextureNode`). */
 export function inFrameGroup<T extends ShaderNode>(node: T): T {
   if (!isValueUniformNode(node)) return node;
-  applyTrackedUniform(node, 'frame');
-  sweepAndRegister({ ref: new WeakRef(node), kind: 'frame' });
+  const target: GroupableNode = node;
+  applyTrackedUniform(target, 'frame');
+  sweepAndRegister({ ref: new WeakRef(target), kind: 'frame' });
   return node;
 }
 
 /** Place a value `UniformNode` in `renderGroup` (shared per-pass UBO; never pass a `TextureNode`). */
 export function inRenderGroup<T extends ShaderNode>(node: T): T {
   if (!isValueUniformNode(node)) return node;
-  applyTrackedUniform(node, 'render');
-  sweepAndRegister({ ref: new WeakRef(node), kind: 'render' });
+  const target: GroupableNode = node;
+  applyTrackedUniform(target, 'render');
+  sweepAndRegister({ ref: new WeakRef(target), kind: 'render' });
   return node;
 }
 
@@ -116,10 +126,11 @@ export function inRenderPassUniform<T extends ShaderNode>(
   node: T,
   callback: (frame: { renderer?: any; camera?: any; scene?: any; object?: any }) => unknown,
 ): T {
-  node.onObjectUpdate(callback);
+  (node as unknown as GroupableNode).onObjectUpdate?.(callback);
   if (!isValueUniformNode(node)) return node;
-  applyTrackedUniform(node, 'render', true);
-  sweepAndRegister({ ref: new WeakRef(node), kind: 'render', renderPassCallback: true });
+  const target: GroupableNode = node;
+  applyTrackedUniform(target, 'render', true);
+  sweepAndRegister({ ref: new WeakRef(target), kind: 'render', renderPassCallback: true });
   return node;
 }
 
@@ -187,7 +198,8 @@ export function setVoxelSlotCachingEnabled(next: boolean): boolean {
 /** Place a voxel slot `UniformNode` or `SlotTextureNode` in `voxelPartGroup` when voxel slot caching is enabled. */
 export function inVoxelPartGroup<T extends ShaderNode>(node: T): T {
   if (!isGroupableSlotNode(node)) return node;
-  node.setGroup(voxelSlotsEnabled ? voxelPartGroup : objectGroup);
+  const target: GroupableNode = node;
+  target.setGroup(voxelSlotsEnabled ? voxelPartGroup : objectGroup);
   if (trackedPartSlots.length > 0 && trackedPartSlots.length % 256 === 0) {
     let write = 0;
     for (let i = 0; i < trackedPartSlots.length; i++) {
@@ -196,7 +208,7 @@ export function inVoxelPartGroup<T extends ShaderNode>(node: T): T {
     }
     trackedPartSlots.length = write;
   }
-  trackedPartSlots.push(new WeakRef(node));
+  trackedPartSlots.push(new WeakRef(target));
   return node;
 }
 

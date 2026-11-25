@@ -2485,7 +2485,7 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
           const judged = judgedInterval(rawInterval);
           const visible = typeof document === 'undefined' || document.visibilityState !== 'hidden';
           const expectedSpan = Math.max(
-            pacer && pacer.stride > 1 ? pacer.pacedIntervalMs : (host.displayRefreshMs?.() ?? FRAME_BUDGET_MS),
+            (pacer && pacer.stride > 1 ? pacer.pacedIntervalMs : null) ?? host.displayRefreshMs?.() ?? FRAME_BUDGET_MS,
             lastShownRenderMs * 1.25,
           );
           const rawGap =

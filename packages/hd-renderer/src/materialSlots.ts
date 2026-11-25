@@ -9,7 +9,7 @@ import {
   type Object3D,
   type Texture,
 } from 'three/webgpu';
-import { nodeObject, objectGroup } from 'three/tsl';
+import { nodeObject } from 'three/tsl';
 import type { ShaderNode } from './tsl';
 
 /**
@@ -88,20 +88,27 @@ export function bindSlotsBeforeRender(
  * is its own binding whatever it holds (its samples, clones that refer back to it, share it as usual).
  */
 export class SlotTextureNode extends TextureNode {
-  declare private _slotGroupNode: unknown;
+  private readonly sampleClones: WeakRef<SlotTextureNode>[] = [];
 
-  override get groupNode(): TextureNode['groupNode'] {
-    if (this.referenceNode) return (this.getBase() as TextureNode).groupNode;
-    return (this._slotGroupNode ?? objectGroup) as TextureNode['groupNode'];
-  }
-
-  override set groupNode(value: TextureNode['groupNode']) {
-    this._slotGroupNode = value;
+  override setGroup(group: TextureNode['groupNode']): this {
+    super.setGroup(group);
+    let write = 0;
+    for (let i = 0; i < this.sampleClones.length; i++) {
+      const ref = this.sampleClones[i]!;
+      const clone = ref.deref();
+      if (!clone) continue;
+      clone.groupNode = group;
+      this.sampleClones[write++] = ref;
+    }
+    this.sampleClones.length = write;
+    return this;
   }
 
   override clone(): this {
     const cloned = super.clone();
-    cloned.groupNode = this.groupNode;
+    const base = this.getBase() as SlotTextureNode;
+    cloned.groupNode = base.groupNode;
+    base.sampleClones.push(new WeakRef(cloned));
     return cloned;
   }
 
@@ -112,20 +119,27 @@ export class SlotTextureNode extends TextureNode {
 
 /** 3D slots must retain Texture3DNode's binding/coordinate type through sample clones. */
 export class SlotTexture3DNode extends Texture3DNode {
-  declare private _slotGroupNode: unknown;
+  private readonly sampleClones: WeakRef<SlotTexture3DNode>[] = [];
 
-  override get groupNode(): Texture3DNode['groupNode'] {
-    if (this.referenceNode) return (this.getBase() as Texture3DNode).groupNode;
-    return (this._slotGroupNode ?? objectGroup) as Texture3DNode['groupNode'];
-  }
-
-  override set groupNode(value: Texture3DNode['groupNode']) {
-    this._slotGroupNode = value;
+  override setGroup(group: Texture3DNode['groupNode']): this {
+    super.setGroup(group);
+    let write = 0;
+    for (let i = 0; i < this.sampleClones.length; i++) {
+      const ref = this.sampleClones[i]!;
+      const clone = ref.deref();
+      if (!clone) continue;
+      clone.groupNode = group;
+      this.sampleClones[write++] = ref;
+    }
+    this.sampleClones.length = write;
+    return this;
   }
 
   override clone(): this {
     const cloned = super.clone();
-    cloned.groupNode = this.groupNode;
+    const base = this.getBase() as SlotTexture3DNode;
+    cloned.groupNode = base.groupNode;
+    base.sampleClones.push(new WeakRef(cloned));
     return cloned;
   }
 
