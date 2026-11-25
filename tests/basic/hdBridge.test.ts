@@ -5,6 +5,9 @@ import type { GameRenderState, GameRenderPreparation } from '../../src/games/ren
 import {
   classifyStarvedCapture,
   parseHdMaxPixels,
+  RESOLUTION_STEPS,
+  START_PIXELS,
+  startResolutionStep,
   parseHdPace,
   parseHdScale,
   sidebarUpcomingTypes,
@@ -3605,7 +3608,8 @@ describe('live original to HD transition', () => {
 
 describe('HD bridge frame-time safeguard', () => {
   it('steps the shown view down while frames stay over budget and that helps, says so, and starts the next match with everything', async () => {
-    const harness = setup();
+    // The view's own quality tiers only (resolution steps: the next test).
+    const harness = setup('?hd=1&hd-governor-res=0');
     const view = await goLive(harness);
     harness.setState(battle(3));
     await advance(16, 4);
@@ -3654,6 +3658,31 @@ describe('HD bridge frame-time safeguard', () => {
     expect(view.outOfSight).toBe(true);
     expect(view.hd.quality).toBe(0);
     expect(harness.quality).toHaveBeenLastCalledWith(null, 4);
+    harness.stop();
+  });
+
+  it('past its quality tiers the safeguard draws fewer pixels, and takes the size back once frames hold', async () => {
+    const harness = setup();
+    const view = await goLive(harness);
+    harness.setState(battle(3));
+    await advance(16, 4);
+    const sizes = () => (view.resizePixels.mock.calls as unknown as number[][]).map(([w]) => w!);
+    // A 60 Hz display (the safeguard judges frames against the display's own interval).
+    await advance(16, 300);
+    const full = Math.max(...sizes());
+    const width = () => sizes().at(-1)!;
+    // Frames over budget at every quality tier, their time proportional to the drawn pixels (a GPU short of pixel rate).
+    const frames = async (count: number) => {
+      for (let i = 0; i < count; i++) await advance(Math.max(16, 30 * (width() / full) ** 2));
+    };
+    await frames(3000);
+    // Down to the size that holds the budget (0.72 of it: 30 ms x 0.52), trying the next size up now and then.
+    expect(Math.min(...sizes())).toBeLessThan(full * 0.8);
+    expect(Math.min(...sizes())).toBeGreaterThanOrEqual(Math.round(full * 0.72) - 1);
+    // The load goes away (a quiet part of the map): the full size comes back.
+    await advance(16, 6000);
+    expect(width()).toBe(full);
+    expect((harness.bridge() as { governor?: { scale: number } } | undefined)?.governor?.scale).toBe(1);
     harness.stop();
   });
 
@@ -3751,6 +3780,21 @@ describe('HD bridge frame pacing', () => {
     expect(parseHdScale('0.75')).toBe(0.75);
     expect(parseHdScale('0.2')).toBe(0.5);
     expect(parseHdScale('3')).toBe(1);
+  });
+
+  it('starts the frame-time safeguard at the resolution step that fits the display (by drawn pixels)', () => {
+    expect(RESOLUTION_STEPS[0]).toBe(1);
+    // A 3456x2234 display at hd-scale 0.75 (4.3 MP) starts one step down; a 1440p one at full size.
+    expect(startResolutionStep(2592 * 1676)).toBe(1);
+    expect(startResolutionStep(2560 * 1440)).toBe(0);
+    // A 5K display at hd-scale 0.75 (6.7 MP): 0.72 of the size is 3.5 MP.
+    expect(startResolutionStep(3366 * 2005)).toBe(2);
+    // Never past the last step.
+    expect(startResolutionStep(100_000_000)).toBe(RESOLUTION_STEPS.length - 1);
+    for (const pixels of [2e6, 5e6, 9e6]) {
+      const step = startResolutionStep(pixels);
+      expect(step === RESOLUTION_STEPS.length - 1 || pixels * RESOLUTION_STEPS[step]! ** 2 <= START_PIXELS).toBe(true);
+    }
   });
 
   it('reads ?hd-maxpx: no cap beyond the built-in budget by default, named or counted caps when given', () => {

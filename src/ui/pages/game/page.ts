@@ -1469,6 +1469,7 @@ function hudSessionFields(
       __hdBridge?: {
         live?: { current?: { snapshot?: { frame: number; view?: { x: number; y: number }; objects?: Obj[] } } };
         pace?: { level: number; rate: number; stride: number } | null;
+        governor?: { tier: number; phase: string; scale: number } | null;
         renderCost?: { ms: number; frames: number };
       };
     }
@@ -1495,6 +1496,8 @@ function hudSessionFields(
     logicFrame: valid ? valid.frame : null,
     objectsOnScreen: onScreen,
     paceLevel: pace ? pace.level : null,
+    governorTier: bridge?.governor ? bridge.governor.tier : null,
+    governorScale: bridge?.governor ? bridge.governor.scale : null,
     paceRate: pace ? pace.rate : null,
     paceStride: pace ? pace.stride : null,
     displayHz: display.refreshHz === null ? null : Math.round(display.refreshHz * 100) / 100,

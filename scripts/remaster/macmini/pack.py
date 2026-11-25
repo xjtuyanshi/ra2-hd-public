@@ -346,7 +346,7 @@ def plan_app(plan, part, dest, source):
 
 def plan_templates(plan):
     for template, name in [('start.command', '启动-红警2高清-MacMini.command'), ('selfcheck.command', '首次自检.command'),
-                           ('README.zh-CN.txt', '使用说明.txt')]:
+                           ('README.zh-CN.txt', '使用说明.txt'), ('setup_runtime.sh', 'setup_runtime.sh')]:
         plan.file('launcher', Path(name), HERE / template)
 
 
@@ -426,7 +426,7 @@ def write(plan, out, workers=3):
             os.link(out / source, out / dest)
         except OSError:
             shutil.copy2(out / source, out / dest)
-    for name in ['启动-红警2高清-MacMini.command', '首次自检.command']:
+    for name in ['启动-红警2高清-MacMini.command', '首次自检.command', 'setup_runtime.sh']:
         os.chmod(out / name, 0o755)
 
 

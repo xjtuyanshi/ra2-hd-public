@@ -283,6 +283,25 @@ export function parseHdScale(value: string | null): number {
   return Number.isFinite(scale) ? Math.min(1, Math.max(0.5, scale)) : 1;
 }
 /**
+ * Resolution steps of the frame-time safeguard, below its quality tiers (QualityGovernor): shares of the drawn size
+ * per axis (1, 0.72, 0.52, 0.36, 0.25 of the pixels). A GPU that cannot fill the display in time (a base M4 at
+ * 5120x2880, measured 2026-11-25: 32 frames a second with 100-250 ms frames every 200 ms) is held to its budget by
+ * drawing fewer pixels, which the compositor scales up; the governor takes steps back up after calm stretches, so a
+ * fast GPU returns to the full size. `?hd-governor-res=0` keeps the size fixed.
+ */
+export const RESOLUTION_STEPS = [1, 0.85, 0.72, 0.6, 0.5] as const;
+/**
+ * Drawn pixels a shown view starts at when its display asks for more (by display pixels, before any frame is
+ * measured): the governor starts at the resolution step that fits and tries larger ones once frames hold their budget.
+ */
+export const START_PIXELS = 3_700_000;
+/** First resolution step (index into RESOLUTION_STEPS) whose drawn size fits START_PIXELS for `pixels` drawn pixels. */
+export function startResolutionStep(pixels: number): number {
+  for (let step = 0; step < RESOLUTION_STEPS.length; step++)
+    if (pixels * RESOLUTION_STEPS[step]! ** 2 <= START_PIXELS) return step;
+  return RESOLUTION_STEPS.length - 1;
+}
+/**
  * `?hd-maxpx=`: an opt-in cap on the HD scene's drawn pixels after `hd-scale` (`1080p` = 1920x1080, `1440p` =
  * 2560x1440, `4k` = 3840x2160, or a pixel count of at least one million). Absent or unreadable: only the built-in
  * MAX_BUFFER_PIXELS budget applies. On a display at or below the cap nothing changes; above it the compositor
@@ -774,6 +793,16 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
   let hiddenTicks = 0;
   /** Frame-time safeguard of the shown view (null with ?hd-governor=0 and before a view exists). */
   let governor: QualityGovernor | null = null;
+  /**
+   * The size safeguard beside it (null with ?hd-governor=0 or ?hd-governor-res=0): a second governor over
+   * RESOLUTION_STEPS, fed the same frames. It needs a longer run over budget than the quality governor, so the view's
+   * cheaper passes are given up first; each judges by itself whether its steps help (a size step that does not is
+   * taken back like a futile quality tier).
+   */
+  let sizeGovernor: QualityGovernor | null = null;
+  let resolutionStep = 0;
+  /** The size governor of a new view has not been started at the step its display asks for yet (see layout). */
+  let governorSeeded = false;
   /** When the shown view drew its previous frame (null while it is not shown). */
   let shownAt: number | null = null;
   /** Frames the shown view has drawn (cumulative; the speed telemetry takes differences). */
@@ -1944,6 +1973,20 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
                 budgetMs: FRAME_BUDGET_MS,
                 overFactor: FRAME_BUDGET_MARGIN,
               });
+        sizeGovernor =
+          params.get('hd-governor') === '0' || params.get('hd-governor-res') === '0'
+            ? null
+            : new QualityGovernor({
+                tiers: RESOLUTION_STEPS.length,
+                budgetMs: FRAME_BUDGET_MS,
+                overFactor: FRAME_BUDGET_MARGIN,
+                // One step at a time (a jump to the last step would quarter the pixels at once), and only after the
+                // quality governor had its chance.
+                heavyFactor: 100,
+                sustainSeconds: 6,
+              });
+        resolutionStep = 0;
+        governorSeeded = false;
         // Out of sight until the match it is for has been drawn completely (see tick).
         view.outOfSight = true;
         applyHiddenPace();
@@ -2093,6 +2136,9 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
         live.outOfSight = true;
         // Another match starts with everything; what it can afford shows once it is on screen.
         governor?.reset();
+        sizeGovernor?.reset();
+        resolutionStep = 0;
+        governorSeeded = false;
         live.hd.setQualityTier(0);
       }
       pacer?.reset();
@@ -2382,6 +2428,14 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
     return paced !== null && paced > FRAME_BUDGET_MS ? (intervalMs * FRAME_BUDGET_MS) / paced : intervalMs;
   };
 
+  /** One shown frame for both safeguards (the next layout applies a new size step). */
+  const governFrame = (intervalMs: number) => {
+    if (!live) return;
+    const judged = judgedInterval(intervalMs);
+    if (governor) live.hd.setQualityTier(governor.frame(judged));
+    if (sizeGovernor) resolutionStep = sizeGovernor.frame(judged);
+  };
+
   const layout = () => {
     const shown = hole ?? keyRect;
     // Out of sight the view is laid out as it will be shown, so its buffers and pipelines are the final ones.
@@ -2393,10 +2447,17 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
     // pixel larger than its buffer would be resampled, which softens the whole picture.
     const box = devicePixelBox(host.screen, size, window.devicePixelRatio || 1, rect);
     const pixels = box.width * box.height;
-    const budget = Math.min(
+    const fixedBudget = Math.min(
       Math.min(1, Math.sqrt(MAX_BUFFER_PIXELS / pixels)) * bufferScale,
       Math.sqrt(bufferMaxPixels / pixels),
     );
+    if (sizeGovernor && !governorSeeded && shown) {
+      // By display pixels before any frame is measured: start at the step that fits START_PIXELS.
+      governorSeeded = true;
+      resolutionStep = startResolutionStep(pixels * fixedBudget ** 2);
+      sizeGovernor.reset(resolutionStep);
+    }
+    const budget = fixedBudget * RESOLUTION_STEPS[resolutionStep]!;
     let buffer: HdShownLayout = [
       Math.max(1, Math.round(box.width * budget)),
       Math.max(1, Math.round(box.height * budget)),
@@ -2494,7 +2555,7 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
         // Frames of the shown view feed the safeguard: the interval between two of them is what the player sees. It
         // is taken between display frames, as the pacer takes it: a callback that runs a few ms late because the
         // main thread was busy is not a frame that reached the screen late.
-        if (governor && shownAt !== null) live.hd.setQualityTier(governor.frame(judgedInterval(displayTime - shownAt)));
+        if (shownAt !== null) governFrame(displayTime - shownAt);
         shownAt = displayTime;
         if (native && enabled && revealed && fadeFinished && hole) {
           const next = nativeDrawQueue.shift();
@@ -2727,6 +2788,12 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
     get renderCost() {
       return { ms: renderCost.ms, frames: renderCost.frames };
     },
+    /** The safeguard's tier and the share of the drawn size it keeps (RESOLUTION_STEPS); null without a governor. */
+    get governor() {
+      return governor
+        ? { tier: governor.tier, phase: governor.phase, scale: RESOLUTION_STEPS[resolutionStep], size: sizeGovernor?.phase }
+        : null;
+    },
     get pace() {
       return pacer
         ? { mode: paceMode.kind, level: pacer.level, levels: pacer.levels, rate: pacer.rate, stride: pacer.stride }
@@ -2781,6 +2848,7 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
     live?.dispose();
     live = null;
     governor = null;
+    sizeGovernor = null;
     publishTier(null);
     canvas.remove();
     host.screen.style.position = screenStyle.position;

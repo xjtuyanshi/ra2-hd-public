@@ -14,6 +14,9 @@ section() { echo; echo "== $1"; }
 echo "红警2高清 Mac mini 游戏包 首次自检  $(date '+%Y-%m-%d %H:%M:%S %z')"
 echo "游戏包位置：$PKG"
 
+section '准备运行环境（缺什么，联网时按一次回车即可自动准备）'
+bash "$PKG/setup_runtime.sh" "$PKG" || echo '（准备没有全部完成，见上面的说明；问题会列在最后。）'
+
 section '机器'
 sw_vers 2>/dev/null
 echo "芯片：$(sysctl -n machdep.cpu.brand_string 2>/dev/null)  架构：$(uname -m)  型号：$(sysctl -n hw.model 2>/dev/null)"
@@ -48,21 +51,21 @@ ls "$PKG"/hd 2>/dev/null | grep -v '^_' | grep -v vehicles-pages | head -40 | tr
 
 section 'Chrome'
 CHROME=''
-for app in "/Applications/Google Chrome.app" "$HOME/Applications/Google Chrome.app"; do [ -d "$app" ] && CHROME="$app" && break; done
+for app in "/Applications/Google Chrome.app" "$HOME/Applications/Google Chrome.app" "$PKG/runtime/Google Chrome.app"; do [ -d "$app" ] && CHROME="$app" && break; done
 [ -n "$CHROME" ] || CHROME="$(mdfind "kMDItemCFBundleIdentifier == 'com.google.Chrome'" 2>/dev/null | head -1)"
 if [ -n "$CHROME" ]; then
   echo "  $CHROME  版本 $(defaults read "$CHROME/Contents/Info" CFBundleShortVersionString 2>/dev/null)"
 else
-  note '没有找到 Google Chrome；请先安装到「应用程序」文件夹。'
+  note '没有 Google Chrome；联网后再双击一次本自检即可自动准备。'
 fi
 
 section 'Node'
-export PATH="$PKG/node/bin:/usr/local/bin:/opt/homebrew/bin:$PATH"
+export PATH="$PKG/runtime/node/bin:$PKG/node/bin:/usr/local/bin:/opt/homebrew/bin:$PATH"
 NODE="$(command -v node)"
 if [ -n "$NODE" ] && "$NODE" -e 'process.exit(+process.versions.node.split(".")[0] >= 20 ? 0 : 1)' 2>/dev/null; then
   echo "  $NODE $("$NODE" -v) $("$NODE" -p process.arch)"
 else
-  note '没有可用的 Node 20 以上（游戏包 node 文件夹、/usr/local/bin 或 Homebrew 都没有）。'
+  note '没有可用的 Node.js 20 以上；联网后再双击一次本自检即可自动准备。'
 fi
 
 section 'Rosetta 2（Wine 需要）'
