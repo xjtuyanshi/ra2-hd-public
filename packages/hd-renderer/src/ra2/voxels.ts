@@ -58,7 +58,7 @@ import {
 } from './voxelNativeDepth';
 import { NATIVE_UNIT_RENDER_ORDER } from './nativeDepth';
 import { registerVoxelReflectionVariant } from './voxelReflectionColour';
-import { bindSlotsBeforeRender } from '../materialSlots';
+import { bindSlots, bindSlotsBeforeRender } from '../materialSlots';
 import { setMeshObjectTint, type ObjectTint } from '../objectTint';
 
 /**
@@ -889,8 +889,9 @@ export class VoxelUnit extends Group {
         twin.frustumCulled = mesh.frustumCulled;
         const part = mesh;
         // The part's final (smooth) geometry may arrive later: the twin always draws what the part draws.
-        twin.onBeforeRender = () => {
+        twin.onBeforeRender = (_renderer, _scene, _camera, _geometry, material) => {
           if (twin!.geometry !== part.geometry) twin!.geometry = part.geometry;
+          bindSlots(material);
         };
         // Exactly the part's world matrix (not identity x parent, which rounds differently): the colour pass then meets
         // the same depth to the last bit (LessEqual) instead of failing in speckles.

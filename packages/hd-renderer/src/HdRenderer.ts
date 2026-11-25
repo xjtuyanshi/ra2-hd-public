@@ -78,7 +78,9 @@ import {
   invalidateMaterialCache,
   markFrameUniformsDirty,
   setUniformGroupsEnabled,
+  setVoxelSlotCachingEnabled,
   uniformGroupsEnabled,
+  voxelSlotCachingEnabled,
 } from './uniformGroups';
 import { showOnly, warmGroups, WarmSlicer, type WarmSliceLimits } from './warmSlices';
 import { resolveSceneLighting, type SceneLighting } from './sceneLighting';
@@ -2125,6 +2127,21 @@ export class HdRenderer {
 
   get uniformGroups(): boolean {
     return uniformGroupsEnabled();
+  }
+
+  /**
+   * Cache per-`(partAsset, housePalette)` voxel slot uniforms and textures in a dedicated non-object `part` bind group
+   * (`updateType = null`, uniformGroups.ts), eliminating per-draw texture/sampler re-evaluation and UBO checks on voxel
+   * draws. Off (`?hd-opt-voxslots=0`) restores per-draw `objectGroup` slot bindings.
+   */
+  setVoxelSlotCaching(enabled: boolean): void {
+    if (setVoxelSlotCachingEnabled(enabled)) {
+      invalidateMaterialCache([this.scene, this.topScene, this.displayAddScene]);
+    }
+  }
+
+  get voxelSlotCaching(): boolean {
+    return voxelSlotCachingEnabled();
   }
 
   /** Shader builds and pipelines held for reuse (setBuildReuse), for diagnostics. */

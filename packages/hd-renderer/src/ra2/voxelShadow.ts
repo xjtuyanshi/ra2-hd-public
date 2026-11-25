@@ -966,9 +966,7 @@ function createSurfaceMaterial(
       attribute('shadowMatrix1', 'vec4'),
       attribute('shadowMatrix2', 'vec4'),
       attribute('shadowMatrix3', 'vec4'),
-    )
-      .mul(vec4(positionGeometry, 1))
-      .xyz;
+    ).mul(vec4(positionGeometry, 1)).xyz;
     // Constant over an instance: flat, so every fragment reads exactly the twin's own plane.
     const own: ShaderNode = varying(attribute('shadowPlane', 'vec4'), 'shadowPlaneFlat').setInterpolation(
       'flat',
@@ -1167,10 +1165,16 @@ class VoxelSurfaceMesh extends Mesh {
   /** Visibility the review modes and the water test ask for, applied only when it changes: hiding by other code (the
    * sandbox bake's isolation, review tooling) is never overridden every frame. */
   private wanted: boolean;
+  private boundReflectionSource: Material | undefined;
   private updateReflectionMaterial(): void {
     // Production voxel parts each have one material. Unknown multi-material meshes keep the flat fallback.
     const source = Array.isArray(this.source.material) ? undefined : this.source.material;
-    this.material = voxelWaterMaterial(this.nodes, 'reflection', source);
+    const next = voxelWaterMaterial(this.nodes, 'reflection', source);
+    if (this.boundReflectionSource !== undefined && this.boundReflectionSource !== source && this.material === next) {
+      next.needsUpdate = true;
+    }
+    this.boundReflectionSource = source;
+    this.material = next;
   }
   private show(wanted: boolean): void {
     if (wanted !== this.wanted) this.visible = this.wanted = wanted;
@@ -1698,8 +1702,7 @@ export class VoxelShadowBatch extends Mesh {
     if (target) batchSize.set(target.width, target.height);
     else r.getDrawingBufferSize(batchSize);
     const attribute = (this.geometry as InstancedBufferGeometry).getAttribute('shadowPlane') as
-      | InstancedBufferAttribute
-      | undefined;
+      InstancedBufferAttribute | undefined;
     if (!attribute) return;
     const array = attribute.array as Float32Array;
     for (let instance = 0; instance < this.twins.length; instance++) {

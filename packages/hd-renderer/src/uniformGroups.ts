@@ -1,5 +1,5 @@
 import { NodeUpdateType, type Material, type Object3D } from 'three/webgpu';
-import { frameGroup, objectGroup, renderGroup } from 'three/tsl';
+import { frameGroup, objectGroup, renderGroup, uniformGroup } from 'three/tsl';
 import type { ShaderNode } from './tsl';
 
 type GroupKind = 'frame' | 'render';
@@ -12,6 +12,23 @@ interface TrackedUniform {
 
 let enabled = true;
 const tracked: TrackedUniform[] = [];
+
+/**
+ * Non-shared, versioned bind group (`updateType = null`) for per-material `(partAsset, housePalette)` voxel slots.
+ * Because `shared === false`, Three's WGSLNodeBuilder supports both `NodeUniformsGroup` and `SlotTextureNode` samplers
+ * in the same `@group`, and `Nodes.updateGroup` initializes each `(mesh, material, renderContext)` RenderObject once on
+ * its first draw (`undefined !== version`) and skips per-draw UBO/texture/cacheKey work thereafter.
+ */
+const voxelPartGroup = uniformGroup('part', 0, null);
+voxelPartGroup.needsUpdate = true;
+let voxelSlotsEnabled = true;
+const trackedPartSlots: WeakRef<ShaderNode>[] = [];
+
+function isGroupableSlotNode(value: unknown): value is ShaderNode {
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as { isUniformNode?: boolean; setGroup?: unknown };
+  return candidate.isUniformNode === true && typeof candidate.setGroup === 'function';
+}
 
 function isValueUniformNode(value: unknown): value is ShaderNode {
   if (!value || typeof value !== 'object') return false;
@@ -135,4 +152,55 @@ export function invalidateMaterialCache(roots: readonly Object3D[]): void {
       }
     });
   }
+}
+
+/** Whether voxel `(partAsset, housePalette)` slot uniforms and textures use the cached `part` bind group. */
+export function voxelSlotCachingEnabled(): boolean {
+  return voxelSlotsEnabled;
+}
+
+/**
+ * Enable or disable cached per-`(partAsset, housePalette)` voxel slot bind groups (`?hd-opt-voxslots=0` is the kill
+ * switch, returning voxel slot uniforms and textures to per-draw `objectGroup`). Returns true when the setting changed.
+ */
+export function setVoxelSlotCachingEnabled(next: boolean): boolean {
+  const normalized = next !== false;
+  if (normalized === voxelSlotsEnabled) return false;
+  voxelSlotsEnabled = normalized;
+  const target = voxelSlotsEnabled ? voxelPartGroup : objectGroup;
+  let write = 0;
+  for (let i = 0; i < trackedPartSlots.length; i++) {
+    const ref = trackedPartSlots[i]!;
+    const node = ref.deref();
+    if (!node) continue;
+    node.setGroup(target);
+    trackedPartSlots[write++] = ref;
+  }
+  trackedPartSlots.length = write;
+  if (voxelSlotsEnabled) voxelPartGroup.needsUpdate = true;
+  return true;
+}
+
+/** Place a voxel slot `UniformNode` or `SlotTextureNode` in `voxelPartGroup` when voxel slot caching is enabled. */
+export function inVoxelPartGroup<T extends ShaderNode>(node: T): T {
+  if (!isGroupableSlotNode(node)) return node;
+  node.setGroup(voxelSlotsEnabled ? voxelPartGroup : objectGroup);
+  if (trackedPartSlots.length > 0 && trackedPartSlots.length % 256 === 0) {
+    let write = 0;
+    for (let i = 0; i < trackedPartSlots.length; i++) {
+      const ref = trackedPartSlots[i]!;
+      if (ref.deref()) trackedPartSlots[write++] = ref;
+    }
+    trackedPartSlots.length = write;
+  }
+  trackedPartSlots.push(new WeakRef(node));
+  return node;
+}
+
+/** Place every own `UniformNode` and `SlotTextureNode` of `record` in `voxelPartGroup`. */
+export function groupVoxelPartInputs<T extends object>(record: T): T {
+  for (const value of Object.values(record)) {
+    if (isGroupableSlotNode(value)) inVoxelPartGroup(value);
+  }
+  return record;
 }

@@ -9,7 +9,7 @@ import {
   type Object3D,
   type Texture,
 } from 'three/webgpu';
-import { nodeObject } from 'three/tsl';
+import { nodeObject, objectGroup } from 'three/tsl';
 import type { ShaderNode } from './tsl';
 
 /**
@@ -88,6 +88,23 @@ export function bindSlotsBeforeRender(
  * is its own binding whatever it holds (its samples, clones that refer back to it, share it as usual).
  */
 export class SlotTextureNode extends TextureNode {
+  declare private _slotGroupNode: unknown;
+
+  override get groupNode(): TextureNode['groupNode'] {
+    if (this.referenceNode) return (this.getBase() as TextureNode).groupNode;
+    return (this._slotGroupNode ?? objectGroup) as TextureNode['groupNode'];
+  }
+
+  override set groupNode(value: TextureNode['groupNode']) {
+    this._slotGroupNode = value;
+  }
+
+  override clone(): this {
+    const cloned = super.clone();
+    cloned.groupNode = this.groupNode;
+    return cloned;
+  }
+
   override getUniformHash(): string {
     return `slot-texture-${(this.getBase() as TextureNode).id}`;
   }
@@ -95,6 +112,23 @@ export class SlotTextureNode extends TextureNode {
 
 /** 3D slots must retain Texture3DNode's binding/coordinate type through sample clones. */
 export class SlotTexture3DNode extends Texture3DNode {
+  declare private _slotGroupNode: unknown;
+
+  override get groupNode(): Texture3DNode['groupNode'] {
+    if (this.referenceNode) return (this.getBase() as Texture3DNode).groupNode;
+    return (this._slotGroupNode ?? objectGroup) as Texture3DNode['groupNode'];
+  }
+
+  override set groupNode(value: Texture3DNode['groupNode']) {
+    this._slotGroupNode = value;
+  }
+
+  override clone(): this {
+    const cloned = super.clone();
+    cloned.groupNode = this.groupNode;
+    return cloned;
+  }
+
   override getUniformHash(): string {
     return `slot-texture-${(this.getBase() as TextureNode).id}`;
   }

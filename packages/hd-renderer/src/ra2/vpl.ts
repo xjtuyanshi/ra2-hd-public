@@ -66,7 +66,7 @@ import {
   voxelReflectionNormal,
 } from './voxelReflectionColour';
 import { highlightRoughness, poweredOcclusion, spriteLookFor, type SpriteLookState } from './spriteLook';
-import { groupFrameUniforms } from '../uniformGroups';
+import { groupFrameUniforms, inVoxelPartGroup } from '../uniformGroups';
 
 /**
  * Voxel shading the way the engine does it (YR 1.001). Before drawing a voxel unit, TechnoClass (@0x706F4D) has
@@ -333,6 +333,7 @@ interface VoxelGraph {
   prototype: VoxelMaterial;
   lookup: ShaderNode;
   projection: VoxelProjectionInputs | null;
+  boundToken?: object;
 }
 
 const states = new WeakMap<AtmosphereNodes, VoxelLightingState>();
@@ -550,7 +551,7 @@ function createGraph(
   const look = (material.look = spriteLookFor(nodes));
   const gains = (material.gains = voxelMeshGains(state, look));
   nodes.own(material);
-  const lut = textureSlot();
+  const lut = inVoxelPartGroup(textureSlot());
   const projection = house === null ? null : new VoxelProjectionInputs();
   material.name = sections ? 'voxel-vpl' : 'voxel-fallback';
   if (projection) material.name += '-projected';
@@ -771,8 +772,11 @@ function graphMaterial(
   lookup: DataTexture,
   part?: VoxelProjectionPart,
 ): MeshStandardNodeMaterial {
+  const token = {};
   const material = nodes.own(
     slotMaterial(graph.prototype, () => {
+      if (graph.boundToken === token) return;
+      graph.boundToken = token;
       graph.lookup.value = lookup;
       if (part) graph.projection!.bind(part);
     }),

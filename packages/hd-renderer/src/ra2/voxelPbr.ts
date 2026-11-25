@@ -61,7 +61,7 @@ import {
 import { inheritSlotBinder, slotMaterial, textureSlot } from '../materialSlots';
 import { setSilhouette } from '../silhouette';
 import { applyObjectTint, meshObjectTint } from '../objectTint';
-import { groupFrameUniforms } from '../uniformGroups';
+import { groupFrameUniforms, inVoxelPartGroup } from '../uniformGroups';
 import {
   VOXEL_REFLECTION_AMBIENT,
   registerVoxelReflectionColour,
@@ -130,7 +130,10 @@ export class VoxelPbrState {
   readonly reflectionGround = uniform(new Color(0, 0, 0));
   readonly byPalette = new WeakMap<Uint8Array, MeshStandardNodeMaterial>();
   /** Shader graphs by map grade: every palette's material is a clone of one prototype (see materialSlots.ts). */
-  readonly graphs = new Map<MapLightGrade | null, { prototype: MeshStandardNodeMaterial; lookup: ShaderNode }>();
+  readonly graphs = new Map<
+    MapLightGrade | null,
+    { prototype: MeshStandardNodeMaterial; lookup: ShaderNode; boundLookup?: DataTexture }
+  >();
 
   constructor() {
     groupFrameUniforms(this);
@@ -330,7 +333,7 @@ function createGraph(
   material.sceneMultiplier = nodes.sceneObjectMul;
   const cloud = objectCloudTone(nodes);
   material.cloudShadow = cloud.shadow;
-  const lut = textureSlot();
+  const lut = inVoxelPartGroup(textureSlot());
   material.name = 'voxel-remaster';
   material.state = state;
   const u: ShaderNode = attribute('pindex', 'float').add(0.5).div(256);
@@ -544,6 +547,8 @@ export function voxelPbrMaterialFor(
     // prototype's. A house colour seen for the first time costs this lookup texture, not a shader.
     material = nodes.own(
       slotMaterial(prototype, () => {
+        if (graph!.boundLookup === lookup) return;
+        graph!.boundLookup = lookup;
         slot.value = lookup;
       }),
     );

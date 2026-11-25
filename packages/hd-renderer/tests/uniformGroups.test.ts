@@ -154,7 +154,8 @@ describe('shared frame and render uniform groups', () => {
       const restoredObjectUbo = ungrouped
         .find((g) => g.name === 'object')!
         .bindings.find((b) => b.isNodeUniformsGroup)!;
-      expect(restoredObjectUbo.uniforms!.length).toBeGreaterThan(100);
+      // Frame uniforms return to objectGroup (96 in object + 15 in part when voxelSlotCaching is on, 111 when off).
+      expect(restoredObjectUbo.uniforms!.length).toBeGreaterThanOrEqual(95);
     } finally {
       parts.forEach((p) => p.geometry.dispose());
       nodes.dispose();

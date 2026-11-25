@@ -1800,6 +1800,7 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
           libraryBase: '/hd-cache/_library',
           incrementalSprites: params.get('hd-opt-sprites') === '1',
           uniformGroups: params.get('hd-opt-uniformgroups') !== '0',
+          voxelSlotCaching: params.get('hd-opt-voxslots') !== '0',
           // Without hd-time, the map's own [Lighting] decides day, dusk or night (a preset's hour applies to day maps).
           ...(timeOfDay !== undefined ? { timeOfDay } : {}),
           ...(dayHour !== undefined ? { dayHour } : {}),
@@ -1868,6 +1869,8 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
         view.hd.setMirrorCullBounds(params.get('hd-opt-mirror') !== '0');
         // ?hd-opt-uniformgroups=0: scene/pass uniforms revert to per-object objectGroup bindings (HdRenderer.setUniformGroups).
         view.hd.setUniformGroups?.(params.get('hd-opt-uniformgroups') !== '0');
+        // ?hd-opt-voxslots=0: voxel part/palette slots revert to per-draw objectGroup updates (HdRenderer.setVoxelSlotCaching).
+        view.hd.setVoxelSlotCaching?.(params.get('hd-opt-voxslots') !== '0');
         return view;
       })
       .then((view) => {

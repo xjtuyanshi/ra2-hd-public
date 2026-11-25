@@ -21,7 +21,7 @@ import { decodeShadowLayers } from './projectionShadowDecode';
 import type { ShadowDecodeReply, ShadowDecodeRequest } from './projectionShadowWorker';
 import { DEFAULT_ATMOSPHERE_NODES, type AtmosphereNodes } from '../atmosphere';
 import { textureSlot } from '../materialSlots';
-import { groupFrameUniforms } from '../uniformGroups';
+import { groupFrameUniforms, groupVoxelPartInputs } from '../uniformGroups';
 import {
   chargeEmissionLevel,
   houseToneCoefficients,
@@ -54,11 +54,65 @@ export interface VoxelProjectionPart {
   frameTable: DataTexture;
 }
 
+interface PreparedProjectionUniforms {
+  shadow: DataArrayTexture;
+  emission: Texture;
+  emissionTint: Vector3;
+  jacobianX: Vector3;
+  jacobianY: Vector3;
+  atlasSize: Vector2;
+  exposure: number;
+  cutout: number;
+  baked: number;
+  toneEnabled: number;
+  toneLightness: Vector3;
+  toneChroma: Vector2;
+  toneGamma: number;
+  toneHue: Vector4;
+  frameCount: number;
+  facingStep: number;
+  frameAngle: number;
+}
+
+const preparedParts = new WeakMap<VoxelProjectionPart, PreparedProjectionUniforms>();
+
+function prepareProjectionPart(part: VoxelProjectionPart): PreparedProjectionUniforms {
+  let prepared = preparedParts.get(part);
+  if (prepared) return prepared;
+  const { manifest, spec } = part;
+  const emissionTint = part.emission && spec.emission ? spec.emission.tint : [0, 0, 0];
+  const tone = manifest.house?.tone;
+  const coefficients = tone ? houseToneCoefficients(tone) : { lightness: [0, 1, 1], chroma: [1, 0] };
+  const hue = tone?.hue ?? [0, 90, 0, 1];
+  prepared = {
+    shadow: part.shadow ?? emptyShadow(),
+    emission: part.emission ?? emptyEmission(),
+    emissionTint: new Vector3().fromArray(emissionTint),
+    jacobianX: new Vector3().fromArray(manifest.jacobian[0]),
+    jacobianY: new Vector3().fromArray(manifest.jacobian[1]),
+    atlasSize: new Vector2().fromArray(spec.size),
+    exposure: manifest.exposure ?? 1,
+    cutout: manifest.cutout ?? 0,
+    baked: manifest.shading === 'baked' ? 1 : 0,
+    toneEnabled: tone ? 1 : 0,
+    toneLightness: new Vector3().fromArray(coefficients.lightness),
+    toneChroma: new Vector2().fromArray(coefficients.chroma),
+    toneGamma: tone?.gamma ?? 1,
+    toneHue: new Vector4((hue[0] * Math.PI) / 180, (hue[1] * Math.PI) / 180, (hue[2] * Math.PI) / 180, hue[3]),
+    frameCount: manifest.frames,
+    facingStep: manifest.facingStep,
+    frameAngle: (manifest.facingStep * 2 * Math.PI) / 256,
+  };
+  preparedParts.set(part, prepared);
+  return prepared;
+}
+
 /**
  * The slots a projected material's shader reads a part from (see materialSlots.ts): two atlases, the frame table and
  * the part's numbers. One instance per shader graph; `bind` writes a part into it before an object is drawn.
  */
 export class VoxelProjectionInputs {
+  private boundPart: VoxelProjectionPart | null = null;
   readonly colour = textureSlot('filtered');
   readonly paint = textureSlot('filtered');
   readonly shadow = textureSlot(emptyShadow());
@@ -90,37 +144,34 @@ export class VoxelProjectionInputs {
   readonly facingStep = uniform(16);
   readonly frameAngle = uniform(Math.PI / 8);
 
+  constructor() {
+    groupVoxelPartInputs(this);
+  }
+
   bind(part: VoxelProjectionPart): void {
-    const { manifest, spec } = part;
+    if (this.boundPart === part) return;
+    this.boundPart = part;
+    const prepared = prepareProjectionPart(part);
     this.colour.value = part.colour;
     this.paint.value = part.paint;
-    this.shadow.value = part.shadow ?? emptyShadow();
-    this.emission.value = part.emission ?? emptyEmission();
+    this.shadow.value = prepared.shadow;
+    this.emission.value = prepared.emission;
     this.frameTable.value = part.frameTable;
-    const emissionTint = part.emission && spec.emission ? spec.emission.tint : [0, 0, 0];
-    (this.emissionTint.value as Vector3).fromArray(emissionTint);
-    (this.jacobianX.value as Vector3).fromArray(manifest.jacobian[0]);
-    (this.jacobianY.value as Vector3).fromArray(manifest.jacobian[1]);
-    (this.atlasSize.value as Vector2).fromArray(spec.size);
-    this.exposure.value = manifest.exposure ?? 1;
-    this.cutout.value = manifest.cutout ?? 0;
-    this.baked.value = manifest.shading === 'baked' ? 1 : 0;
-    const tone = manifest.house?.tone;
-    this.toneEnabled.value = tone ? 1 : 0;
-    const coefficients = tone ? houseToneCoefficients(tone) : { lightness: [0, 1, 1], chroma: [1, 0] };
-    (this.toneLightness.value as Vector3).fromArray(coefficients.lightness);
-    (this.toneChroma.value as Vector2).fromArray(coefficients.chroma);
-    this.toneGamma.value = tone?.gamma ?? 1;
-    const hue = tone?.hue ?? [0, 90, 0, 1];
-    (this.toneHue.value as Vector4).set(
-      (hue[0] * Math.PI) / 180,
-      (hue[1] * Math.PI) / 180,
-      (hue[2] * Math.PI) / 180,
-      hue[3],
-    );
-    this.frameCount.value = manifest.frames;
-    this.facingStep.value = manifest.facingStep;
-    this.frameAngle.value = (manifest.facingStep * 2 * Math.PI) / 256;
+    (this.emissionTint.value as Vector3).copy(prepared.emissionTint);
+    (this.jacobianX.value as Vector3).copy(prepared.jacobianX);
+    (this.jacobianY.value as Vector3).copy(prepared.jacobianY);
+    (this.atlasSize.value as Vector2).copy(prepared.atlasSize);
+    this.exposure.value = prepared.exposure;
+    this.cutout.value = prepared.cutout;
+    this.baked.value = prepared.baked;
+    this.toneEnabled.value = prepared.toneEnabled;
+    (this.toneLightness.value as Vector3).copy(prepared.toneLightness);
+    (this.toneChroma.value as Vector2).copy(prepared.toneChroma);
+    this.toneGamma.value = prepared.toneGamma;
+    (this.toneHue.value as Vector4).copy(prepared.toneHue);
+    this.frameCount.value = prepared.frameCount;
+    this.facingStep.value = prepared.facingStep;
+    this.frameAngle.value = prepared.frameAngle;
   }
 }
 
@@ -181,7 +232,7 @@ export function createVoxelProjectionPart(
 ): VoxelProjectionPart {
   const spec = manifest.parts[name];
   if (!spec) throw new Error(`Missing projection part: ${name}`);
-  return {
+  const part: VoxelProjectionPart = {
     manifest,
     spec,
     colour,
@@ -190,6 +241,8 @@ export function createVoxelProjectionPart(
     ...(emission ? { emission } : {}),
     frameTable: projectionFrameTable(spec),
   };
+  prepareProjectionPart(part);
+  return part;
 }
 
 /** Object light level of the XMP29U2 noon bakes (see VoxelProjectionState.levelRef). */
@@ -717,13 +770,15 @@ export class VoxelProjectionLibrary {
       let asset = variants.get(variant);
       if (!asset) variants.set(variant, (asset = { manifest: base.manifest, parts: { ...base.parts } }));
       // Same frames: the frame table is the base part's own; baked variants carry their own glow so interim emission is omitted.
-      asset.parts[name] = {
+      const variantPart: VoxelProjectionPart = {
         ...base.parts[name]!,
         colour,
         ...(paint ? { paint } : {}),
         ...(shadow ? { shadow } : {}),
         emission: undefined,
       };
+      prepareProjectionPart(variantPart);
+      asset.parts[name] = variantPart;
     });
     return variants;
   }

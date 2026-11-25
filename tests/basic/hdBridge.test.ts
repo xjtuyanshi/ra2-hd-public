@@ -97,6 +97,7 @@ function fakeView() {
       setBuildReuse: vi.fn(() => true),
       setMirrorCullBounds: vi.fn(),
       setUniformGroups: vi.fn(),
+      setVoxelSlotCaching: vi.fn(),
       setQualityTier: vi.fn(function (this: { quality: number }, tier: number) {
         this.quality = tier;
       }),
@@ -1151,19 +1152,23 @@ describe('HD bridge look parameters', () => {
     harness.stop();
   });
 
-  it('reuses shader builds, bounds mirror culling and groups scene uniforms by default, with hd-opt kill switches', async () => {
+  it('reuses shader builds, bounds mirror culling and caches uniform/slot groups by default, with hd-opt kill switches', async () => {
     for (const [query, on] of [
       ['?hd=1', true],
-      ['?hd=1&hd-opt-builds=0&hd-opt-mirror=0&hd-opt-uniformgroups=0', false],
+      ['?hd=1&hd-opt-builds=0&hd-opt-mirror=0&hd-opt-uniformgroups=0&hd-opt-voxslots=0', false],
     ] as const) {
       liveView.create.mockClear();
       const harness = setup(query);
       const view = fakeLookView();
       await goLive(harness, view);
-      expect(liveView.create).toHaveBeenCalledWith(harness.hdCanvas, expect.objectContaining({ uniformGroups: on }));
+      expect(liveView.create).toHaveBeenCalledWith(
+        harness.hdCanvas,
+        expect.objectContaining({ uniformGroups: on, voxelSlotCaching: on }),
+      );
       expect(view.hd.setBuildReuse).toHaveBeenCalledWith(on);
       expect(view.hd.setMirrorCullBounds).toHaveBeenCalledWith(on);
       expect(view.hd.setUniformGroups).toHaveBeenCalledWith(on);
+      expect(view.hd.setVoxelSlotCaching).toHaveBeenCalledWith(on);
       harness.stop();
     }
   });
