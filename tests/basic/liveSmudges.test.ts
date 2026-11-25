@@ -256,6 +256,8 @@ function presentation(withLibrary = true, airless?: boolean) {
     previous: null,
     firstFrame: null,
     appearances: new Map(),
+    retainedObjects: [],
+    retainedObjectsFor: null,
     houseColour: new Map(),
     buildingAnimMatches: new Map(),
     visuals: new Map(),

@@ -1077,7 +1077,7 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
     void import('./hdCommandOverlay')
       .then(({ startHdCommandOverlay }) => {
         if (stopped) return;
-        commandLayer = startHdCommandOverlay(host);
+        commandLayer = startHdCommandOverlay(host, { freshDragBand: params.get('hd-opt-input') !== '0' });
         commandLayer.setEnabled(hdShowing());
         commandLayer.update(latestState?.commandOverlay ?? null);
       })
@@ -1798,6 +1798,7 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
         const view = await LiveView.create(canvas, {
           mapBase: `/hd-cache/${encodeURIComponent(mapName)}`,
           libraryBase: '/hd-cache/_library',
+          incrementalSprites: params.get('hd-opt-sprites') === '1',
           // Without hd-time, the map's own [Lighting] decides day, dusk or night (a preset's hour applies to day maps).
           ...(timeOfDay !== undefined ? { timeOfDay } : {}),
           ...(dayHour !== undefined ? { dayHour } : {}),
@@ -2579,6 +2580,10 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
       return enabled;
     },
     ui: {
+      /** Development-only acceptance/rollback without recreating a live native session. */
+      setFreshDragBand(on: boolean) {
+        commandLayer?.setFreshDragBand(on);
+      },
       /** Last decoded command-overlay journal (`hd-cmd=1`) and whether its flags are being requested. */
       get commandOverlay() {
         return {

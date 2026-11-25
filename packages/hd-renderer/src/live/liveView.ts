@@ -320,6 +320,8 @@ function visibleObjectEffects(snapshot: LiveSnapshot): LiveEffects | null | unde
 }
 
 export interface LiveViewOptions extends VoxelUnitsOptions {
+  /** Opt-in incremental stable sprite order and reusable object-application scratch storage. */
+  incrementalSprites?: boolean;
   /** URL of the map's HD cache directory (manifest.json inside). */
   mapBase: string;
   /** URL of the type library root (holding <theater>/library.json and common/effects/), for players' art. */
@@ -991,6 +993,10 @@ export class LiveView {
   private readonly appearances = new Map<number, { frame: number; afterGap: boolean; lastSeen: number }>();
   private readonly spriteBatch: SpriteBatch = new Map();
   private readonly spritePool = new SpritePool();
+  private incrementalSprites = false;
+  private retainedObjectsFor: LiveSnapshot | null = null;
+  private readonly retainedObjects: LiveObject[] = [];
+  private readonly viewBoundsScratch: ViewBounds = { left: 0, top: 0, right: 0, bottom: 0 };
   private readonly painterObjects: PainterObject[] = [];
   private painterDirty = false;
   private readonly ghostCrops = new Map<string, Uint8Array | 'loading' | 'failed'>();
@@ -1178,6 +1184,7 @@ export class LiveView {
     private readonly library: LiveLibrary | null,
     private readonly state: RenderState,
   ) {
+    this.incrementalSprites = options.incrementalSprites ?? false;
     hd.enablePainterDepth();
     hd.warmActiveFormOnly = true;
     hd.beforeDepthCapture = this.classifyFireEngulf;
@@ -1623,6 +1630,17 @@ export class LiveView {
     this.hd.setBufferScale(this.bufferScale);
   }
 
+  /** Reversible on the current view, including layers created after asynchronous art arrivals. */
+  setIncrementalSprites(enabled: boolean): void {
+    this.incrementalSprites = enabled;
+    this.sprites.incrementalOrder = enabled;
+    for (const { layer } of this.pageLayers.values()) layer.incrementalOrder = enabled;
+    this.objectsFor = null;
+    this.painterDirty = true;
+    this.retainedObjectsFor = null;
+    this.retainedObjects.length = 0;
+  }
+
   /** A logic frame is not a publication revision: AI and draw passes can still change it between polls. */
   push(snapshot: LiveSnapshot, at = performance.now()): void {
     if (snapshot.frame !== WARM_FRAME) {
@@ -1690,6 +1708,7 @@ export class LiveView {
   }
 
   private publish(snapshot: LiveSnapshot, at: number): void {
+    this.retainedObjectsFor = null;
     if (this.warming && snapshot.frame !== WARM_FRAME) {
       // The first match snapshot after warm(): the warm list is no earlier state of this match, so nothing is
       // interpolated from it and no building of the match counts as having appeared after it.
@@ -2571,6 +2590,8 @@ export class LiveView {
     this.visuals.clear();
     this.appearances.clear();
     this.buildingVisualHistory?.clear();
+    this.retainedObjectsFor = null;
+    this.retainedObjects.length = 0;
     this.ghostDisposed = true;
     this.ghostCrops?.clear();
     this.ghostSprites?.clear();
@@ -2864,9 +2885,23 @@ export class LiveView {
 
   private applyObjects(previous: Timed | null, current: Timed, alpha: number): void {
     const retained = this.buildingVisualHistory?.retained;
-    const objects = retained?.size
-      ? [...current.snapshot.objects, ...Array.from(retained.values(), (last) => last.object)]
-      : current.snapshot.objects;
+    let objects = current.snapshot.objects;
+    if (retained?.size) {
+      if (this.incrementalSprites) {
+        // History only changes on publication, including same-logic-frame revisions. Interpolated presentations
+        // can reuse membership, but still apply every object's current animation, facing, status and visibility.
+        if (this.retainedObjectsFor !== current.snapshot) {
+          this.retainedObjectsFor = current.snapshot;
+          this.retainedObjects.length = 0;
+          for (const object of objects) this.retainedObjects.push(object);
+          for (const last of retained.values()) this.retainedObjects.push(last.object);
+        }
+        objects = this.retainedObjects;
+      } else objects = [...objects, ...Array.from(retained.values(), (last) => last.object)];
+    } else if (this.incrementalSprites) {
+      this.retainedObjectsFor = null;
+      this.retainedObjects.length = 0;
+    }
     const batch = this.spriteBatch;
     for (const list of batch.values()) list.length = 0;
     this.spritePool.begin();
@@ -2884,7 +2919,8 @@ export class LiveView {
       object.owner !== localHouse &&
       !insideBounds(viewBounds, object, object.kind === 'building' ? BUILDING_OFF_VIEW_EXTRA_PX : 0);
     if (this.painterDirty) {
-      this.refineryCells = new Set<string>();
+      if (this.incrementalSprites) this.refineryCells.clear();
+      else this.refineryCells = new Set<string>();
       for (const object of current.snapshot.objects) {
         if (object.kind !== 'building') continue;
         const type = this.library?.type(object.type);
@@ -3039,12 +3075,12 @@ export class LiveView {
     // No view position, or a view never sized: nothing is known to be off screen.
     if (!a || !(this.viewWidth > 0 && this.viewHeight > 0)) return null;
     const b = this.cameraFrom ?? previous?.snapshot.view ?? a;
-    return {
-      left: Math.min(a.x, b.x) - OFF_VIEW_MARGIN_PX,
-      top: Math.min(a.y, b.y) - OFF_VIEW_MARGIN_PX,
-      right: Math.max(a.x, b.x) + this.viewWidth + OFF_VIEW_MARGIN_PX,
-      bottom: Math.max(a.y, b.y) + this.viewHeight + OFF_VIEW_MARGIN_PX,
-    };
+    const bounds = this.incrementalSprites ? this.viewBoundsScratch : { left: 0, top: 0, right: 0, bottom: 0 };
+    bounds.left = Math.min(a.x, b.x) - OFF_VIEW_MARGIN_PX;
+    bounds.top = Math.min(a.y, b.y) - OFF_VIEW_MARGIN_PX;
+    bounds.right = Math.max(a.x, b.x) + this.viewWidth + OFF_VIEW_MARGIN_PX;
+    bounds.bottom = Math.max(a.y, b.y) + this.viewHeight + OFF_VIEW_MARGIN_PX;
+    return bounds;
   }
 
   /**
@@ -3618,6 +3654,7 @@ export class LiveView {
     toCamera: SpriteLayer['toCamera'];
     light: SpriteLayer['light'];
   }): void {
+    if (layer instanceof SpriteLayer) layer.incrementalOrder = this.incrementalSprites;
     // The static layer's camera and light uniforms are updated by HdRenderer every frame; share their values.
     const shared = this.world.sprites;
     if (!shared) return;
