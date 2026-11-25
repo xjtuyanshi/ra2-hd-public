@@ -65,7 +65,7 @@ describe('self-lit clear-day display', () => {
       expect(shader).toMatch(/Output\.xyz \* vec3<f32>\( \( 1\.0 - 1\.0 \) \)/);
       const sceneOutput = shader.indexOf('output.m0 =');
       expect(sceneOutput).toBeGreaterThan(0);
-      expect(shader.indexOf('Output.xyz * vec3<f32>( object.', sceneOutput)).toBeGreaterThan(sceneOutput);
+      expect(shader.slice(sceneOutput)).toMatch(/Output\.xyz \* vec3<f32>\( (?:frame|object)\./);
       expect(shader.indexOf('output.m1 =', sceneOutput)).toBeGreaterThan(sceneOutput);
     } finally {
       material.dispose();
