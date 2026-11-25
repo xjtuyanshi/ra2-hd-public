@@ -3693,6 +3693,26 @@ describe('HD bridge frame-time safeguard', () => {
     harness.stop();
     expect(harness.quality).toHaveBeenLastCalledWith(null, 0);
   });
+
+  it('steps straight to the last tier under periodic pre-rAF swapchain backpressure unless ?hd-opt-backpressure=0', async () => {
+    for (const [query, expectedTier] of [
+      ['?hd=1', 3],
+      ['?hd=1&hd-opt-backpressure=0', 0],
+    ] as const) {
+      const harness = setup(query);
+      const view = await goLive(harness);
+      harness.setState(battle(3));
+      await advance(16, 4);
+      // 1-in-18 frames stalls for 220 ms before rAF (relieved only at tier 3); without backpressure awareness, the
+      // governor tries tier 1, sees no relief, rolls back to tier 0 and locks there, whereas default ?hd=1 holds tier 3.
+      for (let i = 1; i <= 380; i++) {
+        const stalled = view.hd.quality < 3 && i % 18 === 0;
+        await advance(stalled ? 220 : 16);
+      }
+      expect(view.hd.quality).toBe(expectedTier);
+      harness.stop();
+    }
+  });
 });
 
 describe('HD bridge frame pacing', () => {

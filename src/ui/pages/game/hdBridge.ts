@@ -759,8 +759,11 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
   let hiddenTicks = 0;
   /** Frame-time safeguard of the shown view (null with ?hd-governor=0 and before a view exists). */
   let governor: QualityGovernor | null = null;
-  /** When the shown view drew its previous frame (null while it is not shown). */
+  /** ?hd-opt-backpressure=0: disable pre-rAF swapchain/compositor backpressure stall reporting to QualityGovernor. */
+  let governorBackpressure = params.get('hd-opt-backpressure') !== '0';
+  /** When the shown view drew its previous frame (null while not shown), and that draw's JS render() duration. */
   let shownAt: number | null = null;
+  let lastShownRenderMs = 0;
   /** Frames the shown view has drawn (cumulative; the speed telemetry takes differences). */
   let shownFrames = 0;
   const paceMode = parseHdPace(params.get('hd-pace'));
@@ -2465,6 +2468,7 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
     if (fadeOut) {
       // No draw or resize may clear/change the ghost's last image. Polling and logical recovery continue above.
       shownAt = null;
+      lastShownRenderMs = 0;
       publishTier(null);
     } else if (live && (hole || keyRect)) {
       // The display frame's own time is steady from frame to frame; the clock read inside the callback is not.
@@ -2473,8 +2477,24 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
         layout();
         // Frames of the shown view feed the safeguard: the interval between two of them is what the player sees. It
         // is taken between display frames, as the pacer takes it: a callback that runs a few ms late because the
-        // main thread was busy is not a frame that reached the screen late.
-        if (governor && shownAt !== null) live.hd.setQualityTier(governor.frame(judgedInterval(displayTime - shownAt)));
+        // main thread was busy is not a frame that reached the screen late. When the browser blocks for >=50 ms in
+        // pre-rAF swapchain/compositor backpressure while the previous JS render() was short, pass that unattributed
+        // stall to QualityGovernor (?hd-opt-backpressure=0 disables).
+        if (governor && shownAt !== null) {
+          const rawInterval = displayTime - shownAt;
+          const judged = judgedInterval(rawInterval);
+          const visible = typeof document === 'undefined' || document.visibilityState !== 'hidden';
+          const expectedSpan = Math.max(
+            pacer && pacer.stride > 1 ? pacer.pacedIntervalMs : (host.displayRefreshMs?.() ?? FRAME_BUDGET_MS),
+            lastShownRenderMs * 1.25,
+          );
+          const rawGap =
+            governorBackpressure && visible && rawInterval > 0 && rawInterval <= 2000 && judged >= FRAME_BUDGET_MS * 3
+              ? Math.max(0, rawInterval - expectedSpan)
+              : 0;
+          const backpressureMs = rawGap >= FRAME_BUDGET_MS * 2 ? judgedInterval(rawGap) : 0;
+          live.hd.setQualityTier(governor.frame(judged, backpressureMs));
+        }
         shownAt = displayTime;
         if (native && enabled && revealed && fadeFinished && hole) {
           const next = nativeDrawQueue.shift();
@@ -2495,7 +2515,9 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
         }
         const renderStart = performance.now();
         live.render();
-        renderCost.ms += performance.now() - renderStart;
+        const elapsedRenderMs = performance.now() - renderStart;
+        renderCost.ms += elapsedRenderMs;
+        lastShownRenderMs = elapsedRenderMs;
         renderCost.frames++;
         updateMarkShift(true);
         commandLayer?.present(commandPresentation());
@@ -2509,6 +2531,7 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
     } else if (live && preparing() && !(nativeDialogSurface && !nativeBattleSurface && menuInput.busy(now))) {
       // In a menu, a frame right after pointer or key input is the player's: preparation resumes after a pause.
       shownAt = null;
+      lastShownRenderMs = 0;
       publishTier(null);
       applyHiddenPace();
       // Draw out of sight: every frame while art is arriving or the match already runs, else now and then.
@@ -2523,6 +2546,7 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
       reveal(now);
     } else {
       shownAt = null;
+      lastShownRenderMs = 0;
       publishTier(null);
     }
   };
@@ -2563,6 +2587,13 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
             toggle() {
               return this.set(activeMapMood === 'map' ? 'legacy' : 'map');
             },
+          },
+          get governorBackpressure() {
+            return governorBackpressure;
+          },
+          setGovernorBackpressure(on: boolean) {
+            governorBackpressure = !!on;
+            return governorBackpressure;
           },
         }
       : {}),

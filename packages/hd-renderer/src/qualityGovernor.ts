@@ -84,6 +84,15 @@ interface Judgement {
   count: number;
 }
 
+/**
+ * Swapchain/compositor backpressure bounds: a visible page blocked in pre-rAF presentation wait can exceed `gapMs`
+ * (500 ms) on individual frames without being a hidden-tab pause, and periodic stalls (e.g. every 8-15 frames) must
+ * not be trimmed away when at least two severe pre-rAF stalls land in the same two-window verdict.
+ */
+const MAX_BACKPRESSURE_GAP_MS = 2000;
+const BACKPRESSURE_SUSTAIN_MS = 2000;
+const MIN_VERDICT_BACKPRESSURE_STALLS = 2;
+
 export class QualityGovernor {
   private readonly tiers: number;
   private readonly overMs: number;
@@ -101,14 +110,18 @@ export class QualityGovernor {
   private readonly trialMs: number;
   private readonly gapMs: number;
   private window: number[] = [];
+  private windowStalls = 0;
   private windowTime = 0;
   /** The window before the current one; null after a start, a step or a pause. */
   private previous: number[] | null = null;
+  private previousStalls = 0;
   private current = 0;
   /** Verdict time over budget without a break, and the sum and count of those verdicts' means. */
   private overRun = 0;
   private overSum = 0;
   private overCount = 0;
+  /** Consecutive over-budget verdict time carrying repeated pre-rAF swapchain backpressure stalls. */
+  private backpressureRun = 0;
   /** Verdict time within budget at this tier since the last step or sustained run over budget. */
   private calm = 0;
   /** Verdict time at this tier since the last step. */
@@ -173,8 +186,10 @@ export class QualityGovernor {
   reset(tier = 0): void {
     this.current = Math.min(Math.max(0, Math.floor(tier)), this.tiers - 1);
     this.window = [];
+    this.windowStalls = 0;
     this.windowTime = 0;
     this.previous = null;
+    this.previousStalls = 0;
     this.endRun();
     this.calm = 0;
     this.atTier = 0;
@@ -188,50 +203,75 @@ export class QualityGovernor {
     this.holdNext = this.holdMs;
   }
 
-  /** One presented frame, `intervalMs` after the previous one. Answers the tier to draw the next frames with. */
-  frame(intervalMs: number): number {
-    if (!(intervalMs > 0) || intervalMs > this.gapMs) {
+  /**
+   * One presented frame, `intervalMs` after the previous one, with optional pre-rAF swapchain/compositor stall
+   * `backpressureMs` (time the browser spent blocked outside JS `render()` before delivering the frame).
+   * Answers the tier to draw the next frames with.
+   */
+  frame(intervalMs: number, backpressureMs = 0): number {
+    const stalled = backpressureMs >= this.heavyMs;
+    const maxGap = stalled ? Math.max(this.gapMs, MAX_BACKPRESSURE_GAP_MS) : this.gapMs;
+    if (!(intervalMs > 0) || intervalMs > maxGap) {
       // A pause of the page: what was measured before it no longer describes one stretch of frames.
       this.window = [];
+      this.windowStalls = 0;
       this.windowTime = 0;
       this.previous = null;
+      this.previousStalls = 0;
       this.endRun();
       return this.current;
     }
     this.window.push(intervalMs);
+    if (stalled) this.windowStalls++;
     this.windowTime += intervalMs;
     if (this.windowTime < this.windowMs || this.window.length < this.minFrames) return this.current;
     const elapsed = this.windowTime;
     const frames = this.window;
+    const currentStalls = this.windowStalls;
     const before = this.previous;
+    const beforeStalls = this.previousStalls;
     this.window = [];
+    this.windowStalls = 0;
     this.windowTime = 0;
     this.previous = frames;
+    this.previousStalls = currentStalls;
     // The first window after a start, a step or a pause: no verdict on half the frames.
     if (!before) return this.current;
-    const sorted = before.concat(frames).sort((a, b) => a - b);
+    const combined = before.concat(frames);
+    const sorted = combined.slice().sort((a, b) => a - b);
     const kept = sorted.length - Math.max(1, Math.floor(sorted.length * this.trim));
     let sum = 0;
     for (let i = 0; i < kept; i++) sum += sorted[i]!;
-    this.verdict(sum / kept, elapsed);
+    const trimmedMean = sum / kept;
+    const stalls = beforeStalls + currentStalls;
+    let mean = trimmedMean;
+    if (stalls >= MIN_VERDICT_BACKPRESSURE_STALLS) {
+      let fullSum = 0;
+      for (let i = 0; i < combined.length; i++) fullSum += combined[i]!;
+      mean = Math.max(trimmedMean, fullSum / combined.length);
+    }
+    this.verdict(mean, elapsed, stalls >= MIN_VERDICT_BACKPRESSURE_STALLS);
     return this.current;
   }
 
-  /** One verdict: the trimmed mean interval of the last second of frames, `elapsed` ms after the previous one. */
-  private verdict(mean: number, elapsed: number): void {
+  /** One verdict: the judged mean interval of the last second of frames, `elapsed` ms after the previous one. */
+  private verdict(mean: number, elapsed: number, backpressured = false): void {
     this.hold = Math.max(0, this.hold - elapsed);
     const over = mean > this.overMs;
     if (over) {
       this.overRun += elapsed;
       this.overSum += mean;
       this.overCount++;
+      if (backpressured) this.backpressureRun += elapsed;
+      else this.backpressureRun = 0;
     } else {
       this.endRun();
       this.quiet += elapsed;
       // A long calm stretch: a futile step found earlier no longer says anything about the scene.
       if (this.quiet >= this.maxCalmMs) this.holdNext = this.holdMs;
     }
-    const sustained = this.overRun >= this.sustainMs;
+    const backpressureSustained = this.backpressureRun >= Math.min(this.sustainMs, BACKPRESSURE_SUSTAIN_MS);
+    const sustained = this.overRun >= this.sustainMs || backpressureSustained;
     if (sustained) this.quiet = 0;
 
     const check = this.check;
@@ -244,6 +284,16 @@ export class QualityGovernor {
       this.check = null;
       const after = check.sum / check.count;
       if (after > this.overMs && after * (1 + this.gain) > check.reference) {
+        if (backpressured) {
+          // Pre-rAF swapchain stalls are still firing: escalate to the last tier if intermediate passes were not
+          // enough (e.g. soft voxel shadows turn off at tier 2), and stay at the last tier while GPU saturation lasts.
+          if (this.current < this.tiers - 1) {
+            const { from, reference } = check;
+            this.step(this.tiers - 1);
+            this.check = { from, reference, remaining: this.checkMs, sum: 0, count: 0 };
+          }
+          return;
+        }
         // The cheaper tier is not faster: what holds the frames back is not what it gives up.
         this.futileMean = check.reference;
         this.hold = this.holdNext;
@@ -296,10 +346,11 @@ export class QualityGovernor {
 
     if (sustained && this.current < this.tiers - 1) {
       const run = this.overSum / this.overCount;
-      // After a futile step only frames clearly slower than the ones it was taken on are a new reason to step.
-      if (this.hold === 0 || run > this.futileMean * (1 + 2 * this.gain)) {
+      // After a futile step only frames clearly slower than the ones it was taken on, or sustained swapchain
+      // backpressure stalls, are a new reason to step.
+      if (backpressureSustained || this.hold === 0 || run > this.futileMean * (1 + 2 * this.gain)) {
         const from = this.current;
-        this.step(run > this.heavyMs ? this.tiers - 1 : this.current + 1);
+        this.step(backpressureSustained || run > this.heavyMs ? this.tiers - 1 : this.current + 1);
         this.check = { from, reference: run, remaining: this.checkMs, sum: 0, count: 0 };
         return;
       }
@@ -311,7 +362,7 @@ export class QualityGovernor {
     else if (!over) this.calm += elapsed;
     if (this.calm >= this.wait) {
       this.tryUp(mean);
-    } else if (sustained && this.atTier >= this.probeWait) {
+    } else if (sustained && !backpressured && this.atTier >= this.probeWait) {
       this.tryUp(this.overSum / this.overCount);
     }
   }
@@ -327,7 +378,9 @@ export class QualityGovernor {
   private step(tier: number): void {
     this.current = tier;
     this.previous = null;
+    this.previousStalls = 0;
     this.window = [];
+    this.windowStalls = 0;
     this.windowTime = 0;
     this.endRun();
     this.calm = 0;
@@ -338,5 +391,6 @@ export class QualityGovernor {
     this.overRun = 0;
     this.overSum = 0;
     this.overCount = 0;
+    this.backpressureRun = 0;
   }
 }

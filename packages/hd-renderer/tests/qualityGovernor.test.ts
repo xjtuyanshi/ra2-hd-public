@@ -431,4 +431,58 @@ describe('quality governor on the owner match of 2026-10-16', () => {
     const small = replay(governed(), (row, tier) => (slow(row) ? marginal[tier]! : 1));
     expect(small.share[0]).toBeGreaterThan(0.9);
   });
+
+  it('steps straight to the last tier under periodic pre-rAF swapchain backpressure and recovers when stalls subside', () => {
+    const governor = new QualityGovernor({
+      tiers: 3,
+      budgetMs: BUDGET,
+      overFactor: OVER,
+      calmSeconds: 8,
+      trialSeconds: 4,
+    });
+    // Snow GPU saturation pattern: 19 normal 16.7 ms frames followed by one 220 ms swapchain stall (~2-3 stalls/s,
+    // which 5% outlier trimming would completely hide without backpressure reporting, and where >500 ms stalls up to
+    // 650 ms would otherwise reset windows as page pauses). Tier 1 still stalls; Tier 2 (soft shadows off) holds 60 Hz.
+    let n = 0;
+    let elapsed = 0;
+    let reachedTier2At = Infinity;
+    while (elapsed < 12_000) {
+      n++;
+      const tier = governor.tier;
+      let ms = BUDGET;
+      let bp = 0;
+      if (tier < 2 && n % 18 === 0) {
+        ms = n % 54 === 0 ? 620 : 220;
+        bp = ms - BUDGET;
+      }
+      elapsed += ms;
+      if (governor.frame(ms, bp) === 2 && reachedTier2At === Infinity) reachedTier2At = elapsed / 1000;
+    }
+    expect(reachedTier2At).toBeLessThan(4.0);
+    expect(governor.tier).toBe(2);
+
+    // Even if severe GPU backpressure continues at tier 2, the governor holds tier 2 rather than probing back into
+    // 5x soft shadows at tier 0 while saturated.
+    for (let t = 0; t < 40_000;) {
+      n++;
+      const stalled = n % 12 === 0;
+      const ms = stalled ? 190 : 18;
+      t += ms;
+      expect(governor.frame(ms, stalled ? 170 : 0)).toBe(2);
+    }
+
+    // Single isolated pre-rAF hitches (1 per second) still do not degrade quality.
+    const isolated = new QualityGovernor({ tiers: 3, budgetMs: BUDGET, overFactor: OVER });
+    for (let s = 0; s < 30; s++) {
+      for (let i = 0; i < 59; i++) expect(isolated.frame(BUDGET, 0)).toBe(0);
+      expect(isolated.frame(260, 240)).toBe(0);
+    }
+
+    // True multi-second tab pauses (> 2000 ms) still reset windows instead of stepping down.
+    expect(isolated.frame(3500, 3400)).toBe(0);
+
+    // Once swapchain stalls subside and frames hold budget, normal calm/trial recovery restores tier 0.
+    for (let t = 0; t < 30_000; t += BUDGET) governor.frame(BUDGET, 0);
+    expect(governor.tier).toBe(0);
+  });
 });
