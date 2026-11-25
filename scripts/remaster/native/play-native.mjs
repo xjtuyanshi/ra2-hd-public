@@ -1110,10 +1110,9 @@ export async function runLauncher(arguments_, environment = process.env) {
           : {}),
     }).toString();
     async function openPage() {
-      if (openBrowser)
-        // A play package may carry its own Chrome (scripts/remaster/macmini/setup_runtime.sh): open it by path.
-        const chromeApp = process.env.RA2_NATIVE_CHROME_APP || 'Google Chrome';
-        await complete(start('/usr/bin/open', ['-a', chromeApp, url.href, '--args', '--start-maximized']));
+      // A play package may carry its own Chrome (scripts/remaster/macmini/setup_runtime.sh): open it by path.
+      const chromeApp = process.env.RA2_NATIVE_CHROME_APP || 'Google Chrome';
+      if (openBrowser) await complete(start('/usr/bin/open', ['-a', chromeApp, url.href, '--args', '--start-maximized']));
     }
     // The address carries this session's token: owner mode keeps it in the private run folder, not the terminal.
     async function announcePage(...instructions) {
