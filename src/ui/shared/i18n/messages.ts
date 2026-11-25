@@ -404,8 +404,7 @@ export const englishMessages = {
   '非 AI': 'non-AI',
   'Canvas 2D（WebGL2 不可用或由 ?webgl=0 强制回退）': 'Canvas 2D (WebGL2 unavailable or forced by ?webgl=0)',
   '超分未启动：当前使用 Canvas 2D，已回退原图': 'Upscaling inactive: using Canvas 2D and original pixels',
-  '高清画面未启用：地图 {0} 没有高清素材，显示原版画面':
-    'HD view off: map {0} has no HD assets; showing the original picture',
+  '这张地图（{0}）没有高清素材：本局显示原版画面': 'This map ({0}) has no HD assets: this match shows the original picture',
   '正在准备高清战场…': 'Preparing the HD battlefield…',
   '本局战场过大，高清画面跟不上，继续显示原版画面':
     'This match is too large for the HD view to keep up; continuing with the original picture',

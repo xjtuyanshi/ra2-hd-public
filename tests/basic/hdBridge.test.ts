@@ -1789,7 +1789,7 @@ describe('HD bridge fallback notice', () => {
     return Object.assign(new Error('no HD cache'), { name: 'MapCacheMissingError' });
   }
 
-  it('没有高清素材的地图：显示原版画面并在屏幕上说明，一局只说一次，到时收起', async () => {
+  it('没有高清素材的地图：显示原版画面并在屏幕上说明，一局只说一次，整局都在', async () => {
     const harness = setup();
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     liveView.create.mockRejectedValue(missingCache());
@@ -1807,27 +1807,18 @@ describe('HD bridge fallback notice', () => {
     // The game is still on its loading screen (the logic frame stands still): the notice waits for the battlefield.
     await advance(1000, 20);
     expect(harness.status).toHaveBeenCalledTimes(1);
-    // The notice is for the start of the match: once it runs, the notice goes away by itself after 12 seconds.
+    // The whole match stays in the original picture, and the notice stays with it (a play package carries only some
+    // maps: a notice that went away after 12 s was missed).
     harness.setState(battle(2, 'NOCACHE.MAP'));
-    await advance(1000, 11);
+    await advance(1000, 13);
     expect(harness.status).toHaveBeenCalledTimes(1);
-    await advance(1000, 2);
-    expect(harness.status).toHaveBeenCalledTimes(2);
-    expect(harness.status).toHaveBeenLastCalledWith(null);
-    // The failed retry (30 s after the first load) does not bring it back.
+    // The failed retry (30 s after the first load) does not say it again.
     expect(liveView.create).toHaveBeenCalledTimes(2);
     await advance(1000, 31);
     expect(liveView.create).toHaveBeenCalledTimes(3);
     await settle();
-    expect(harness.status).toHaveBeenCalledTimes(2);
-
-    // The logic frame moving on is the same match; starting over is the next match, which says it again.
-    harness.setState(battle(40, 'NOCACHE.MAP'));
-    await advance(1000);
-    expect(harness.status).toHaveBeenCalledTimes(2);
-    harness.setState(battle(1, 'NOCACHE.MAP'));
-    await advance(1000);
-    await vi.waitFor(() => expect(harness.status).toHaveBeenLastCalledWith(notice));
+    expect(harness.status).toHaveBeenCalledTimes(1);
+    expect(harness.status).toHaveBeenLastCalledWith(notice);
     // Leaving the battle clears it at once.
     harness.setState(null);
     await advance(1000);

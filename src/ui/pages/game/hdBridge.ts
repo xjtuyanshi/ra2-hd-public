@@ -736,7 +736,7 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
    * The map whose missing HD view was announced in this match, the logic frame at that moment, and until when the
    * notice stays on screen (Infinity until the logic frame moves on: see NOTICE_MS).
    */
-  let fallback: { map: string; frame: number; until: number } | null = null;
+  let fallback: { map: string; frame: number; until: number; whole?: boolean } | null = null;
   /** Map and newest logic frame of the match the reveal state below belongs to (kept while no snapshot arrives). */
   let matchMap: string | null = null;
   let matchFrame = 0;
@@ -2021,13 +2021,15 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
         );
         // Say so on screen while the match on this map is still the current one, once per match (not per retry).
         if (stateMap !== mapId || fallback?.map === mapId) return;
-        fallback = { map: mapId, frame: stateFrame, until: Infinity };
         // The loader's MapCacheMissingError: the map was never prepared, as opposed to a cache that fails to load.
         const missing = (error as { name?: unknown } | null)?.name === 'MapCacheMissingError';
+        // A map without HD art stays in the original picture for the whole match: the notice stays as long (a play
+        // package carries only some maps; 2026-11-24 the owner played one without noticing a 12 s notice).
+        fallback = { map: mapId, frame: stateFrame, until: Infinity, whole: missing };
         if (enabled)
           publish(
             missing
-              ? t('高清画面未启用：地图 {0} 没有高清素材，显示原版画面', mapName)
+              ? t('这张地图（{0}）没有高清素材：本局显示原版画面', mapName)
               : t('高清画面加载失败：地图 {0} 显示原版画面，稍后自动重试', mapName),
           );
       })
@@ -2168,7 +2170,7 @@ export function startHdBridge(host: HdBridgeHost): HdBridgeControl {
       if (state.objects.length) viewHadObjects = true;
       applyHiddenPace();
     }
-    if (fallback && fallback.until === Infinity && stateFrame > fallback.frame)
+    if (fallback && !fallback.whole && fallback.until === Infinity && stateFrame > fallback.frame)
       fallback.until = performance.now() + NOTICE_MS;
     if (!state || !mapId || !mapName || !state.view) {
       nativeDrawQueue.length = 0;
