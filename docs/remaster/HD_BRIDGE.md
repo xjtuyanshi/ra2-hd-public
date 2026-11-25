@@ -561,6 +561,16 @@ terrain stay texel-exact and outlines smooth. Every tier draws the same passes: 
 allocates nothing. The play toolbar's HD button reads `画面：高清 · 减负 n/2` while a tier above 0 is in use
 (`RuntimeToolbar.setHdQuality`); `?hd-governor=0` keeps every pass whatever the frame rate.
 
+The quality tiers never change the drawn size, so a GPU short of pixel rate (a base M4 on a 5120x2880 page: 32 frames a
+second at 6.7 MP drawn, 60 at 2.1 MP) is held to its budget by a second `QualityGovernor` over the drawn size
+(`RESOLUTION_STEPS` in `hdBridge.ts`: 1, 0.85, 0.72, 0.6 and 0.5 of the size per axis; the compositor scales the
+buffer up). It is fed the same frames, steps one size at a time after six seconds over budget (after the quality
+governor had its four), takes back a step that does not shorten the frames, and tries the next size up after ten
+seconds within budget. A view starts at the first step that draws at most `START_PIXELS` (2.5 MP), chosen from the
+display's pixels before any frame is measured, so a fast GPU climbs back to full size within about a minute while a
+slow one never starts at a size it cannot draw. `?hd-governor-res=0` keeps the size fixed; the HUD log records
+`governorTier` and `governorScale`.
+
 Outlines are smoothed without multisampling: the scene pass writes a silhouette code per object and the frame's
 last pass rebuilds the outline between pixels of different codes (`packages/hd-renderer/src/silhouette.ts`, the
 renderer README's "Outlines"). Pixels inside an object and on the ground are copied unchanged.
